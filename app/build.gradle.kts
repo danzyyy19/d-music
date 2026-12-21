@@ -5,14 +5,14 @@ plugins {
 }
 
 android {
-  namespace = "com.aeri.music"
+  namespace = "com.dmusic.app"
   compileSdk = 35
   defaultConfig {
     applicationId = "com.danzy.music"
     minSdk = 26
     targetSdk = 35
-    versionCode = 6
-    versionName = "0.3.2-beta"
+    versionCode = 7
+    versionName = "0.4.0"
   }
 
   signingConfigs {

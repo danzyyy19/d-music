@@ -1,0 +1,833 @@
+package com.dmusic.app
+
+import com.dmusic.app.core.cipher.EjsCipherSolver
+import com.dmusic.app.core.database.MusicDatabase
+import com.dmusic.app.core.database.TasteProfile
+import com.dmusic.app.core.designsystem.AppFonts
+import com.dmusic.app.core.designsystem.ThemeCatalog
+import com.dmusic.app.core.designsystem.BackdropMode
+import com.dmusic.app.core.designsystem.CoverShape
+import com.dmusic.app.core.designsystem.TranslationLanguages
+import com.dmusic.app.core.designsystem.parseHexColor
+import com.dmusic.app.core.network.StreamResolverClient
+import com.dmusic.app.core.network.MusicApiClient
+import com.dmusic.app.core.network.MusicResponseParser
+import com.dmusic.app.core.network.MusicRepository
+import com.dmusic.app.core.jam.JamClient
+import com.dmusic.app.core.lyrics.LyricsParser
+import com.dmusic.app.core.lyrics.LyricsRepository
+import com.dmusic.app.core.model.Card
+import com.dmusic.app.core.model.GoogleSession
+import com.dmusic.app.core.model.Link
+import com.dmusic.app.core.model.LyricLine
+import com.dmusic.app.core.model.LyricPart
+import com.dmusic.app.core.model.LyricProvider
+import com.dmusic.app.core.model.LyricSync
+import com.dmusic.app.core.model.LyricsData
+import com.dmusic.app.core.model.SearchLead
+import com.dmusic.app.core.model.Target
+import com.dmusic.app.core.model.Thumb
+import com.dmusic.app.core.model.Track
+import com.dmusic.app.core.model.pickThumb
+import com.dmusic.app.core.model.sizedImageUrl
+import com.dmusic.app.core.player.DitheredShuffle
+import com.dmusic.app.core.player.PlayerController
+import com.dmusic.app.core.player.TenBandEqAudioProcessor
+import com.dmusic.app.core.updater.AppUpdater
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Parity tests mirroring ytm-rs's core unit tests across InnerTube, Auth, Cipher,
+ * Lyrics, Jam, and Theme preset parsing.
+ */
+class MusicAppTest {
+
+    @Test
+    fun sapisidHashAndCookieRotationMatchYtmRs() {
+        val session = GoogleSession(cookie = "SID=a; __Secure-1PSIDTS=old; SAPISID=test_key")
+        assertTrue(session.hasAuthCookie)
+        val auth = MusicApiClient.buildSapisidAuth(session, "https://music.youtube.com", timestampSec = 1_700_000_000L)
+        assertTrue(auth.startsWith("SAPISIDHASH 1700000000_"))
+
+        val updated = MusicApiClient.updateCookies(
+            session,
+            listOf(
+                "__Secure-1PSIDTS=newval; Domain=.youtube.com; Path=/; Expires=Thu, 28-Oct-2029 02:22:00 GMT; Secure",
+                "SIDCC=fresh; Domain=.youtube.com; Expires=Thu, 28-Oct-2029 02:22:00 GMT",
+                "SID=gone; Domain=.youtube.com; Expires=Fri, 02-Feb-2020 02:22:00 GMT",
+                "SAPISID=; Domain=.youtube.com",
+                "SAPISID=x; Domain=.youtube.com; Max-Age=0",
+                "YSC=hostonly; Path=/",
+            ),
+        )
+        assertNotNull(updated)
+        assertEquals("SID=a; __Secure-1PSIDTS=newval; SAPISID=test_key; SIDCC=fresh", updated!!.cookie)
+    }
+
+    @Test
+    fun extractsPlayerIdAndSignatureTimestamp() {
+        val iframe = """var a='https:\/\/www.youtube.com\/s\/player\/5203c085\/www-widgetapi.vflset';"""
+        assertEquals("5203c085", EjsCipherSolver.extractPlayerId(iframe))
+        assertEquals(20732, EjsCipherSolver.extractSignatureTimestamp("x={a:1,signatureTimestamp:20732,b:2}"))
+        assertEquals(20733, EjsCipherSolver.extractSignatureTimestamp("sts:123,sts:20733"))
+    }
+
+    @Test
+    fun picksOriginalTrackFromDubbedHlsMasterPlaylist() {
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:URI="https://m/234/ar",TYPE=AUDIO,GROUP-ID="234",LANGUAGE="ar",NAME="Arabic - dubbed",YT-EXT-AUDIO-CONTENT-ID="ar.3",DEFAULT=NO
+            #EXT-X-MEDIA:URI="https://m/234/en",TYPE=AUDIO,GROUP-ID="234",LANGUAGE="en-US",NAME="American English - original",YT-EXT-AUDIO-CONTENT-ID="en-US.4",DEFAULT=NO
+        """.trimIndent()
+        assertEquals("https://m/234/en", StreamResolverClient.pickHlsAudioPlaylist(master, "234", "en-US.4"))
+        assertEquals("https://m/234/ar", StreamResolverClient.pickHlsAudioPlaylist(master, "234", null))
+    }
+
+    @Test
+    fun parsesLrcWithWordTimingAndInstrumentalGaps() {
+        val lrc = """
+            [00:10.00]<00:10.00>Hello <00:10.50>world
+            [00:25.00]Second line after long break
+        """.trimIndent()
+        val lines = LyricsParser.parseLrc(lrc, songDurationMs = 35_000)
+        // Intro gap (0..10s), line 1, mid gap, line 2
+        assertTrue(lines.first().isInstrumental)
+        val firstSung = lines.first { !it.isInstrumental }
+        assertEquals(10_000, firstSung.startMs)
+        assertEquals(2, firstSung.parts.size)
+        assertEquals("Hello ", firstSung.parts[0].text)
+        assertTrue(lines.count { it.isInstrumental } >= 2)
+    }
+
+    @Test
+    fun parsesTtmlTimestamps() {
+        assertEquals(12_340, LyricsParser.parseTtmlTimeMs("00:12.340"))
+        assertEquals(3_661_500, LyricsParser.parseTtmlTimeMs("1:01:01.5"))
+        assertEquals(4_200, LyricsParser.parseTtmlTimeMs("4.2s"))
+    }
+
+    @Test
+    fun normalizesJamRoomCodesAndValidatesVideoIds() {
+        assertEquals("ABC234", JamClient.normalizeCode("abc-234"))
+        assertEquals("ABC234", JamClient.normalizeCode("JMAB-C234"))
+        assertNull(JamClient.normalizeCode("0O1ILX"))
+        assertTrue(JamClient.isValidVideoId("dQw4w9WgXcQ"))
+        assertFalse(JamClient.isValidVideoId("short"))
+    }
+
+    @Test
+    fun parsesThemePresetJsonAndColors() {
+        val sample = """
+            {
+              "id": "spinning-record",
+              "name": "Spinning Record",
+              "accent": "#fa586a",
+              "background": { "mode": "kawarp", "solid": "#0c0a0e" },
+              "cover": { "shape": "record", "spin_secs": 45 }
+            }
+        """.trimIndent()
+        val preset = ThemeCatalog.parsePreset(Json.parseToJsonElement(sample).jsonObject)
+        assertEquals("spinning-record", preset.id)
+        assertEquals(BackdropMode.Fluid, preset.bgMode)
+        assertEquals(CoverShape.Record, preset.coverShape)
+        assertEquals(45f, preset.coverSpinSecs)
+        assertNotNull(parseHexColor("#fa586a"))
+        assertNotNull(parseHexColor("#fa586a80"))
+    }
+
+    @Test
+    fun imageHelpersMatchYtmRsSizing() {
+        val thumbs = listOf(
+            Thumb("small", 480, 480),
+            Thumb("wide", 1280, 720),
+        )
+        assertEquals("wide", pickThumb(thumbs, 600)?.url)
+        assertEquals(
+            "https://yt3.ggpht.com/abc=w544-h544-p-l90-rj",
+            sizedImageUrl("https://yt3.ggpht.com/abc=w120-h120-p-l90-rj", 544),
+        )
+        assertEquals(205, MusicResponseParser.parseDurationSec("3:25"))
+        assertEquals(3665, MusicResponseParser.parseDurationSec("1:01:05"))
+    }
+
+    @Test
+    fun historyPlayCountAndEqPresetsMatchRules() {
+        // 3-minute song: 90s counts, 80s does not; short 20s clip never counts
+        assertTrue(MusicDatabase.countsAsPlay(heardMs = 95_000L, durationMs = 180_000L))
+        assertFalse(MusicDatabase.countsAsPlay(heardMs = 80_000L, durationMs = 180_000L))
+        assertFalse(MusicDatabase.countsAsPlay(heardMs = 20_000L, durationMs = 20_000L))
+        // 10-minute song: 4 minutes (240s) is enough
+        assertTrue(MusicDatabase.countsAsPlay(heardMs = 240_000L, durationMs = 600_000L))
+
+        assertEquals(10, TenBandEqAudioProcessor.BAND_FREQS_HZ.size)
+        assertTrue(TenBandEqAudioProcessor.PRESETS.all { it.gainsDb.size == 10 })
+    }
+
+    @Test
+    fun preservesInterWordSpacesInTtmlPartsAndBuildsRomanjiWave() {
+        // Reproduces Screenshot 2 ("Siapakahakusebenarnya" -> "Siapakah aku sebenarnya")
+        val rawParts = listOf(
+            LyricPart(1000, 400, "Siapakah"),
+            LyricPart(1400, 300, "aku"),
+            LyricPart(1700, 600, "sebenarnya"),
+        )
+        val fixed = LyricsParser.ensurePartSpaces(rawParts, "Siapakah aku sebenarnya")
+        assertEquals("Siapakah aku sebenarnya", fixed.joinToString("") { it.text })
+
+        // Verify proportional Karaoke Wave timing parts for Romanji line
+        val romParts = LyricsParser.buildTimedPartsForText("Mata dareka ga totsuzen", 10_000, 4_000)
+        assertEquals(4, romParts.size)
+        assertEquals("Mata dareka ga totsuzen", romParts.joinToString("") { it.text })
+        assertEquals(10_000, romParts.first().startMs)
+        assertTrue(romParts.all { it.durationMs >= 80 })
+    }
+
+    @Test
+    fun splitsBatchRomanizationOneToOneAndDetectsSameLanguage() {
+        // Reproduces Screenshot 1 (batch delimiter must preserve 1-to-1 line alignment)
+        val raw = "Mata dareka ga ; Jiken no yokan ； Kono machi ni wa"
+        val split = LyricsRepository.splitBatchResult(raw)
+        assertEquals(listOf("Mata dareka ga", "Jiken no yokan", "Kono machi ni wa"), split)
+
+        // Strict non-Latin detection so Indonesian/English lines aren't sent for romanization
+        assertFalse(LyricsRepository.hasNonLatin("Siapakah aku sebenarnya"))
+        assertTrue(LyricsRepository.hasNonLatin("また誰かが突然ドアをたたく"))
+        assertTrue(LyricsRepository.hasNonLatin("사랑해요"))
+
+        // Prevent redundant id -> id translation
+        assertTrue(LyricsRepository.sameLanguage("id", "id"))
+        assertTrue(LyricsRepository.sameLanguage("in-ID", "id"))
+        assertFalse(LyricsRepository.sameLanguage("ja", "id"))
+    }
+
+    @Test
+    fun offlineKaraokeLyricsJsonRoundTripAndTranslationCatalog() {
+        val original = LyricsData(
+            lines = listOf(
+                LyricLine(
+                    startMs = 12_000,
+                    durationMs = 3_500,
+                    text = "また誰かが突然ドアをたたく",
+                    parts = listOf(LyricPart(12_000, 1_500, "また誰かが"), LyricPart(13_500, 2_000, "突然ドアをたたく")),
+                    romanization = "Mata dareka ga totsuzen doa o tataku",
+                    translation = "Seseorang tiba-tiba mengetuk pintu lagi",
+                ),
+            ),
+            sync = LyricSync.Word,
+            provider = LyricProvider.UnisonWord,
+            language = "ja",
+        )
+        val encoded = Json.encodeToString(LyricsData.serializer(), original)
+        val decoded = Json.decodeFromString(LyricsData.serializer(), encoded)
+        assertEquals(original, decoded)
+
+        assertTrue(TranslationLanguages.ALL.size >= 35)
+        assertTrue(TranslationLanguages.labelFor("jv").contains("Basa Jawa"))
+        assertEquals(androidx.compose.ui.text.font.FontFamily.Serif, AppFonts.resolve("Serif"))
+        assertEquals(androidx.compose.ui.text.font.FontFamily.Monospace, AppFonts.resolve("Monospace"))
+        assertEquals(androidx.compose.ui.text.font.FontFamily.Cursive, AppFonts.resolve("Cursive"))
+    }
+
+    @Test
+    fun buildsPerCharacterKaraokeForCjkAndPerWordForRussianAndParsesSse() {
+        // Japanese without spaces MUST split into fine character clusters (not 1 single static chunk!)
+        val jpParts = LyricsParser.buildTimedPartsForText("迷わずに今矛盾だらけの世界を", 10_000, 4_000)
+        assertTrue(jpParts.size >= 10)
+        assertEquals("迷わずに今矛盾だらけの世界を", jpParts.joinToString("") { it.text })
+
+        // Russian splits cleanly word-by-word preserving spaces
+        val ruParts = LyricsParser.buildTimedPartsForText("Ты мне снилась этой ночью", 20_000, 3_000)
+        assertEquals(5, ruParts.size)
+        assertEquals("Ты мне снилась этой ночью", ruParts.joinToString("") { it.text })
+
+        // Better Lyrics SSE parser decodes LRCLib & metadata events
+        val sse = """
+            event: metadata
+            data: {"duration": 240}
+
+            event: lyrics
+            data: {"provider":"lrclib","results":{"synced":"[00:10.00]Ignite\n[00:15.00]迷わずに今"}}
+        """.trimIndent()
+        val parsed = LyricsRepository.parseBetterLyricsSse(sse, 200_000)
+        assertEquals(1, parsed.size)
+        assertEquals(LyricProvider.LrclibSynced, parsed.first().provider)
+    }
+
+    @Test
+    fun comparesReleaseVersionsAndSoftLimitsAudioCleanly() {
+        assertTrue(AppUpdater.isNewerVersion("v0.2-beta", "0.1-beta"))
+        assertTrue(AppUpdater.isNewerVersion("v0.1.0", "0.1-beta"))
+        assertTrue(AppUpdater.isNewerVersion("v1.0.0", "0.1-beta"))
+        assertFalse(AppUpdater.isNewerVersion("v0.1-beta", "0.1-beta"))
+        assertFalse(AppUpdater.isNewerVersion("v0.1-alpha", "0.1-beta"))
+
+        // Soft-limiter keeps normal audio untouched and prevents clipping on loud peaks
+        assertEquals(0.5, TenBandEqAudioProcessor.softLimit(0.5), 1e-6)
+        assertTrue(TenBandEqAudioProcessor.softLimit(2.5) in 0.95..0.999)
+        assertTrue(TenBandEqAudioProcessor.softLimit(-2.5) in -0.999..-0.95)
+    }
+
+    @Test
+    fun officialMusicVideoMatcherRejectsShortTrailersCoversAndUgc() {
+        val song = Track(
+            id = "song0000001",
+            title = "Innocence",
+            artists = listOf(Link("Eir Aoi", "UC123")),
+            durationSec = 277, // 4:37
+            musicVideo = false,
+        )
+        val officialFullMv = Track(
+            id = "mv000000001",
+            title = "Eir Aoi - Innocence (Official Music Video)",
+            artists = listOf(Link("Eir Aoi", "UC123")),
+            durationSec = 285, // 4:45
+            musicVideo = true,
+        )
+        val shortTrailer = Track(
+            id = "mv000000002",
+            title = "Innocence (Short Ver.)",
+            artists = listOf(Link("Eir Aoi", "UC123")),
+            durationSec = 97, // 1:37
+            musicVideo = true,
+        )
+        val unofficialCover = Track(
+            id = "mv000000003",
+            title = "Innocence (Piano Cover)",
+            artists = listOf(Link("Eir Aoi", "UC123")),
+            durationSec = 275,
+            musicVideo = true,
+        )
+        val ugcUpload = Track(
+            id = "mv000000004",
+            title = "Innocence",
+            artists = listOf(Link("Eir Aoi", "UC123")),
+            durationSec = 277,
+            musicVideo = false, // UGC, NOT MUSIC_VIDEO_TYPE_OMV
+        )
+        val wrongArtist = Track(
+            id = "mv000000005",
+            title = "Innocence (Official Music Video)",
+            artists = listOf(Link("Someone Else", "UC999")),
+            durationSec = 277,
+            musicVideo = true,
+        )
+
+        assertTrue(MusicRepository.isOfficialVideoMatch(officialFullMv, song))
+        assertFalse(MusicRepository.isOfficialVideoMatch(shortTrailer, song))
+        assertFalse(MusicRepository.isOfficialVideoMatch(unofficialCover, song))
+        assertFalse(MusicRepository.isOfficialVideoMatch(ugcUpload, song))
+        assertFalse(MusicRepository.isOfficialVideoMatch(wrongArtist, song))
+    }
+
+    @Test
+    fun searchRankingPrioritizesPopularOriginalOverRemixesAndCovers() {
+        val remix = Track(
+            id = "rem001",
+            title = "Saat Kau Pergi (DJ Remix Full Bass Koplo)",
+            artists = listOf(Link("DJ Remix ID")),
+            plays = 15_000_000L,
+        )
+        val cover = Track(
+            id = "cov002",
+            title = "Saat Kau Pergi (Acoustic Cover)",
+            artists = listOf(Link("Cover Band")),
+            plays = 4_000_000L,
+        )
+        val original = Track(
+            id = "orig003",
+            title = "Saat Kau Pergi",
+            artists = listOf(Link("Vagetoz")),
+            plays = 32_000_000L,
+        )
+        val ranked = MusicRepository.rankSearchSongs("saat kau pergi", listOf(remix, cover, original))
+        assertEquals("orig003", ranked.first().id)
+
+        // And if the user explicitly searches for "remix", keep remix prioritized!
+        val rankedRemix = MusicRepository.rankSearchSongs("saat kau pergi remix", listOf(original, remix))
+        assertEquals("rem001", rankedRemix.first().id)
+    }
+
+    @Test
+    fun parsesPodcastMultiRowEpisodesAndPlaysCounts() {
+        val epJson = """
+            {
+              "title": { "runs": [{ "text": "Episode 12: Teknologi AI" }] },
+              "subtitle": { "runs": [{ "text": "42 min" }] },
+              "secondTitle": { "runs": [{ "text": "Tech Talk ID" }] },
+              "onTap": { "watchEndpoint": { "videoId": "podEp123456" } }
+            }
+        """.trimIndent()
+        val track = MusicResponseParser.parseMultiRowItem(Json.parseToJsonElement(epJson).jsonObject)
+        assertNotNull(track)
+        assertEquals("podEp123456", track!!.id)
+        assertEquals("Episode 12: Teknologi AI", track.title)
+        assertEquals("Tech Talk ID", track.artistLine)
+        assertEquals(2520, track.durationSec)
+
+        assertEquals(45_000_000L, MusicResponseParser.parsePlaysCount("45M plays"))
+        assertEquals(12_000_000L, MusicResponseParser.parsePlaysCount("12 jt kali diputar"))
+        assertEquals(850_000L, MusicResponseParser.parsePlaysCount("850K views"))
+
+        assertTrue(com.dmusic.app.core.updater.AppUpdater.isNewerVersion("v0.3.1-beta", "0.3-beta"))
+        assertTrue(com.dmusic.app.core.updater.AppUpdater.isNewerVersion("v0.3-beta", "0.2-beta"))
+        assertFalse(com.dmusic.app.core.updater.AppUpdater.isNewerVersion("v0.3.1-beta", "0.3.1-beta"))
+    }
+
+    @Test
+    fun parsesIndonesianDotDurationsNonBreakingSpacePlaysAndLaguPrefixArtists() {
+        // Indonesian locale uses dot separators ("4.03", "1.02.05") and NBSP ("\u00A0") in play counts!
+        assertEquals(243, MusicResponseParser.parseDurationSec("4.03"))
+        assertEquals(3725, MusicResponseParser.parseDurationSec("1.02.05"))
+        assertNull(MusicResponseParser.parseDurationSec("4.5"))
+        assertNull(MusicResponseParser.parseDurationSec("1.7"))
+
+        assertEquals(335_000_000L, MusicResponseParser.parsePlaysCount("335\u00A0jt pemutaran"))
+        assertEquals(1_700L, MusicResponseParser.parsePlaysCount("1,7\u00A0rb pemutaran"))
+        assertEquals(113_000_000L, MusicResponseParser.parsePlaysCount("113\u00A0jt x ditonton"))
+
+        // Unlinked artist after "Lagu • " prefix must NEVER be dropped
+        val rowJson = """
+            {
+              "playlistItemData": { "videoId": "UmBNAt4xMSE" },
+              "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Sesi Potret (feat. Ari Lesmana)" }] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+                  { "text": "Lagu" },
+                  { "text": " • " },
+                  { "text": "eńau" },
+                  { "text": " & " },
+                  { "text": "Ari Lesmana" },
+                  { "text": " • " },
+                  { "text": "335\u00A0jt pemutaran" }
+                ] } } }
+              ]
+            }
+        """.trimIndent()
+        val parsed = MusicResponseParser.parseListItem(Json.parseToJsonElement(rowJson).jsonObject)
+        assertNotNull(parsed)
+        assertEquals("eńau, Ari Lesmana", parsed!!.artistLine)
+        assertEquals(335_000_000L, parsed.plays)
+    }
+
+    @Test
+    fun ranksOfficialEnauSesiPotretFirstWithDiacriticsAndPreservesLyricMatches() {
+        val officialAtv = Track(
+            id = "UmBNAt4xMSE",
+            title = "Sesi Potret (feat. Ari Lesmana)",
+            artists = listOf(Link("eńau", "UCRVMNJA_ihmYQMg3aLjqMjg"), Link("Ari Lesmana", "UC_ari")),
+            album = Link("Sesi Potret", "MPRE_sesi"),
+            durationSec = 243,
+            plays = 335_000_000L,
+            video = false,
+        )
+        val officialVideo = Track(
+            id = "Nskf70DMR60",
+            title = "Sesi Potret (feat. Ari Lesmana)",
+            artists = listOf(Link("eńau", "UCRVMNJA_ihmYQMg3aLjqMjg")),
+            durationSec = 306,
+            plays = 113_000_000L,
+            musicVideo = true,
+            video = true,
+        )
+        val coverExactTitle = Track(
+            id = "s5XoGyN6LVA",
+            title = "Sesi Potret",
+            artists = listOf(Link("Rizal Ali")),
+            durationSec = 244,
+            plays = 1_700L,
+        )
+        val asciiCover = Track(
+            id = "covEnauAscii",
+            title = "Sesi Potret - Enau",
+            artists = listOf(Link("Cover Channel")),
+            durationSec = 240,
+            plays = 5_000L,
+        )
+        val pianoVersion = Track(
+            id = "HGuZgsKWI7o",
+            title = "Sesi Potret (Piano)",
+            artists = listOf(Link("Rama Pianoan")),
+            durationSec = 243,
+            plays = 318L,
+        )
+        val tiktokSnippet = Track(
+            id = "hj9-z614L40",
+            title = "Sesi Potret",
+            artists = listOf(Link("4Pac")),
+            durationSec = 61,
+            plays = 3_700_000L,
+            video = true,
+        )
+
+        // 1. Both "sesi potret" and "sesi potret enau" (without Polish ń!) must place Official eńau ATV #1
+        val pool = listOf(coverExactTitle, asciiCover, pianoVersion, tiktokSnippet, officialAtv)
+        val ranked1 = MusicRepository.rankSearchSongs("sesi potret", pool, topCardSong = officialVideo)
+        assertEquals("UmBNAt4xMSE", ranked1.first().id)
+        assertTrue(ranked1.none { it.id == "Nskf70DMR60" }) // duplicate video collapsed into official ATV
+
+        val ranked2 = MusicRepository.rankSearchSongs("sesi potret enau", pool, topCardSong = officialVideo)
+        assertEquals("UmBNAt4xMSE", ranked2.first().id)
+
+        // 2. Top Result Video card upgrades cleanly to official studio ATV track
+        val upgraded = MusicRepository.upgradeTopCardToOfficialAudio(
+            SearchLead(top = Card(title = officialVideo.title, target = Target.Song(officialVideo))),
+            listOf(officialAtv),
+        )
+        assertEquals("UmBNAt4xMSE", (upgraded.top?.target as? Target.Song)?.track?.id)
+
+        // 3. Lyric search MUST keep YTM's #1 lyric match ("Ku Tak Bisa" by Slank) above title-word collisions
+        val slank = Track(
+            id = "4VQk6yAc_Uc",
+            title = "Ku Tak Bisa",
+            artists = listOf(Link("Slank", "UC_slank")),
+            album = Link("PLUR", "MPRE_plur"),
+            durationSec = 264,
+            plays = 50_000_000L,
+        )
+        val titleWordCollision = Track(
+            id = "XGfgKQMV7-U",
+            title = "Kau Tak Pernah Berfikir Betapa Besar Cinta Ini",
+            artists = listOf(Link("Denbagus")),
+            durationSec = 233,
+            plays = 10_000L,
+        )
+        val lyricRanked = MusicRepository.rankSearchSongs(
+            query = "pernah berpikir tuk pergi dan terlintas tinggalkan aku",
+            tracks = listOf(slank, titleWordCollision),
+        )
+        assertEquals("4VQk6yAc_Uc", lyricRanked.first().id)
+
+        // 4. Direct URL extraction
+        assertEquals("UmBNAt4xMSE", MusicRepository.extractYouTubeVideoId("https://music.youtube.com/watch?v=UmBNAt4xMSE&si=abc"))
+        assertEquals("UmBNAt4xMSE", MusicRepository.extractYouTubeVideoId("https://youtu.be/UmBNAt4xMSE"))
+    }
+
+    @Test
+    fun ditheredShuffleAndTasteSmartRadioSpaceArtistsAndRespectPreferences() {
+        fun tr(id: String, artist: String, title: String = "Song $id", video: Boolean = false) = Track(
+            id = id,
+            title = title,
+            artists = listOf(Link(artist)),
+            durationSec = 210,
+            video = video,
+        )
+
+        // 1. Dithered shuffle: never plays the same artist twice in a row when avoidable
+        val songs = listOf(
+            tr("1", "eńau"), tr("2", "eńau"), tr("3", "eńau"),
+            tr("4", "Fourtwnty"), tr("5", "Fourtwnty"),
+            tr("6", "Tulus"), tr("7", "Perunggu"), tr("8", "Hindia"),
+        )
+        val seedTrack = tr("0", "eńau")
+        val shuffled = DitheredShuffle.shuffleTracks(songs, before = listOf(seedTrack), seed = 42L)
+        assertEquals(songs.size, shuffled.size)
+        assertFalse(shuffled.first().artists.first().name == "eńau")
+        for (i in 0 until shuffled.lastIndex) {
+            assertFalse(shuffled[i].artists.first().name == shuffled[i + 1].artists.first().name)
+        }
+
+        // 2. Taste-aware Smart Radio: filters DJ/Koplo/Cover spam, respects skip penalties & artist affinity, spaces artists
+        val seed = tr("UmBNAt4xMSE", "eńau", "Sesi Potret (feat. Ari Lesmana)")
+        val radioPool = listOf(
+            tr("r1", "Fourtwnty", "Zona Nyaman"),
+            tr("r2", "DJ Spam", "Sesi Potret DJ Koplo Full Bass"),
+            tr("r3", "Tulus", "Monokrom"),
+            tr("r4", "Skipped Artist", "Lagu Yang Sering Diskip"),
+            tr("r5", "Hindia", "Evaluasi"),
+            tr("r6", "Tulus", "Hati-Hati di Jalan"),
+            tr("r7", "Tulus", "Pamit"),
+            tr("r8", "Perunggu", "Ini Abadi"),
+        )
+        val taste = TasteProfile(
+            artistAffinity = mapOf("tulus" to 12.0, "hindia" to 8.0, "skipped artist" to -10.0),
+            skippedTrackIds = setOf("r4"),
+            recentTrackIds = emptySet(),
+        )
+        val recs = PlayerController.buildSmartRadioCandidates(
+            seed = seed,
+            radioTracks = radioPool,
+            relatedTracks = listOf(tr("r5", "Hindia", "Evaluasi")),
+            taste = taste,
+            likedIds = setOf("r5"),
+            excludeIds = setOf(seed.id, "r4"),
+            hideExplicit = false,
+        )
+        assertTrue(recs.none { it.id == "r2" }) // DJ Koplo spam removed
+        assertTrue(recs.none { it.id == "r4" }) // Skipped track excluded
+        // Back-to-back Tulus tracks must be spaced apart!
+        for (i in 0 until recs.lastIndex) {
+            assertFalse(
+                "Adjacent duplicate artist at $i: ${recs[i].artistLine}",
+                recs[i].artists.first().name == recs[i + 1].artists.first().name,
+            )
+        }
+    }
+
+    @Test
+    fun chunkedStreamDataSourceBuildsRangesAndResolvesSecondHost() {
+        val url = "https://rr3---sn-npoe7n7s.googlevideo.com/videoplayback?expire=1999999999&clen=4123456&mn=sn-npoe7n7s%2Csn-npoeenez&fvip=5"
+        assertTrue(com.dmusic.app.core.player.ChunkedStreamDataSource.isChunkableGoogleVideo(url))
+        assertFalse(com.dmusic.app.core.player.ChunkedStreamDataSource.isChunkableGoogleVideo("https://manifest.googlevideo.com/api/manifest/hls_playlist/index.m3u8"))
+        assertEquals(4_123_456L, com.dmusic.app.core.player.ChunkedStreamDataSource.extractContentLength(url))
+
+        val (a0, b0) = com.dmusic.app.core.player.ChunkedStreamDataSource.chunkBounds(0L, 65_536L, 4_123_456L)
+        assertEquals(0L, a0)
+        assertEquals(65_535L, b0)
+        assertTrue(com.dmusic.app.core.player.ChunkedStreamDataSource.buildRangeUrl(url, a0, b0).endsWith("&range=0-65535"))
+
+        val backup = com.dmusic.app.core.player.ChunkedStreamDataSource.secondHost(url)
+        assertNotNull(backup)
+        assertTrue(backup!!.startsWith("https://rr5---sn-npoeenez.googlevideo.com/videoplayback?"))
+    }
+
+    @Test
+    fun heatmapReshapesMostReplayedCurveAndInterpolatesSmoothly() {
+        val raw = List(100) { i ->
+            val decay = 1.0f - i * 0.008f
+            val chorusBoost = if (i in 50..62) 0.35f * (1f - kotlin.math.abs(i - 56) / 7f) else 0f
+            (decay + chorusBoost).coerceIn(0f, 1f)
+        }
+        val hm = com.dmusic.app.core.network.TrackHeatmap.shape(raw, 223f)
+        assertNotNull(hm)
+        assertEquals(100, hm!!.points.size)
+        assertTrue(hm.fits(223f))
+        assertFalse(hm.fits(280f))
+        assertNotNull(hm.peakFraction)
+        assertTrue(hm.peakFraction!! in 0.48f..0.65f)
+        for (k in 0..20) {
+            val v = hm.at(k / 20f)
+            assertTrue("Out of bounds at $k: $v", v in 0f..1f)
+        }
+    }
+
+    @Test
+    fun extractsLiveVideoQualityOptionsAndPicksPreferredResolution() {
+        val playerResp = Json.parseToJsonElement(
+            """
+            {
+              "streamingData": {
+                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/index.m3u8",
+                "adaptiveFormats": [
+                  { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "https://rr1---sn-a.googlevideo.com/videoplayback?itag=140" },
+                  { "itag": 137, "mimeType": "video/mp4; codecs=\"avc1.640028\"", "width": 1920, "height": 1080, "fps": 30, "url": "https://rr1---sn-a.googlevideo.com/videoplayback?itag=137" },
+                  { "itag": 136, "mimeType": "video/mp4; codecs=\"avc1.4d401f\"", "width": 1280, "height": 720, "fps": 30, "url": "https://rr1---sn-a.googlevideo.com/videoplayback?itag=136" },
+                  { "itag": 135, "mimeType": "video/mp4; codecs=\"avc1.4d401e\"", "width": 854, "height": 480, "fps": 30, "url": "https://rr1---sn-a.googlevideo.com/videoplayback?itag=135" },
+                  { "itag": 134, "mimeType": "video/mp4; codecs=\"avc1.4d401e\"", "width": 640, "height": 360, "fps": 30, "url": "https://rr1---sn-a.googlevideo.com/videoplayback?itag=134" }
+                ]
+              }
+            }
+            """.trimIndent()
+        ).jsonObject
+
+        val client = StreamResolverClient(okhttp3.OkHttpClient())
+        val options = client.extractVideoQualityOptions(playerResp, StreamResolverClient.VISIONOS_UA, maxHeight = 2160)
+        assertEquals(listOf("Auto", "1080p", "720p", "480p", "360p"), options.map { it.label })
+        assertEquals(0, PlayerController.pickPreferredVideoQualityIndex(options, 0))
+        assertEquals(1, PlayerController.pickPreferredVideoQualityIndex(options, 1080))
+        assertEquals(2, PlayerController.pickPreferredVideoQualityIndex(options, 720))
+    }
+
+    @Test
+    fun shazamSignatureGeneratesValidBinaryAndSpotifyTransferParsesLinksAndTotp() {
+        // 1. Shazam signature test on 3s percussive musical note (1 kHz + harmonics with attack/decay envelope)
+        val samples = ShortArray(3 * 16_000) { i ->
+            val t = i.toDouble() / 16_000.0
+            val env = if (t in 0.8..1.1) kotlin.math.exp(-(t - 0.8) * 14.0) else 0.0
+            val wave = kotlin.math.sin(2.0 * Math.PI * 1000.0 * t) + 0.5 * kotlin.math.sin(2.0 * Math.PI * 2200.0 * t)
+            (env * wave * 12000.0).toInt().coerceIn(-32767, 32767).toShort()
+        }
+        val sig = com.dmusic.app.core.recognize.ShazamSignature.fromSamples(samples)
+        assertEquals(3000, sig.durationMs)
+        assertTrue("Expected peaks > 0, got ${sig.peakCount}", sig.peakCount > 0)
+        assertTrue(sig.bands[1].isNotEmpty())
+        val bin = sig.toBinary()
+        assertEquals(0x80.toByte(), bin[0])
+        assertEquals(0x25.toByte(), bin[1])
+        assertEquals(0xFE.toByte(), bin[2])
+        assertEquals(0xCA.toByte(), bin[3])
+        val expectedCrc = java.util.zip.CRC32().apply { update(bin, 8, bin.size - 8) }.value.toInt()
+        val storedCrc = java.nio.ByteBuffer.wrap(bin, 4, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+        assertEquals(expectedCrc, storedCrc)
+
+        // 2. Spotify link parsing & TOTP matches ytm-rs reference test vector ("371599")
+        val pl = com.dmusic.app.core.transfer.SpotifyTransferClient.parseSpotifyLink(
+            "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=xyz"
+        )
+        assertNotNull(pl)
+        assertEquals("37i9dQZF1DXcBWIGoYBM5M", pl!!.id)
+        assertEquals("371599", com.dmusic.app.core.transfer.SpotifyTransferClient.computeTotp(1_699_999_980L))
+
+        // 3. Proxy parser & Smart Shuffle weaving
+        val proxy = com.dmusic.app.core.network.ProxyUrlParser.parse("socks5://user:pass@127.0.0.1:1080")
+        assertNotNull(proxy)
+        assertEquals("socks5://user:•••@127.0.0.1:1080", proxy!!.redactedDisplay())
+
+        val up = (1..4).map { Track(id = "u$it", title = "Up $it") }
+        val rec = (1..2).map { Track(id = "r$it", title = "Rec $it") }
+        val woven = PlayerController.weaveRecommendationsIntoQueue(up, rec, interval = 2)
+        assertEquals(listOf("u1", "u2", "r1", "u3", "u4", "r2"), woven.map { it.id })
+    }
+
+    @Test
+    fun networkFactoryIncreasesPerHostConcurrencyAndResilientDnsHandlesLookups() {
+        val controller = com.dmusic.app.core.network.DynamicProxyController()
+        val client = com.dmusic.app.core.network.NetworkFactory.createHttpClient(controller)
+        assertTrue(
+            "Expected maxRequestsPerHost >= 16 to avoid parallel search starvation, got ${client.dispatcher.maxRequestsPerHost}",
+            client.dispatcher.maxRequestsPerHost >= 16,
+        )
+        assertTrue(client.dispatcher.maxRequests >= 64)
+        assertTrue(client.connectTimeoutMillis in 1000..10_000)
+
+        // ChunkedStreamDataSource strips existing range params cleanly and clamps last chunk
+        val ranged = "https://rr1---sn-a.googlevideo.com/videoplayback?clen=100000&range=0-65535&mn=sn-a%2Csn-b&fvip=2"
+        val stripped = com.dmusic.app.core.player.ChunkedStreamDataSource.stripRangeParam(ranged)
+        assertFalse(stripped.contains("range="))
+        val (s, e) = com.dmusic.app.core.player.ChunkedStreamDataSource.chunkBounds(65_536L, 512L * 1024L, 100_000L)
+        assertEquals(65_536L, s)
+        assertEquals(99_999L, e)
+
+        // Humanized errors give clear actionable Indonesian guidance
+        assertTrue(PlayerController.humanizeError(java.net.SocketTimeoutException("timeout")).contains("melambat", ignoreCase = true))
+        assertTrue(PlayerController.humanizeError(java.net.UnknownHostException("music.youtube.com")).contains("DNS", ignoreCase = true))
+        assertTrue(
+            PlayerController.humanizeError(com.dmusic.app.core.network.PlayerRefusedException("LOGIN_REQUIRED", "Sign in"))
+                .contains("Google", ignoreCase = true)
+        )
+
+        // Top Result spam/unrelated upgrade replaces slowed+reverb TikTok & unrelated cards with official studio song
+        val official = Track(id = "UmBNAt4xMSE", title = "Sesi Potret (feat. Ari Lesmana)", artists = listOf(Link("eńau")), video = false)
+        val spamTop = Track(id = "spam1234567", title = "sesi potret (slowed + reverb) (tiktok version)", artists = listOf(Link("random")), video = false)
+        val unrelatedTop = Track(id = "other123456", title = "Gala bunga matahari", artists = listOf(Link("Sal Priadi")), video = false)
+        val up1 = MusicRepository.upgradeTopCardToOfficialAudio(
+            SearchLead(top = Card(title = spamTop.title, target = Target.Song(spamTop))),
+            listOf(official),
+            query = "sesi potret",
+        )
+        assertEquals("UmBNAt4xMSE", (up1.top?.target as? Target.Song)?.track?.id)
+        val up2 = MusicRepository.upgradeTopCardToOfficialAudio(
+            SearchLead(top = Card(title = unrelatedTop.title, target = Target.Song(unrelatedTop))),
+            listOf(official),
+            query = "sesi potret",
+        )
+        assertEquals("UmBNAt4xMSE", (up2.top?.target as? Target.Song)?.track?.id)
+
+        // Language detector prevents double-translating Indonesian lyrics into Indonesian
+        assertEquals("id", LyricsRepository.detectDominantLanguage(listOf("Malam ini bintang mengingatkanku padamu", "Indah terang seperti matamu yang selalu kupandang")))
+        assertEquals("en", LyricsRepository.detectDominantLanguage(listOf("Never gonna give you up", "Never gonna let you down")))
+        assertEquals("ja", LyricsRepository.detectDominantLanguage(listOf("迷わずに今矛盾だらけの世界を")))
+    }
+
+    @Test
+    fun tenBandEqBoostsAndCutsRealPcmAudioAndSurvivesIndonesianLocaleSerialization() {
+        // 1. Regression test for Indonesian Locale ("6,0") bug that previously wiped all 10 EQ bands to 0f!
+        val prevLocale = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale("id", "ID"))
+            val bassBoost = TenBandEqAudioProcessor.PRESETS.first { it.name == "Bass Boost" }.gainsDb
+            val serialized = com.dmusic.app.core.vault.AppPreferences.serializeEqBands(bassBoost)
+            assertFalse("Serialized EQ must not use locale commas", serialized.contains(','))
+            val parsed = com.dmusic.app.core.vault.AppPreferences.parseEqBands(serialized)
+            assertEquals(10, parsed.size)
+            assertEquals(6.0f, parsed[0], 0.05f)
+            assertEquals(5.5f, parsed[1], 0.05f)
+            assertEquals(2.0f, parsed[9], 0.05f)
+        } finally {
+            java.util.Locale.setDefault(prevLocale)
+        }
+
+        // 2. Real DSP verification: 62 Hz stereo sine wave through +12 dB vs 0 dB vs -12 dB at band 1 (62 Hz)
+        fun measureRms(bands: List<Float>, enabled: Boolean): Double {
+            val eq = TenBandEqAudioProcessor()
+            val fmt = androidx.media3.common.audio.AudioProcessor.AudioFormat(48_000, 2, androidx.media3.common.C.ENCODING_PCM_16BIT)
+            eq.configure(fmt)
+            eq.flush()
+            eq.update(isEnabled = enabled, bandsDb = bands, isHifiEnhancer = false, isVocalRemover = false)
+
+            val frames = 4800 // 100 ms of 62 Hz sine wave at 48 kHz
+            val input = java.nio.ByteBuffer.allocate(frames * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until frames) {
+                val sample = (kotlin.math.sin(2.0 * Math.PI * 62.0 * i / 48_000.0) * 6000.0).toInt().toShort()
+                input.putShort(sample)
+                input.putShort(sample)
+            }
+            input.flip()
+            eq.queueInput(input)
+            val out = eq.output
+            // Skip first 500 frames (filter settling), compute RMS over steady-state
+            var sumSq = 0.0
+            var count = 0
+            var idx = 0
+            while (out.remaining() >= 2) {
+                val s = out.short.toDouble()
+                if (idx >= 1000) {
+                    sumSq += s * s
+                    count++
+                }
+                idx++
+            }
+            return kotlin.math.sqrt(sumSq / count.coerceAtLeast(1))
+        }
+
+        val flat = List(10) { 0f }
+        val boost62 = List(10) { if (it == 1) 12f else 0f }
+        val cut62 = List(10) { if (it == 1) -12f else 0f }
+
+        val rmsFlat = measureRms(flat, enabled = true)
+        val rmsBoost = measureRms(boost62, enabled = true)
+        val rmsCut = measureRms(cut62, enabled = true)
+
+        assertTrue("Expected +12dB at 62Hz to boost RMS > 2.0x (flat=$rmsFlat, boost=$rmsBoost)", rmsBoost > rmsFlat * 2.0)
+        assertTrue("Expected -12dB at 62Hz to cut RMS < 0.45x (flat=$rmsFlat, cut=$rmsCut)", rmsCut < rmsFlat * 0.45)
+    }
+
+    @Test
+    fun discordRpcPayloadAndIsolatedHttpPoolsWorkCorrectly() {
+        // 1. Discord Rich Presence payload format
+        val track = Track(
+            id = "UmBNAt4xMSE",
+            title = "A", // 1-char title must be padded to >=2 chars per Discord Gateway spec
+            artists = listOf(Link("eńau")),
+            album = Link("Sesi Potret"),
+            durationSec = 243,
+        )
+        val snap = com.dmusic.app.core.integrations.DiscordPresenceSnapshot(
+            track = track,
+            isPlaying = true,
+            positionMs = 30_000L,
+            durationMs = 243_000L,
+        )
+        val payload = com.dmusic.app.core.integrations.DiscordRpcClient.buildPresencePayload(
+            snapshot = snap,
+            appName = "D'Music",
+            showButtons = true,
+            resolvedLargeImage = "mp:external/abc123",
+        )
+        assertEquals("3", payload["op"]?.toString())
+        val act = payload["d"]!!.jsonObject["activities"]!!.let {
+            (it as kotlinx.serialization.json.JsonArray).first().jsonObject
+        }
+        assertEquals("\"D'Music\"", act["name"].toString())
+        assertEquals("2", act["type"].toString())
+        assertTrue(act["details"]!!.toString().trim('"').length >= 2)
+        assertNotNull(act["timestamps"])
+        assertEquals("\"mp:external/abc123\"", act["assets"]!!.jsonObject["large_image"].toString())
+
+        // 2. Network pool isolation: API, Images, and Background use separate Dispatchers
+        val proxy = com.dmusic.app.core.network.DynamicProxyController()
+        val api = com.dmusic.app.core.network.NetworkFactory.createHttpClient(proxy)
+        val img = com.dmusic.app.core.network.NetworkFactory.createImageHttpClient(proxy)
+        val bg = com.dmusic.app.core.network.NetworkFactory.createBackgroundHttpClient(proxy)
+        assertTrue(api.dispatcher !== img.dispatcher)
+        assertTrue(api.dispatcher !== bg.dispatcher)
+        assertTrue(img.dispatcher !== bg.dispatcher)
+        assertTrue(api.dns === img.dns && img.dns === bg.dns)
+    }
+}

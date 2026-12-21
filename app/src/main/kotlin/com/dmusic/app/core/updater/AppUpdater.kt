@@ -1,0 +1,577 @@
+package com.dmusic.app.core.updater
+
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import com.dmusic.app.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+
+data class ReleaseInfo(
+    val tagName: String,
+    val title: String,
+    val changelog: String,
+    val htmlUrl: String,
+    val apkDownloadUrl: String?,
+    val apkName: String?,
+    val apkSizeBytes: Long,
+    val publishedAt: String,
+    val isPrerelease: Boolean,
+)
+
+data class UpdateUiState(
+    val checking: Boolean = false,
+    val available: ReleaseInfo? = null,
+    val latestKnown: ReleaseInfo? = null,
+    val alreadyDownloaded: Boolean = false,
+    val downloadedLabel: String? = null,
+    val signatureMismatch: Boolean = false,
+    val downloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val statusMessage: String? = null,
+    val dismissed: Boolean = false,
+)
+
+/**
+ * GitHub Releases Auto-Updater for D'Music (`danzyyy19/d-music`):
+ * - Checks `https://api.github.com/repos/danzyyy19/d-music/releases` (supports beta & stable)
+ * - Auto-checks on app launch AND app resume (throttled every 3 minutes)
+ * - Saves downloaded APKs to internal storage `Download/DMusic/` and NEVER re-downloads an already downloaded APK
+ * - Verifies `REQUEST_INSTALL_PACKAGES` permission & APK signing certificate compatibility before launching installer
+ */
+class AppUpdater(
+    private val context: Context,
+    private val http: OkHttpClient,
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val _state = MutableStateFlow(UpdateUiState())
+    val state: StateFlow<UpdateUiState> = _state.asStateFlow()
+
+    @Volatile
+    private var lastAutoCheckWallMs: Long = 0L
+
+    val currentVersion: String get() = BuildConfig.VERSION_NAME
+
+    suspend fun checkForUpdateIfDue() {
+        val now = System.currentTimeMillis()
+        if (now - lastAutoCheckWallMs < 180_000L && _state.value.latestKnown != null) return
+        lastAutoCheckWallMs = now
+        checkForUpdate(manual = false)
+    }
+
+    suspend fun checkForUpdate(manual: Boolean = false) {
+        if (_state.value.checking) return
+        if (!manual) lastAutoCheckWallMs = System.currentTimeMillis()
+        _state.update {
+            it.copy(
+                checking = true,
+                signatureMismatch = false,
+                statusMessage = if (manual) "Memeriksa pembaruan di GitHub..." else it.statusMessage,
+                dismissed = if (manual) false else it.dismissed,
+            )
+        }
+        val result = withContext(Dispatchers.IO) {
+            runCatching { fetchLatestRelease() }
+        }
+        result.onSuccess { release ->
+            if (release == null) {
+                _state.update {
+                    it.copy(
+                        checking = false,
+                        statusMessage = if (manual) "Belum ada rilis di GitHub (versi saat ini v$currentVersion)" else null,
+                    )
+                }
+                return
+            }
+            val newer = isNewerVersion(release.tagName, currentVersion)
+            val existingApk = if (newer) {
+                withContext(Dispatchers.IO) { findExistingDownloadedApk(release) }
+            } else null
+
+            _state.update { prev ->
+                val isNewTag = prev.available?.tagName != release.tagName
+                prev.copy(
+                    checking = false,
+                    latestKnown = release,
+                    available = if (newer) release else null,
+                    alreadyDownloaded = existingApk != null,
+                    downloadedLabel = existingApk?.let { "Download/DMusic/${expectedApkFileName(release)}" },
+                    dismissed = if (manual || isNewTag) false else prev.dismissed,
+                    statusMessage = when {
+                        newer && existingApk != null -> "APK ${release.tagName} sudah tersimpan di Download/DMusic"
+                        newer -> "Pembaruan tersedia: ${release.tagName}"
+                        manual -> "D'Music sudah versi terbaru (v$currentVersion)"
+                        else -> null
+                    },
+                )
+            }
+        }.onFailure { err ->
+            _state.update {
+                it.copy(
+                    checking = false,
+                    statusMessage = if (manual) "Gagal memeriksa pembaruan: ${err.message}" else null,
+                )
+            }
+        }
+    }
+
+    suspend fun downloadAndInstall(release: ReleaseInfo) {
+        if (_state.value.downloading) return
+
+        // 1. Check "Install unknown apps" permission first so Android doesn't silently reject!
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            _state.update {
+                it.copy(statusMessage = "Izinkan 'Pasang aplikasi tak dikenal' untuk D'Music lalu ketuk Pasang lagi.")
+            }
+            runCatching {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(permIntent)
+            }
+            return
+        }
+
+        // 2. Check if APK already exists in internal Download/DMusic/ — NEVER re-download!
+        val existing = withContext(Dispatchers.IO) { findExistingDownloadedApk(release) }
+        if (existing != null) {
+            _state.update {
+                it.copy(
+                    alreadyDownloaded = true,
+                    downloadedLabel = "Download/DMusic/${expectedApkFileName(release)}",
+                    statusMessage = "Memasang dari Download/DMusic (tanpa unduh ulang)...",
+                )
+            }
+            verifyAndLaunchInstaller(existing, release)
+            return
+        }
+
+        val url = release.apkDownloadUrl
+        if (url.isNullOrBlank()) {
+            _state.update { it.copy(statusMessage = "File APK belum tersedia di rilis ${release.tagName}") }
+            return
+        }
+
+        _state.update {
+            it.copy(
+                downloading = true,
+                signatureMismatch = false,
+                downloadProgress = 0f,
+                statusMessage = "Mengunduh ke Download/DMusic/...",
+            )
+        }
+
+        val downloadedRes = withContext(Dispatchers.IO) {
+            runCatching { downloadToPublicDownloads(release, url) }
+        }
+
+        downloadedRes.onSuccess { savedApk ->
+            _state.update {
+                it.copy(
+                    downloading = false,
+                    downloadProgress = 1f,
+                    alreadyDownloaded = true,
+                    downloadedLabel = "Download/DMusic/${expectedApkFileName(release)}",
+                    statusMessage = "Tersimpan di Download/DMusic — membuka pemasang APK...",
+                )
+            }
+            verifyAndLaunchInstaller(savedApk, release)
+        }.onFailure { err ->
+            _state.update {
+                it.copy(
+                    downloading = false,
+                    downloadProgress = 0f,
+                    statusMessage = "Gagal mengunduh: ${err.message}",
+                )
+            }
+        }
+    }
+
+    fun dismissPrompt() {
+        _state.update { it.copy(dismissed = true) }
+    }
+
+    fun openUninstallCurrentApp() {
+        runCatching {
+            val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }
+    }
+
+    private data class SavedApkHandle(
+        val contentUri: Uri,
+        val readableFile: File?,
+    )
+
+    private fun expectedApkFileName(release: ReleaseInfo): String {
+        val raw = release.apkName?.takeIf { it.endsWith(".apk", ignoreCase = true) }
+            ?: "DMusic-${release.tagName}.apk"
+        return raw.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+    }
+
+    private fun findExistingDownloadedApk(release: ReleaseInfo): SavedApkHandle? {
+        val fileName = expectedApkFileName(release)
+        val minExpectedBytes = if (release.apkSizeBytes > 0L) (release.apkSizeBytes * 95L) / 100L else 5_000_000L
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val projection = arrayOf(
+                MediaStore.Downloads._ID,
+                MediaStore.Downloads.DISPLAY_NAME,
+                MediaStore.Downloads.SIZE,
+                MediaStore.Downloads.RELATIVE_PATH,
+                MediaStore.Downloads.IS_PENDING,
+            )
+            val selection = "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.IS_PENDING} = 0"
+            context.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                arrayOf(fileName),
+                "${MediaStore.Downloads.DATE_MODIFIED} DESC",
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
+                while (cursor.moveToNext()) {
+                    val size = cursor.getLong(sizeCol)
+                    if (size >= minExpectedBytes) {
+                        val id = cursor.getLong(idCol)
+                        val uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                        // Verify URI is still readable
+                        val ok = runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { it.read() >= 0 } == true
+                        }.getOrDefault(false)
+                        if (ok) {
+                            return SavedApkHandle(contentUri = uri, readableFile = null)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fallback check on direct public Downloads/DMusic folder (API 26–28 or direct file access)
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DMusic")
+        val directFile = File(dir, fileName)
+        if (directFile.exists() && directFile.canRead() && directFile.length() >= minExpectedBytes) {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", directFile)
+            return SavedApkHandle(contentUri = uri, readableFile = directFile)
+        }
+
+        // Also check app cache mirror in case MediaStore entry was cleaned
+        val cacheFile = File(File(context.cacheDir, "updates"), fileName)
+        if (cacheFile.exists() && cacheFile.length() >= minExpectedBytes) {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cacheFile)
+            return SavedApkHandle(contentUri = uri, readableFile = cacheFile)
+        }
+
+        return null
+    }
+
+    private fun downloadToPublicDownloads(release: ReleaseInfo, url: String): SavedApkHandle {
+        val fileName = expectedApkFileName(release)
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "DMusicAndroid/$currentVersion")
+            .get()
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/DMusic")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val insertedUri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            if (insertedUri != null) {
+                try {
+                    http.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) error("HTTP ${resp.code} saat mengunduh APK")
+                        val body = resp.body ?: error("Respons kosong")
+                        val total = body.contentLength().takeIf { it > 0 } ?: release.apkSizeBytes
+                        context.contentResolver.openOutputStream(insertedUri)?.use { output ->
+                            body.byteStream().use { input ->
+                                val buf = ByteArray(16 * 1024)
+                                var read = 0L
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    output.write(buf, 0, n)
+                                    read += n
+                                    if (total > 0) {
+                                        val frac = (read.toFloat() / total).coerceIn(0f, 1f)
+                                        _state.update { st -> st.copy(downloadProgress = frac) }
+                                    }
+                                }
+                            }
+                        } ?: error("Tidak bisa menulis ke folder Download/DMusic")
+                    }
+                    val doneValues = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                    context.contentResolver.update(insertedUri, doneValues, null, null)
+                    return SavedApkHandle(contentUri = insertedUri, readableFile = null)
+                } catch (e: Throwable) {
+                    runCatching { context.contentResolver.delete(insertedUri, null, null) }
+                    throw e
+                }
+            }
+        }
+
+        // Fallback for API 26–28 (or if MediaStore insert unavailable)
+        val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DMusic")
+        val targetDir = if (publicDir.exists() || publicDir.mkdirs()) publicDir else File(context.cacheDir, "updates").apply { mkdirs() }
+        val target = File(targetDir, fileName)
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("HTTP ${resp.code} saat mengunduh APK")
+            val body = resp.body ?: error("Respons kosong")
+            val total = body.contentLength().takeIf { it > 0 } ?: release.apkSizeBytes
+            body.byteStream().use { input ->
+                FileOutputStream(target).use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    var read = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                        read += n
+                        if (total > 0) {
+                            val frac = (read.toFloat() / total).coerceIn(0f, 1f)
+                            _state.update { st -> st.copy(downloadProgress = frac) }
+                        }
+                    }
+                }
+            }
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
+        return SavedApkHandle(contentUri = uri, readableFile = target)
+    }
+
+    private suspend fun verifyAndLaunchInstaller(handle: SavedApkHandle, release: ReleaseInfo) {
+        // Prepare a fast local FileProvider mirror (copied locally from Download/DMusic — ZERO network!)
+        // so both signature verification AND OEM installers (Vivo/MIUI/Samsung) always work cleanly.
+        val installFile = withContext(Dispatchers.IO) {
+            if (handle.readableFile != null && handle.readableFile.canRead()) {
+                handle.readableFile
+            } else {
+                runCatching {
+                    val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+                    val localCopy = File(dir, expectedApkFileName(release))
+                    if (!localCopy.exists() || localCopy.length() < 1_000_000L) {
+                        dir.listFiles()?.forEach { if (it.name != localCopy.name) it.delete() }
+                        context.contentResolver.openInputStream(handle.contentUri)?.use { input ->
+                            FileOutputStream(localCopy).use { output -> input.copyTo(output, 32 * 1024) }
+                        }
+                    }
+                    localCopy.takeIf { it.exists() && it.length() > 1_000_000L }
+                }.getOrNull()
+            }
+        }
+
+        // Check whether installed package signature matches the downloaded APK signature!
+        if (installFile != null && hasSignatureConflict(installFile)) {
+            _state.update {
+                it.copy(
+                    signatureMismatch = true,
+                    statusMessage = "Tanda tangan APK versi lama berbeda (transisi sekali saja). APK sudah tersimpan di Download/DMusic/${expectedApkFileName(release)} — hapus versi lama lalu pasang dari sana.",
+                )
+            }
+            return
+        }
+
+        val installUri = if (installFile != null) {
+            runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", installFile)
+            }.getOrDefault(handle.contentUri)
+        } else {
+            handle.contentUri
+        }
+
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(installUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(intent)
+        }.onFailure { err ->
+            _state.update { it.copy(statusMessage = "Gagal membuka installer: ${err.message}") }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hasSignatureConflict(apkFile: File): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        return runCatching {
+            val pm = context.packageManager
+            val installed = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+                ?: return@runCatching false
+            val installedSigs = installed.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet().orEmpty()
+            val archiveSigs = archive.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet().orEmpty()
+            installedSigs.isNotEmpty() && archiveSigs.isNotEmpty() && installedSigs.intersect(archiveSigs).isEmpty()
+        }.getOrDefault(false)
+    }
+
+    private fun fetchLatestRelease(): ReleaseInfo? {
+        val req = Request.Builder()
+            .url("https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=10")
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "DMusicAndroid/$currentVersion")
+            .get()
+            .build()
+        http.newCall(req).execute().use { resp ->
+            if (resp.code == 404) return null
+            if (!resp.isSuccessful) error("GitHub API HTTP ${resp.code}")
+            val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonArray
+            val candidates = arr.mapNotNull { el ->
+                val obj = el.jsonObject
+                if (obj["draft"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
+                val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                tag to obj
+            }
+            // Always pick the highest semantic version among all non-draft releases (never rely solely on API order!)
+            val (_, bestObj) = candidates.reduceOrNull { best, cur ->
+                if (isNewerVersion(cur.first, best.first)) cur else best
+            } ?: return null
+
+            val tag = bestObj["tag_name"]?.jsonPrimitive?.contentOrNull ?: return null
+            val name = bestObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: tag
+            val body = bestObj["body"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+            val htmlUrl = bestObj["html_url"]?.jsonPrimitive?.contentOrNull ?: RELEASES_PAGE
+            val published = bestObj["published_at"]?.jsonPrimitive?.contentOrNull.orEmpty().take(10)
+            val prerelease = bestObj["prerelease"]?.jsonPrimitive?.booleanOrNull ?: false
+
+            val apkAsset = bestObj["assets"]?.jsonArray
+                ?.mapNotNull { it.jsonObject }
+                ?.firstOrNull { a ->
+                    a["name"]?.jsonPrimitive?.contentOrNull?.endsWith(".apk", ignoreCase = true) == true
+                }
+            return ReleaseInfo(
+                tagName = tag,
+                title = name,
+                changelog = body.ifBlank { "Pembaruan performa dan perbaikan bug terbaru." },
+                htmlUrl = htmlUrl,
+                apkDownloadUrl = apkAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull,
+                apkName = apkAsset?.get("name")?.jsonPrimitive?.contentOrNull,
+                apkSizeBytes = apkAsset?.get("size")?.jsonPrimitive?.longOrNull ?: 0L,
+                publishedAt = published,
+                isPrerelease = prerelease,
+            )
+        }
+    }
+
+    companion object {
+        const val REPO_OWNER = "danzyyy19"
+        const val REPO_NAME = "d-music"
+        const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
+
+        val BUNDLED_CHANGELOG: String = """
+            v0.4.0 — Stabilitas Jaringan, Equalizer Nyata, Discord RPC & Fitur Lengkap
+            • Isolasi 3 jalur jaringan terpisah (Streaming/Cari, Cover Album Coil, Lirik/Terjemahan) + pembatalan HTTP instan agar performa tetap kencang walau memutar musik berjam-jam
+            • Perbaikan total sampul album saat auto-next: preloading lagu berikutnya, cache bersama 544px, HTTP/2 keep-alive anti-putus, dan auto-retry dengan fallback YouTube
+            • Perbaikan 10-Band Equalizer: memperbaiki bug koma desimal lokal Indonesia yang sebelumnya mereset semua band ke 0 dB, preview audio real-time saat menggeser, serta slider 60fps yang mulus
+            • Discord Rich Presence asli untuk Android (status "Listening to", sampul album, durasi berjalan, login langsung atau token)
+            • Swipe kiri/kanan pada mini-player bawah untuk Next & Previous lagu dengan umpan balik haptik
+            • Pemilih resolusi video langsung saat memutar Video Musik (Auto, 1080p, 720p, 480p, 360p, 240p)
+            • Fitur baru: tab Terkait & Komentar di Now Playing, Info Lagu & klik Artis/Album, Smart Shuffle 3 mode, Pitch/Transpose & Vocal Remover (Sing), Heatmap seekbar, Manajemen Playlist & Auto-Sync offline, Kenali Lagu (Shazam), Transfer Spotify, Musik Lokal & Upload, Tema Komunitas + impor JSON, Proxy, Backup Stream HLS, dan sinkronisasi Host Listen Together (Jam)
+
+            v0.3.2-beta — Identitas Logo Orisinal D'Music & Kepatuhan Merek Dagang
+            • Mengganti ikon aplikasi (launcher), ikon README, dan badge notifikasi dengan emblem orisinal D'Music (3 bar gelombang harmonik + lengkung D bergradien Indigo-Violet-Rose) yang 100% bebas kemiripan merek dagang pihak ketiga
+            • Mengganti pilihan gaya logo menjadi 3 desain orisinal D'Music: D'Music Wave, D'Music Vinyl, dan D'Music Minimal
+            • Menambahkan disclaimer independen resmi di dalam aplikasi & README, serta dokumen PRIVACY.md dan NOTICE.md untuk kepatuhan penuh GPL-3.0
+
+            v0.3.1-beta — Scroll 60/120fps, Hapus File Offline & Backup Histori Otomatis
+            • Menghilangkan recomposition 30x/detik di seluruh layar saat musik diputar (scroll Setelan, Beranda, Jelajah, Cari, Koleksi super mulus)
+            • Optimasi latar belakang Kawarp dengan drawWithCache + contentType & cache asset tema di Setelan
+            • Menghapus lagu offline di aplikasi kini otomatis ikut menghapus file fisik hasil unduhan di folder tujuan (Music/D'Music maupun folder kustom)
+            • Histori pemutaran & statistik jam dengar kini tersimpan otomatis setiap 15 detik, saat pause/tutup, tampil real-time bersama daftar Terakhir Diputar, serta dibackup otomatis ke Download/DMusic/dmusic_history_backup.json agar tidak hilang saat update/reinstall
+
+            v0.3-beta — Podcast, Pencarian Pintar, Folder Unduhan & Toast Bersih
+            • Notifikasi toast mengambang yang simpel & elegan untuk setiap aksi (Download, Favorit, Antrean, Tema, Folder, Riwayat)
+            • Pemilih folder hasil unduhan kustom di Setelan (file langsung terlihat di File Manager HP)
+            • Perbaikan penuh fitur Podcast: episode & show Podcast kini tampil dan bisa langsung diputar
+            • Riwayat Pencarian lokal (ketuk ulang, hapus per item, hapus semua) + peringkat hasil pencarian memprioritaskan lagu Original & Terpopuler di atas remix/cover
+            • Smart Autoplay (ala Spotify): rekomendasi lagu selanjutnya otomatis memadukan radio konteks lagu + selera artis & lagu favoritmu tanpa mengulang lagu baru diputar
+            • Perbaikan bug ruang kosong berlebih di bagian bawah Setelan, Beranda, Jelajah, Cari, dan Koleksi
+            • Perbaikan bug ringkasan changelog lokal agar selalu menampilkan versi terpasang yang benar & pembaruan otomatis memilih versi semver tertinggi
+
+            v0.2-beta — 30 Tema Nyata, Notifikasi Kustom & Auto-Updater Sempurna
+            • Auto-Updater simpan APK ke folder Download/DMusic HP dan tidak pernah mengunduh ulang file yang sudah ada
+            • Deteksi pembaruan otomatis setiap kali aplikasi dibuka atau kembali aktif (ON_RESUME)
+            • Tampilan catatan pembaruan rapi tanpa simbol markdown mentah (#, **, ---, <sub>)
+            • Pemeriksaan izin pasang & kompatibilitas tanda tangan APK sebelum instalasi
+            • Lirik otomatis berada sedikit di atas tengah layar (agar baris berikutnya mudah terbaca) + tombol Sync cepat saat ter-scroll
+            • Seluruh 30 Tema kini punya warna, permukaan, gaya sampul (Vinyl berputar, Full-Bleed, Glass, Neon), dan tata letak yang benar-benar berbeda
+            • Kustomisasi Notifikasi Media lengkap: pilih tombol tambahan (Favorit, Acak, Ulangi, -10d/+10d, Tutup) & 5 gaya sampul album notifikasi
+
+            v0.1.1-beta — Penyempurnaan Auto-Updater & Konsistensi APK
+            • Konsistensi signing key GitHub Actions & lokal agar pembaruan otomatis berjalan mulus tanpa logout Google
+            • Tombol "Lihat detail rilis di GitHub ↗" langsung pada popup pembaruan
+
+            v0.1-beta — Rilis Awal D'Music
+            • Streaming YouTube Music native (Opus 48kHz & 256kbps Premium)
+            • Lirik Karaoke Wave multi-bahasa, mode Full-Screen Karaoke, Romanisasi & Terjemahan 38 bahasa
+            • Mode Video Musik Official (OMV + segmentMap), Mode Offline + Lirik Offline, 10-Band EQ & Studio Hi-Fi
+        """.trimIndent()
+
+        /**
+         * Compares version tags such as `v0.1-beta`, `0.2-beta`, `v0.1.0`, `1.0.0`.
+         * Stable release of the same numeric tuple (`0.1.0`) is considered newer than prerelease (`0.1-beta`).
+         */
+        internal fun isNewerVersion(remoteTag: String, localVersion: String): Boolean {
+            val r = parseVersion(remoteTag)
+            val l = parseVersion(localVersion)
+            val maxLen = maxOf(r.nums.size, l.nums.size)
+            for (i in 0 until maxLen) {
+                val rv = r.nums.getOrElse(i) { 0 }
+                val lv = l.nums.getOrElse(i) { 0 }
+                if (rv != lv) return rv > lv
+            }
+            if (r.isPrerelease != l.isPrerelease) {
+                return !r.isPrerelease && l.isPrerelease
+            }
+            return r.preRank > l.preRank
+        }
+
+        private data class ParsedVer(val nums: List<Int>, val isPrerelease: Boolean, val preRank: Int)
+
+        private fun parseVersion(raw: String): ParsedVer {
+            val clean = raw.trim().removePrefix("v").removePrefix("V")
+            val main = clean.substringBefore('-').substringBefore(' ')
+            val pre = clean.substringAfter('-', "").lowercase()
+            val nums = main.split('.').mapNotNull { it.filter(Char::isDigit).toIntOrNull() }.ifEmpty { listOf(0) }
+            val isPre = pre.isNotEmpty()
+            val rank = when {
+                !isPre -> Int.MAX_VALUE
+                pre.startsWith("rc") -> 300 + (pre.filter(Char::isDigit).toIntOrNull() ?: 0)
+                pre.startsWith("beta") -> 200 + (pre.filter(Char::isDigit).toIntOrNull() ?: 0)
+                pre.startsWith("alpha") -> 100 + (pre.filter(Char::isDigit).toIntOrNull() ?: 0)
+                else -> pre.filter(Char::isDigit).toIntOrNull() ?: 1
+            }
+            return ParsedVer(nums, isPre, rank)
+        }
+    }
+}

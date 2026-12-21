@@ -1,0 +1,579 @@
+package com.dmusic.app.feature.browse
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import coil3.compose.AsyncImage
+import com.dmusic.app.SpotifyTransferUiState
+import com.dmusic.app.core.designsystem.LocalAppVisuals
+import com.dmusic.app.core.model.AccountChannel
+import com.dmusic.app.core.model.Track
+import com.dmusic.app.core.network.ProxyMode
+import com.dmusic.app.core.network.ProxyUrlParser
+import com.dmusic.app.core.recognize.RecognizePhase
+
+@Composable
+fun SongRecognitionDialog(
+    phase: RecognizePhase,
+    onStartAgain: () -> Unit,
+    onCancel: () -> Unit,
+    onPlayTrack: (Track) -> Unit,
+    onSearchQuery: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    Dialog(onDismissRequest = {
+        onCancel()
+        onDismiss()
+    }) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Mic, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
+                        Text("Kenali Lagu", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    IconButton(onClick = { onCancel(); onDismiss() }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim)
+                    }
+                }
+
+                when (phase) {
+                    is RecognizePhase.Idle -> {
+                        Text("Ketuk mulai lalu dekatkan mikrofon ke lagu yang sedang diputar.", color = visuals.textDim, fontSize = 13.sp)
+                        Button(
+                            onClick = onStartAgain,
+                            colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Mic, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Mulai Mendengarkan", color = Color.White, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    is RecognizePhase.Listening -> {
+                        Row(
+                            modifier = Modifier.height(48.dp).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            phase.bars.forEach { level ->
+                                Box(
+                                    modifier = Modifier
+                                        .width(6.dp)
+                                        .height((10 + level * 36).dp)
+                                        .clip(CircleShape)
+                                        .background(if (phase.hearing) visuals.accent else visuals.textFaint.copy(alpha = 0.4f)),
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (phase.hearing) "Mendengarkan musik... (${phase.elapsedSec}d)" else "Menunggu suara musik...",
+                            color = visuals.text,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        OutlinedButton(onClick = { onCancel(); onDismiss() }, shape = RoundedCornerShape(10.dp)) {
+                            Text("Batalkan", color = visuals.text)
+                        }
+                    }
+                    is RecognizePhase.Identifying -> {
+                        CircularProgressIndicator(color = visuals.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(32.dp))
+                        Text("Mencocokkan lagu di YouTube Music...", color = visuals.text, fontSize = 14.sp)
+                    }
+                    is RecognizePhase.Found -> {
+                        AsyncImage(
+                            model = phase.track.bestThumbUrl(300),
+                            contentDescription = phase.track.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(110.dp).clip(RoundedCornerShape(12.dp)).background(visuals.surfaceElevated),
+                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(phase.track.title, color = visuals.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(phase.track.artistLine, color = visuals.textDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    onPlayTrack(phase.track)
+                                    onDismiss()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Putar", color = Color.White, fontWeight = FontWeight.Medium)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onSearchQuery("${phase.heard.title} ${phase.heard.artist}")
+                                    onDismiss()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Search, null, tint = visuals.text, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Cari", color = visuals.text)
+                            }
+                        }
+                    }
+                    is RecognizePhase.Unsure -> {
+                        Icon(Icons.Rounded.GraphicEq, null, tint = visuals.accent, modifier = Modifier.size(34.dp))
+                        Text(phase.heard.title, color = visuals.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text(phase.heard.artist, color = visuals.textDim, fontSize = 13.sp)
+                        Button(
+                            onClick = {
+                                onSearchQuery("${phase.heard.title} ${phase.heard.artist}")
+                                onDismiss()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Cari di YouTube Music", color = Color.White)
+                        }
+                    }
+                    is RecognizePhase.NoMatch -> {
+                        Text("Lagu tidak dikenali. Coba dekatkan mikrofon atau ulangi.", color = visuals.textDim, fontSize = 13.sp)
+                        Button(
+                            onClick = onStartAgain,
+                            colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Coba Lagi", color = Color.White)
+                        }
+                    }
+                    is RecognizePhase.Failed -> {
+                        Text(phase.message, color = Color(0xFFFFB4AB), fontSize = 13.sp)
+                        Button(
+                            onClick = onStartAgain,
+                            colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Coba Lagi", color = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SpotifyTransferDialog(
+    uiState: SpotifyTransferUiState,
+    signedIn: Boolean,
+    onStartTransfer: (String) -> Unit,
+    onPlayMatched: (List<Track>) -> Unit,
+    onSaveToPlaylist: () -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    var link by remember { mutableStateOf("") }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Transfer dari Spotify", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim)
+                    }
+                }
+
+                Text(
+                    "Tempel tautan playlist, album, atau lagu publik dari open.spotify.com untuk dicocokkan ke YouTube Music.",
+                    color = visuals.textDim,
+                    fontSize = 12.sp,
+                )
+
+                OutlinedTextField(
+                    value = link,
+                    onValueChange = { link = it },
+                    placeholder = { Text("https://open.spotify.com/playlist/...", color = visuals.textFaint, fontSize = 12.sp) },
+                    singleLine = true,
+                    enabled = !uiState.running,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (uiState.running) {
+                    val progress = if (uiState.totalCount > 0) uiState.doneCount.toFloat() / uiState.totalCount else 0f
+                    LinearProgressIndicator(
+                        progress = { progress.coerceIn(0.05f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                        color = visuals.accent,
+                        trackColor = visuals.surfaceElevated,
+                    )
+                    Text(uiState.statusText, color = visuals.textDim, fontSize = 12.sp)
+                } else {
+                    Button(
+                        onClick = { onStartTransfer(link) },
+                        enabled = link.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Cocokkan Lagu", color = Color.White, fontWeight = FontWeight.Medium)
+                    }
+                }
+
+                uiState.error?.let { err ->
+                    Text(err, color = Color(0xFFFFB4AB), fontSize = 12.sp)
+                }
+
+                uiState.result?.let { res ->
+                    Text(
+                        "${res.playlistName} · ${res.matchedTracks.size}/${res.sourceTracks.size} lagu cocok",
+                        color = visuals.text,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 180.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(res.matchedTracks, key = { it.id }) { track ->
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AsyncImage(
+                                    model = track.bestThumbUrl(96),
+                                    contentDescription = track.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(34.dp).clip(RoundedCornerShape(6.dp)),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(track.title, color = visuals.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(track.artistLine, color = visuals.textDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (res.matchedTracks.isNotEmpty()) {
+                                    onPlayMatched(res.matchedTracks)
+                                    onDismiss()
+                                }
+                            },
+                            enabled = res.matchedTracks.isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Putar", color = Color.White, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onSaveToPlaylist,
+                            enabled = signedIn && res.matchedTracks.isNotEmpty() && !uiState.savingPlaylist,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            if (uiState.savingPlaylist) {
+                                CircularProgressIndicator(color = visuals.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                            } else {
+                                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = visuals.text, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (signedIn) "Simpan Playlist" else "Login dulu", color = visuals.text, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CreateOrEditPlaylistDialog(
+    initialTitle: String = "",
+    initialDescription: String = "",
+    isEdit: Boolean = false,
+    onConfirm: (title: String, description: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    var title by remember { mutableStateOf(initialTitle) }
+    var desc by remember { mutableStateOf(initialDescription) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    if (isEdit) "Ubah Playlist" else "Buat Playlist Baru",
+                    color = visuals.text,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Nama playlist") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (isEdit) {
+                    OutlinedTextField(
+                        value = desc,
+                        onValueChange = { desc = it },
+                        label = { Text("Deskripsi (opsional)") },
+                        maxLines = 3,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(10.dp)) {
+                        Text("Batal", color = visuals.text)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            if (title.isNotBlank()) {
+                                onConfirm(title.trim(), desc.trim())
+                                onDismiss()
+                            }
+                        },
+                        enabled = title.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("Simpan", color = Color.White, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ProxySettingsDialog(
+    mode: ProxyMode,
+    customUrl: String,
+    onSave: (ProxyMode, String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    var selectedMode by remember { mutableStateOf(mode) }
+    var urlInput by remember { mutableStateOf(customUrl) }
+    val validCustom = selectedMode != ProxyMode.Custom || ProxyUrlParser.parse(urlInput) != null
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Pengaturan Proxy", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim)
+                    }
+                }
+
+                ProxyMode.entries.forEach { m ->
+                    val active = selectedMode == m
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (active) visuals.accent.copy(alpha = 0.14f) else visuals.surfaceElevated.copy(alpha = 0.5f))
+                            .clickable { selectedMode = m }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(m.label, color = if (active) visuals.accent else visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        if (active) Icon(Icons.Rounded.Check, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                if (selectedMode == ProxyMode.Custom) {
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        label = { Text("URL Proxy (http:// atau socks5://)") },
+                        placeholder = { Text("socks5://127.0.0.1:1080", fontSize = 12.sp) },
+                        singleLine = true,
+                        isError = urlInput.isNotBlank() && !validCustom,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (urlInput.isNotBlank() && !validCustom) {
+                        Text("Format tidak valid. Contoh: http://host:8080 atau socks5://host:1080", color = Color(0xFFFFB4AB), fontSize = 11.sp)
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        onSave(selectedMode, urlInput)
+                        onDismiss()
+                    },
+                    enabled = validCustom,
+                    colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Terapkan Proxy", color = Color.White, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ChannelSwitcherDialog(
+    channels: List<AccountChannel>,
+    onSelect: (AccountChannel) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Pilih Channel Akun", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim)
+                    }
+                }
+
+                if (channels.isEmpty()) {
+                    Text("Tidak ada channel tambahan pada akun Google ini.", color = visuals.textDim, fontSize = 13.sp)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        channels.forEach { ch ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (ch.isSelected) visuals.accent.copy(alpha = 0.14f) else visuals.surfaceElevated.copy(alpha = 0.5f))
+                                    .clickable {
+                                        onSelect(ch)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Rounded.AccountCircle, null, tint = if (ch.isSelected) visuals.accent else visuals.textDim, modifier = Modifier.size(22.dp))
+                                    Column {
+                                        Text(ch.name, color = if (ch.isSelected) visuals.accent else visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                        ch.handle?.let { Text(it, color = visuals.textDim, fontSize = 11.sp) }
+                                    }
+                                }
+                                if (ch.isSelected) {
+                                    Icon(Icons.Rounded.Check, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

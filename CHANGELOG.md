@@ -1,96 +1,79 @@
 # Changelog
 
-Semua perubahan penting pada **D'Music** dicatat di sini. Setiap rilis di halaman [GitHub Releases](https://github.com/danzyyy19/d-music/releases) juga menampilkan ringkasan lengkap fitur dan perbaikan bug.
+Catatan perubahan untuk setiap rilis **D'Music**. Ringkasan versi terbaru juga tampil langsung di dialog pembaruan dalam aplikasi dan di [GitHub Releases](https://github.com/danzyyy19/d-music/releases).
 
----
+## [v0.4.0] - 2026-12-21
+
+### Fitur baru
+- **Discord Rich Presence native Android:** Tampilkan status "Listening to D'Music" beserta sampul album, durasi berjalan, dan tombol tautan lagu di profil Discord lewat Gateway v10. Tersedia di **Setelan › Koneksi & sosial › Discord Rich Presence** dengan login WebView bawaan maupun input token manual.
+- **Gestur geser di mini-player:** Geser ke kiri pada mini-player bawah untuk lanjut ke lagu berikutnya, atau geser ke kanan untuk kembali ke lagu sebelumnya, lengkap dengan umpan balik haptik dan indikator arah.
+- **Pemilih resolusi video langsung:** Ganti kualitas video secara langsung (`Auto`, `1080p`, `720p`, `480p`, `360p`, `240p`) saat memutar Official Music Video.
+- **Info lagu & halaman artis/album:** Ketuk ikon info di Now Playing untuk melihat bitrate, codec, loudness, ID video, dan tautan langsung ke halaman artis maupun album.
+- **Tab Komentar & Terkait + sinkronisasi Jam Host:** Menambahkan panel Komentar dan Lagu Terkait di Now Playing, serta menyambungkan sinkronisasi host dan perpindahan lagu otomatis tamu pada Listen Together (Jam).
+
+### Perbaikan bug & performa
+- **Performa stabil untuk sesi putar panjang:** Memisahkan koneksi OkHttp ke 3 pool terpisah (interaktif, sampul gambar, dan latar belakang), mengganti request blocking dengan `executeCancellable`, menambahkan circuit breaker per layanan terjemahan, serta membatasi permintaan MyMemory agar sesi panjang tidak lagi memperlambat pencarian, terjemahan, atau perpindahan lagu.
+- **Perbaikan penuh 10-Band Equalizer:** Memperbaiki bug pemisah desimal koma pada bahasa Indonesia (`id_ID`) yang sebelumnya mereset semua band kembali ke `0.0dB`, menambahkan pratinjau DSP 0ms saat slider digeser, merapikan ukuran dialog agar slider mudah digeser, dan menyetel headroom agar perubahan bass/vokal/treble terdengar jelas.
+- **Sampul album anti-kosong saat otomatis ganti lagu:** Menghubungkan Coil 3 ke `SingletonImageLoader` dengan pool HTTP khusus (keep-alive 30 detik, HTTP/2 ping 15 detik, dan fallback DoH), menyatukan ukuran cache `544px`, preload sampul lagu saat ini dan berikutnya, serta auto-retry dengan fallback `i.ytimg.com`.
+- **Pencarian akurat & anti-timeout:** Memperbaiki peringkat pencarian agar versi resmi/studio muncul di hasil teratas (seperti *Sesi Potret* oleh eńau & Ari Lesmana) dan mengurangi retry berlebihan agar hasil muncul di bawah 1 detik.
+- **Anti-macet saat ganti lagu cepat:** Menambahkan `playbackGeneration`, penghentian `ExoPlayer` instan, dan pembatalan OkHttp `Call` aktif di `ChunkedStreamDataSource` agar tombol putar tidak lagi berputar terus saat pindah lagu.
+- **Perbaikan kontras & UI:** Memperbaiki kontras teks banner Beranda di mode Terang, deduplikasi pembaruan layout `MediaSession`, dan merapikan struktur paket kode ke `com.dmusic.app`.
 
 ## [v0.3.2-beta] - 2026-12-21
 
-### Identitas Visual & Kepatuhan Open-Source
-- Mengganti seluruh ikon launcher, badge notifikasi minimalis, dan ikon README dengan emblem orisinal **D'Music** (gelombang harmonik + lengkung huruf D, gradien Indigo–Violet–Rose) agar 100% bebas kemiripan merek dagang pihak ketiga.
+### Identitas visual & kepatuhan open-source
+- Mengganti seluruh ikon launcher, badge notifikasi minimalis, dan ikon README dengan emblem orisinal D'Music (gelombang harmonik + lengkung huruf D, gradien merah studio) bebas tepi hitam pada ikon adaptif Samsung One UI.
 - Mengganti pilihan `LogoStyle` menjadi 3 gaya orisinal: **D'Music Wave**, **D'Music Vinyl**, dan **D'Music Minimal**.
-- Menambahkan disclaimer non-afiliasi resmi di aplikasi & README, `PRIVACY.md`, dan `NOTICE.md`.
-
----
+- Menambahkan disclaimer non-afiliasi di aplikasi & README, `PRIVACY.md`, dan `NOTICE.md`.
 
 ## [v0.3.1-beta] - 2026-12-21
 
-### Optimasi Performa
-- Memisahkan aliran `positionMs` (30Hz) dari `PlaybackUiState` global sehingga halaman **Setelan**, **Beranda**, **Jelajah**, **Cari**, dan **Koleksi** tidak lagi mengalami recomposition 30x/detik saat musik diputar.
-- Mengoptimalkan `AeriAnimatedBackdrop` dengan `Modifier.drawWithCache` & caching `ShaderBrush`, serta `contentType` + cache cover tema di Setelan.
+### Optimasi performa
+- Memisahkan aliran `positionMs` (30Hz) dari `PlaybackUiState` global sehingga halaman Beranda, Jelajah, Cari, Koleksi, dan Setelan tidak lagi mengalami recomposition 30x/detik saat musik diputar.
+- Mengoptimalkan backdrop animasi dengan `Modifier.drawWithCache` dan caching `ShaderBrush`, serta caching cover tema di Setelan.
 
-### Perbaikan Bug
-- **Hapus File Fisik Unduhan Offline:** Menghapus lagu offline di aplikasi kini otomatis ikut menghapus file aslinya di folder `Music/D'Music` maupun folder kustom SAF.
-- **Histori Pemutaran & Statistik Persisten:** Checkpoint otomatis tiap 15 detik + saat pause/tutup, tampil real-time bersama **Terakhir Diputar**, serta auto-backup/restore di `Download/DMusic/dmusic_history_backup.json`.
-
----
+### Perbaikan bug
+- Menghapus lagu offline di aplikasi kini otomatis ikut menghapus file fisiknya di `Music/D'Music` maupun folder kustom SAF.
+- Histori pemutaran & statistik lokal kini tersimpan lewat checkpoint otomatis tiap 15 detik dan backup/restore di `Download/DMusic/dmusic_history_backup.json`.
 
 ## [v0.3-beta] - 2026-12-21
 
-### Fitur Baru
-- **Notifikasi Toast Aksi Simpel:** Feedback kapsul minimalis untuk download, favorit, antrean, tema, folder unduhan, dan sinkronisasi lirik.
-- **Pemilih Folder Unduhan Kustom:** Pilih folder penyimpanan lagu unduhan di HP (`Setelan › Offline & penyimpanan › Folder hasil unduhan`) atau default `Music/D'Music`.
-- **Riwayat Pencarian & Peringkat Original Terpopuler:** Simpan riwayat pencarian + urutkan lagu studio Original & paling populer di atas remix/cover.
-- **Smart Autoplay (Ala Spotify):** Rekomendasi otomatis memadukan radio kontekstual + DNA selera lokal tanpa pengulangan.
+### Fitur baru
+- Notifikasi toast kapsul untuk aksi unduhan, favorit, antrean, tema, folder unduhan, dan sinkronisasi lirik.
+- Pemilih folder unduhan kustom di **Setelan › Offline & penyimpanan › Folder hasil unduhan**.
+- Riwayat pencarian dengan peringkat studio Original terpopuler di atas remix/cover.
+- Smart Autoplay yang memadukan radio kontekstual dengan histori lokal tanpa pengulangan.
 
-### Perbaikan Bug
-- **Fitur Podcast:** Mendukung penuh episode (`musicMultiRowListItemRenderer`) & acara Podcast (`MPSP...`).
-- **Ruang Kosong Scroll Bawah:** Menghapus kelebihan `bottom = 148.dp` di seluruh layar utama agar berhenti rapi tepat di akhir konten.
-- **Changelog Lokal & Semver Auto-Updater:** Ringkasan lokal selalu sesuai versi terpasang dan pengecekan rilis selalu memilih versi tertinggi.
-
----
+### Perbaikan bug
+- Dukungan penuh episode & acara Podcast (`MPSP...`).
+- Menghapus ruang kosong berlebih di akhir scroll layar utama.
+- Ringkasan changelog lokal dan perbandingan semver Auto-Updater.
 
 ## [v0.2-beta] - 2026-12-21
 
-### Fitur Baru
-- **30 Tema Visual yang Benar-Benar Berbeda:** Palet khas, permukaan, radius, backdrop, dan 7 gaya bingkai sampul (`VinylDisc`, `GlassFrame`, `NeonGlow`, `MaterialExpressive`, `FullBleedCard`, `CinemaFrame`, `Standard`) untuk seluruh 30 tema.
-- **Kustomisasi Notifikasi Media:** Pratinjau live, pilih 2 tombol tambahan (`Favorit`, `Acak`, `Ulangi`, `-10d`, `+10d`, `Tutup`), 5 gaya sampul album notifikasi (`Original`, `Kartu Membulat`, `Piringan Vinyl`, `Poster + Glow`, `Minimalis`), dan 3 format subjudul.
-- **Tombol Sync Lirik Cepat:** Tombol mengambang **Sync** saat lirik di-scroll manual untuk kembali sinkron ke posisi lagu.
-- **Simpan APK Update ke `Download/DMusic/`:** Auto-Updater menyimpan APK di folder Download internal HP dan tidak mengunduh ulang file yang sudah ada.
+### Fitur baru
+- 30 tema visual dengan palet, permukaan, radius, backdrop, dan 7 gaya bingkai sampul berbeda.
+- Kustomisasi notifikasi media (2 tombol tambahan, 5 gaya sampul, 3 format subjudul).
+- Tombol cepat **Sync** saat lirik di-scroll manual.
+- Penyimpanan APK pembaruan ke `Download/DMusic/` tanpa mengunduh ulang file yang sama.
 
-### Perbaikan Bug
-- Deteksi pembaruan otomatis kini berjalan setiap kali aplikasi dibuka atau kembali aktif (`ON_RESUME`).
-- Tampilan catatan pembaruan kini dirender rapi tanpa markdown mentah (`###`, `**`, `---`, `<sub>`).
-- Posisi auto-scroll lirik kini stabil di ~30% dari atas layar (sedikit di atas tengah) agar baris berikutnya mudah diprediksi, termasuk saat dibuka di tengah lagu.
-- Pemeriksaan izin pasang aplikasi & deteksi konflik tanda tangan APK otomatis dengan panduan jelas.
-
----
+### Perbaikan bug
+- Deteksi pembaruan berjalan setiap kali aplikasi dibuka atau kembali aktif (`ON_RESUME`).
+- Catatan pembaruan dirender bersih tanpa tanda markdown mentah.
+- Posisi auto-scroll lirik distabilkan di ~30% dari atas layar.
+- Pengecekan izin pasang aplikasi dan deteksi konflik tanda tangan APK.
 
 ## [v0.1.1-beta] - 2026-12-21
 
-### Fitur & Perbaikan
-- **Konsistensi Signature APK untuk Auto-Update:** Menyeragamkan signing key antara build lokal dan GitHub Actions sehingga pembaruan otomatis di dalam aplikasi selalu bisa ditimpa langsung tanpa uninstall dan tanpa logout akun Google.
-- **Tombol "Lihat detail rilis di GitHub ↗":** Ditambahkan langsung di popup pembaruan otomatis (`UpdateAvailableDialog`).
-- **Uji Rilis Auto-Updater:** Rilis verifikasi pembaruan otomatis dari `v0.1-beta` ke `v0.1.1-beta`.
-
----
+### Fitur & perbaikan
+- Menyeragamkan signing key antara build lokal dan GitHub Actions agar pembaruan otomatis tidak logout akun Google.
+- Menambahkan tombol buka detail rilis GitHub di dialog pembaruan otomatis.
 
 ## [v0.1-beta] - 2026-12-21
 
-Rilis beta publik pertama **D'Music** untuk Android!
+Rilis beta publik pertama D'Music untuk Android.
 
-### Fitur Baru
-- **Pemutar Musik Native (Media3 ExoPlayer):** Streaming YouTube Music cepat dan ringan dengan Opus 48 kHz (hingga ~160 kbps VBR untuk akun gratis) & dukungan 256 kbps untuk akun YouTube Premium.
-- **30 Tema Visual & Galeri Tema:** Preview asli untuk seluruh tema, pencarian, filter kategori (`Animasi`, `Vinyl`, `Minimal`, `Cover`), serta 4 mode tampilan (**Sistem**, **Gelap**, **Terang**, dan **Ikuti Lagu**).
-- **Karaoke Wave Multi-Bahasa:** Lirik sinkron dari Better Lyrics (Apple TTML), Unison, LRCLib, dan YouTube Music dengan sapuan per-huruf (Jepang/Mandarin) & per-kata (Rusia/Korea/Indonesia/Inggris), ditambah scroll super halus yang menjaga baris aktif selalu berada di tengah layar.
-- **Mode Full-Screen Karaoke:** Layar lirik bersih tanpa gangguan dengan tombol menu titik tiga (`⋮`) transparan, serta progress bar tipis interaktif di bawah header album pada mode lirik non-full.
-- **Romanisasi & Terjemahan 38 Bahasa:** Sapuan Karaoke Wave di Romanji/Pinyin/KR + pemilih 38 bahasa terjemahan lengkap dengan pencarian.
-- **Mode Video Musik Official:** Pemutar video `TextureView` berbasis `VISIONOS` HLS & H.264+AAC dengan pencocokan ketat **Official Music Video (`MUSIC_VIDEO_TYPE_OMV`)** & sinkronisasi timestamp `segmentMap`.
-- **Pengelola Musik Offline + Lirik Offline:** Unduh `.m4a` / `.opus` + cover lokal + lirik karaoke offline lengkap (termasuk Romanji & terjemahan bahasa pilihan), dilengkapi Mode Offline, pencarian, urutan, Sync Lirik Offline massal, dan Statistik Lokal.
-- **Audio DSP & Equalizer:** 10-Band Peaking Biquad Equalizer (10 preset), **Studio Hi-Fi Enhancer** dengan `tanh` soft-limiter anti-distorsi, Crossfade (`0–12s`), Normalisasi `-14 LUFS`, Skip Silence, dan SponsorBlock.
-- **Kustomisasi Lengkap:** 10 pilihan font terpisah untuk Sistem/Aplikasi & Lirik, gaya logo (`D'Music Wave` / `YT Music Ring`), Banner Beranda kustom (foto galeri/gradien/album), 4 gaya Wave Seekbar, 5 gaya Visualizer Musik, dan Custom Sleep Timer (durasi kustom & jam selesai).
-- **Notifikasi Media & Perilaku Tutup Aplikasi:** Kontrol lengkap (`Prev` / `Play-Pause` / `Next`) di notifikasi & lockscreen, serta opsi otomatis hentikan musik saat aplikasi ditutup dari Recents.
-- **Auto-Updater GitHub & Changelog Langsung:** Pengecekan pembaruan otomatis dari `danzyyy19/d-music`, tombol buka GitHub Releases langsung di aplikasi, ringkasan rilis, dan unduh + pasang APK otomatis.
-- **Dukungan Developer & Hak Cipta:** Tautan Saweria (`saweria.co/danzyyy19`) dan atribusi `Copyright © 2026 danzyyy`.
-
-### Perbaikan Bug
-- Memperbaiki scroll lirik yang sebelumnya turun ke bawah lalu membanting ke atas; kini baris aktif selalu meluncur halus dan tetap berada di tengah layar.
-- Memperbaiki mode Video agar hanya memutar **Official Music Video** asli (validasi `MUSIC_VIDEO_TYPE_OMV`, artis, judul, dan durasi — menolak cover, fan upload, maupun trailer pendek) serta mendukung sinkronisasi intro `segmentMap`.
-- Memperbaiki bug kursor Search & tap sampul album yang menembus ke halaman di belakangnya.
-- Memperbaiki bug tombol `Next` hilang di notifikasi media Android.
-- Memperbaiki bug akun Google ter-logout saat update APK dan bug musik tetap menyala setelah aplikasi di-swipe tutup.
-- Memperbaiki bug Romanji menumpuk di baris atas dan spasi hilang pada lirik TTML word-synced.
-
----
-
-<sub>Copyright © 2026 **danzyyy** · Licensed under [GPL-3.0](LICENSE)</sub>
+- Pemutar musik native Media3 ExoPlayer dengan streaming Opus 48 kHz dan dukungan 256 kbps untuk akun YouTube Premium.
+- 30 tema visual, 4 mode tampilan (Sistem, Gelap, Terang, Ikuti Lagu), 10 font terpisah untuk UI dan lirik, banner Beranda kustom, 4 gaya Wave Seekbar, dan 5 gaya visualizer.
+- Lirik karaoke sinkron dari Better Lyrics, Unison, LRCLib, dan YouTube Music lengkap dengan mode layar penuh, Romanji, dan terjemahan 38 bahasa.
+- Mode Official Music Video (`MUSIC_VIDEO_TYPE_OMV`), pengelola unduhan offline + lirik offline, 10-Band Equalizer, Studio Hi-Fi Enhancer, Crossfade, `-14 LUFS`, Skip Silence, SponsorBlock, Custom Sleep Timer, dan Auto-Updater GitHub.

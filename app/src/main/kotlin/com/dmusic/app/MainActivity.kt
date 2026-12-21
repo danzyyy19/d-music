@@ -1,0 +1,884 @@
+package com.dmusic.app
+
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.dmusic.app.core.designsystem.AnimatedBackdrop
+import com.dmusic.app.core.designsystem.AppTheme
+import com.dmusic.app.core.designsystem.LocalAppStrings
+import com.dmusic.app.core.designsystem.LocalAppVisuals
+import com.dmusic.app.core.designsystem.rememberAlbumColors
+import com.dmusic.app.core.model.Target
+import com.dmusic.app.core.model.Track
+import com.dmusic.app.feature.browse.ChannelSwitcherDialog
+import com.dmusic.app.feature.browse.DetailScreen
+import com.dmusic.app.feature.browse.ExploreScreen
+import com.dmusic.app.feature.browse.HomeScreen
+import com.dmusic.app.feature.browse.LibraryScreen
+import com.dmusic.app.feature.browse.ProxySettingsDialog
+import com.dmusic.app.feature.browse.SearchScreen
+import com.dmusic.app.feature.browse.SongRecognitionDialog
+import com.dmusic.app.feature.browse.SpotifyTransferDialog
+import com.dmusic.app.feature.player.AddToPlaylistDialog
+import com.dmusic.app.feature.player.FloatingMiniPlayer
+import com.dmusic.app.feature.player.NowPlayingScreen
+import com.dmusic.app.feature.settings.FullThemeGalleryDialog
+import com.dmusic.app.feature.settings.GoogleSignInDialog
+import com.dmusic.app.feature.settings.SettingsAndThemesScreen
+import com.dmusic.app.feature.settings.UpdateAvailableDialog
+
+private enum class RootTab(val icon: ImageVector) {
+    Home(Icons.Rounded.Home),
+    Explore(Icons.Rounded.Explore),
+    Search(Icons.Rounded.Search),
+    Library(Icons.Rounded.LibraryMusic),
+    Settings(Icons.Rounded.Tune),
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        val container = (application as MusicApplication).container
+        setContent {
+            val vm: MusicAppViewModel = viewModel(factory = MusicAppViewModel.Factory(container))
+            MusicAppRoot(vm)
+        }
+    }
+}
+
+@Composable
+private fun MusicAppRoot(vm: MusicAppViewModel) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val activity = view.context as? Activity
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val playback by vm.playbackState.collectAsStateWithLifecycle()
+    val session by vm.session.collectAsStateWithLifecycle()
+    val authMessage by vm.authMessage.collectAsStateWithLifecycle()
+    val channels by vm.channels.collectAsStateWithLifecycle()
+    val jam by vm.jamState.collectAsStateWithLifecycle()
+    val discordState by vm.discordState.collectAsStateWithLifecycle()
+    val downloads by vm.downloads.collectAsStateWithLifecycle()
+    val activeDownloads by vm.activeDownloads.collectAsStateWithLifecycle()
+    val syncingOfflineLyrics by vm.syncingOfflineLyrics.collectAsStateWithLifecycle()
+    val updateState by vm.updateState.collectAsStateWithLifecycle()
+    val stats by vm.stats.collectAsStateWithLifecycle()
+    val homeState by vm.home.collectAsStateWithLifecycle()
+    val exploreState by vm.explore.collectAsStateWithLifecycle()
+    val searchState by vm.search.collectAsStateWithLifecycle()
+    val searchHistory by vm.searchHistory.collectAsStateWithLifecycle()
+    val toastState by vm.toast.collectAsStateWithLifecycle()
+    val libraryState by vm.library.collectAsStateWithLifecycle()
+    val detailState by vm.detail.collectAsStateWithLifecycle()
+    val relatedState by vm.related.collectAsStateWithLifecycle()
+    val commentsState by vm.comments.collectAsStateWithLifecycle()
+    val recognizePhase by vm.recognizePhase.collectAsStateWithLifecycle()
+    val spotifyTransferState by vm.spotifyTransfer.collectAsStateWithLifecycle()
+    val communityThemesState by vm.communityThemes.collectAsStateWithLifecycle()
+    val themesFromFlow by vm.themesFlow.collectAsStateWithLifecycle()
+
+    val themes = remember(themesFromFlow) { themesFromFlow.ifEmpty { vm.container.themes } }
+    val activePreset = remember(themes, settings.themeId) {
+        themes.firstOrNull { it.id == settings.themeId } ?: themes.first()
+    }
+    val albumColors = rememberAlbumColors(playback.currentTrack?.bestThumbUrl(544))
+
+    var selectedTab by remember { mutableStateOf(RootTab.Home) }
+    var nowPlayingOpen by remember { mutableStateOf(false) }
+    var themeGalleryOpen by remember { mutableStateOf(false) }
+    var signInOpen by remember { mutableStateOf(false) }
+    var recognizeOpen by remember { mutableStateOf(false) }
+    var spotifyTransferOpen by remember { mutableStateOf(false) }
+    var proxyDialogOpen by remember { mutableStateOf(false) }
+    var channelDialogOpen by remember { mutableStateOf(false) }
+    var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
+
+    val bannerPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) vm.saveCustomBannerFromUri(context, uri)
+    }
+
+    val downloadFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) vm.saveDownloadFolderFromUri(context, uri)
+    }
+
+    val themeFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) vm.importThemeJsonUri(uri)
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            recognizeOpen = true
+            vm.startSongRecognition()
+        } else {
+            vm.showToast("Izin mikrofon diperlukan untuk mengenali lagu", isError = true)
+        }
+    }
+
+    val localAudioPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+
+    val audioStoragePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            vm.scanLocalMusic()
+        } else {
+            vm.showToast("Izin penyimpanan audio diperlukan untuk memindai musik lokal", isError = true)
+        }
+    }
+
+    val triggerSongRecognition: () -> Unit = {
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            recognizeOpen = true
+            vm.startSongRecognition()
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val triggerLocalMusicScan: () -> Unit = {
+        val hasPerm = ContextCompat.checkSelfPermission(context, localAudioPermission) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            vm.scanLocalMusic()
+        } else {
+            audioStoragePermissionLauncher.launch(localAudioPermission)
+        }
+    }
+
+    val openPlaylistPicker: (Track) -> Unit = { track ->
+        playlistPickerTrack = track
+        if (session != null && libraryState.playlists.isEmpty()) {
+            vm.loadLibrary(force = false)
+        }
+    }
+
+    LaunchedEffect(selectedTab) {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        if (selectedTab == RootTab.Explore && exploreState.newAlbums.isEmpty() && exploreState.charts.topSongs.isEmpty()) {
+            vm.loadExplore()
+        } else if (selectedTab == RootTab.Library) {
+            vm.loadLibrary(force = false)
+            if (libraryState.localTracks.isEmpty() &&
+                ContextCompat.checkSelfPermission(context, localAudioPermission) == PackageManager.PERMISSION_GRANTED
+            ) {
+                vm.scanLocalMusic()
+            }
+        }
+    }
+
+    LaunchedEffect(nowPlayingOpen, detailState) {
+        if (nowPlayingOpen || detailState != null) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, settings.autoCheckUpdates, settings.offlineMode) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && settings.autoCheckUpdates && !settings.offlineMode) {
+                vm.checkForUpdateIfDue()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(settings.keepScreenOn, playback.isPlaying, nowPlayingOpen, activity) {
+        val window = activity?.window
+        val shouldKeep = settings.keepScreenOn && (nowPlayingOpen || playback.isPlaying)
+        if (shouldKeep) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    BackHandler(enabled = nowPlayingOpen || detailState != null) {
+        when {
+            nowPlayingOpen -> nowPlayingOpen = false
+            detailState != null -> vm.closeDetail()
+        }
+    }
+
+    AppTheme(
+        preset = activePreset,
+        appearanceMode = settings.appearanceMode,
+        appLanguage = settings.appLanguage,
+        appFontChoice = settings.appFontChoice,
+        lyricFontChoice = settings.lyricFontChoice,
+        dynamicAlbumAccent = settings.dynamicAlbumAccent,
+        albumColors = albumColors,
+    ) {
+        val visuals = LocalAppVisuals.current
+        val strings = LocalAppStrings.current
+
+        SideEffect {
+            val window = activity?.window ?: return@SideEffect
+            val useDarkIcons = visuals.isLight && !nowPlayingOpen
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = useDarkIcons
+            controller.isAppearanceLightNavigationBars = useDarkIcons
+        }
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (!visuals.isLight) {
+                AnimatedBackdrop(
+                    preset = visuals.preset,
+                    albumColors = albumColors,
+                    artworkUrl = playback.currentTrack?.bestThumbUrl(544),
+                    animate = false,
+                    isNowPlaying = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            Scaffold(
+                containerColor = if (visuals.isLight) visuals.background else Color.Transparent,
+                bottomBar = {
+                    Column(modifier = Modifier.navigationBarsPadding()) {
+                        if (playback.currentTrack != null && !nowPlayingOpen) {
+                            FloatingMiniPlayer(
+                                state = playback,
+                                positionMsFlow = vm.playbackPositionMs,
+                                onOpenNowPlaying = { nowPlayingOpen = true },
+                                onTogglePlayPause = vm.container.playerController::togglePlayPause,
+                                onSkipNext = vm.container.playerController::skipNext,
+                                onSkipPrev = vm.container.playerController::skipPrevious,
+                            )
+                        }
+                        NavigationBar(
+                            containerColor = visuals.surface.copy(alpha = 0.95f),
+                            contentColor = visuals.text,
+                        ) {
+                            RootTab.entries.forEach { tab ->
+                                val selected = selectedTab == tab && detailState == null
+                                val label = when (tab) {
+                                    RootTab.Home -> strings.home
+                                    RootTab.Explore -> strings.explore
+                                    RootTab.Search -> strings.search
+                                    RootTab.Library -> strings.library
+                                    RootTab.Settings -> strings.settings
+                                }
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        vm.closeDetail()
+                                        selectedTab = tab
+                                    },
+                                    icon = { Icon(tab.icon, contentDescription = label) },
+                                    label = { Text(label, fontSize = 10.sp) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = visuals.accent,
+                                        selectedTextColor = visuals.accent,
+                                        unselectedIconColor = visuals.textDim,
+                                        unselectedTextColor = visuals.textDim,
+                                        indicatorColor = visuals.accent.copy(alpha = 0.16f),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .padding(bottom = innerPadding.calculateBottomPadding()),
+                ) {
+                    val activeDetail = detailState
+                    if (activeDetail != null) {
+                        DetailScreen(
+                            uiState = activeDetail,
+                            currentTrackId = playback.currentTrack?.id,
+                            onBack = vm::closeDetail,
+                            onRetry = vm::retryDetail,
+                            onOpenTarget = { target ->
+                                vm.openTarget(target)
+                                if (target is Target.Song) nowPlayingOpen = true
+                            },
+                            onPlayTracks = { list, idx ->
+                                list.getOrNull(idx)?.let { track ->
+                                    vm.container.playerController.playTrack(track, list, idx)
+                                    nowPlayingOpen = true
+                                }
+                            },
+                            onPlayNext = vm.container.playerController::playNext,
+                            onAddToQueue = vm.container.playerController::addToQueue,
+                            onDownloadTrack = vm::downloadTrack,
+                            onDownloadAll = vm::downloadAll,
+                            onAddToPlaylist = openPlaylistPicker,
+                            onOpenArtistForTrack = { track ->
+                                vm.openArtistFromTrack(
+                                    track = track,
+                                    onSwitchToSearch = {
+                                        vm.closeDetail()
+                                        selectedTab = RootTab.Search
+                                    },
+                                )
+                            },
+                            onEditPlaylist = vm::editCurrentPlaylist,
+                            onDeletePlaylist = vm::deletePlaylist,
+                            onRemoveFromPlaylist = vm::removeTrackFromPlaylist,
+                            onToggleAutoSyncPlaylist = vm::toggleAutoSyncPlaylist,
+                        )
+                    } else {
+                        when (selectedTab) {
+                            RootTab.Home -> HomeScreen(
+                                uiState = homeState,
+                                settings = settings,
+                                currentTrack = playback.currentTrack,
+                                downloadsCount = downloads.size,
+                                onSelectChip = { params -> vm.loadHome(params) },
+                                onRefresh = { vm.loadHome() },
+                                onOpenThemes = { themeGalleryOpen = true },
+                                onCustomizeBanner = { selectedTab = RootTab.Settings },
+                                onOpenOfflineLibrary = { selectedTab = RootTab.Library },
+                                onToggleOfflineMode = vm::setOfflineMode,
+                                onOpenTarget = { target ->
+                                    vm.openTarget(target)
+                                    if (target is Target.Song) nowPlayingOpen = true
+                                },
+                                onPlayTrackFromShelf = { track, _ ->
+                                    vm.container.playerController.playTrackWithSmartRadio(track)
+                                    nowPlayingOpen = true
+                                },
+                                onPlayNext = vm.container.playerController::playNext,
+                                onAddToQueue = vm.container.playerController::addToQueue,
+                                onDownloadTrack = vm::downloadTrack,
+                            )
+                            RootTab.Explore -> ExploreScreen(
+                                uiState = exploreState,
+                                currentTrackId = playback.currentTrack?.id,
+                                onRefresh = vm::loadExplore,
+                                onOpenTarget = { target ->
+                                    vm.openTarget(target)
+                                    if (target is Target.Song) nowPlayingOpen = true
+                                },
+                                onPlayTrackFromList = { track, list ->
+                                    vm.container.playerController.playTrack(track, list)
+                                    nowPlayingOpen = true
+                                },
+                                onPlayNext = vm.container.playerController::playNext,
+                                onAddToQueue = vm.container.playerController::addToQueue,
+                                onDownloadTrack = vm::downloadTrack,
+                            )
+                            RootTab.Search -> SearchScreen(
+                                uiState = searchState,
+                                searchHistory = searchHistory,
+                                currentTrackId = playback.currentTrack?.id,
+                                onQueryChange = vm::onSearchQueryChange,
+                                onSubmitSearch = { q ->
+                                    vm.submitSearch(q, onDirectSongOpened = { nowPlayingOpen = true })
+                                },
+                                onOpenSongRecognition = triggerSongRecognition,
+                                onLoadMoreSongs = vm::loadMoreSearchSongs,
+                                onDeleteHistoryItem = vm::deleteSearchHistoryItem,
+                                onClearHistory = vm::clearSearchHistory,
+                                onOpenTarget = { target ->
+                                    vm.openTarget(target)
+                                    if (target is Target.Song) nowPlayingOpen = true
+                                },
+                                onPlaySearchTrack = { track ->
+                                    vm.container.playerController.playTrackWithSmartRadio(track)
+                                    nowPlayingOpen = true
+                                },
+                                onPlayNext = vm.container.playerController::playNext,
+                                onAddToQueue = vm.container.playerController::addToQueue,
+                                onDownloadTrack = vm::downloadTrack,
+                                onAddToPlaylist = openPlaylistPicker,
+                                onOpenArtistForTrack = { track ->
+                                    vm.openArtistFromTrack(
+                                        track = track,
+                                        onSwitchToSearch = { selectedTab = RootTab.Search },
+                                    )
+                                },
+                            )
+                            RootTab.Library -> LibraryScreen(
+                                uiState = libraryState,
+                                session = session,
+                                downloads = downloads,
+                                activeDownloads = activeDownloads,
+                                syncingOfflineLyrics = syncingOfflineLyrics,
+                                stats = stats,
+                                offlineMode = settings.offlineMode,
+                                currentTrackId = playback.currentTrack?.id,
+                                onToggleOfflineMode = vm::setOfflineMode,
+                                onSyncOfflineLyrics = vm::syncOfflineLyrics,
+                                onDismissDownloadTask = vm::dismissDownloadTask,
+                                onDeleteAllDownloads = vm::deleteAllDownloads,
+                                onOpenSignIn = { signInOpen = true },
+                                onRefresh = { vm.loadLibrary(force = true) },
+                                onScanLocalMusic = triggerLocalMusicScan,
+                                onCreatePlaylist = { title -> vm.createPlaylist(title) },
+                                onOpenTarget = { target ->
+                                    vm.openTarget(target)
+                                    if (target is Target.Song) nowPlayingOpen = true
+                                },
+                                onPlayOfflineTrack = { track, list ->
+                                    vm.container.playerController.playTrack(track, list)
+                                    nowPlayingOpen = true
+                                },
+                                onPlayNext = vm.container.playerController::playNext,
+                                onAddToQueue = vm.container.playerController::addToQueue,
+                                onDeleteDownload = vm::deleteDownload,
+                            )
+                            RootTab.Settings -> SettingsAndThemesScreen(
+                                themes = themes,
+                                settings = settings,
+                                session = session,
+                                authMessage = authMessage,
+                                jamState = jam,
+                                discordState = discordState,
+                                downloads = downloads,
+                                updateState = updateState,
+                                currentVersion = vm.container.updater.currentVersion,
+                                onOpenThemeGallery = { themeGalleryOpen = true },
+                                onSelectTheme = vm::setTheme,
+                                onSetAppearanceMode = vm::setAppearanceMode,
+                                onSetAppLanguage = vm::setAppLanguage,
+                                onSetLogoStyle = vm::setLogoStyle,
+                                onSetBannerStyle = vm::setBannerStyle,
+                                onPickCustomBannerPhoto = { bannerPickerLauncher.launch("image/*") },
+                                onSetAppFont = vm::setAppFontChoice,
+                                onSetLyricFont = vm::setLyricFontChoice,
+                                onSetLyricAlign = vm::setLyricAlignChoice,
+                                onSetLyricWeight = vm::setLyricWeightChoice,
+                                onSetSeekbarStyle = vm::setSeekbarStyle,
+                                onSetVisualizerStyle = vm::setVisualizerStyle,
+                                onSetDynamicAccent = vm::setDynamicAccent,
+                                onSetAnimatedBackdrop = vm::setAnimatedBackdrop,
+                                onSetKeepScreenOn = vm::setKeepScreenOn,
+                                onSetOfflineMode = vm::setOfflineMode,
+                                onSetHideExplicit = vm::setHideExplicit,
+                                onSetAutoplayRadio = vm::setAutoplayRadio,
+                                onSetStopOnAppClose = vm::setStopOnAppClose,
+                                onSetAutoCheckUpdates = vm::setAutoCheckUpdates,
+                                onSetHifiEnhancer = vm::setHifiEnhancer,
+                                onCheckForUpdate = { vm.checkForUpdate(manual = true) },
+                                onDownloadUpdate = vm::downloadUpdate,
+                                onSetLyricMode = vm::setLyricMode,
+                                onSetLyricFontScale = vm::setLyricFontScale,
+                                onSetLyricOffsetMs = vm::setLyricOffsetMs,
+                                onSetShowRomanization = vm::setShowRomanization,
+                                onSetKaraokeRomanization = vm::setKaraokeRomanization,
+                                onSetShowTranslation = vm::setShowTranslation,
+                                onSetTranslationLang = vm::setTranslationLang,
+                                onSetHighQuality = vm::setHighQuality,
+                                onSetNormalization = vm::setNormalization,
+                                onSetSkipSilence = vm::setSkipSilence,
+                                onSetSponsorBlock = vm::setSponsorBlock,
+                                onSetPreferStudioAudio = vm::setPreferStudioAudio,
+                                onSetShowSeekbarHeatmap = vm::setShowSeekbarHeatmap,
+                                onSetBackupStreamHls = vm::setBackupStreamHls,
+                                onOpenProxySettings = { proxyDialogOpen = true },
+                                onOpenChannelSwitcher = {
+                                    vm.loadAccountChannels()
+                                    channelDialogOpen = true
+                                },
+                                onOpenSpotifyTransfer = { spotifyTransferOpen = true },
+                                onOpenSongRecognition = triggerSongRecognition,
+                                onSetEqEnabled = vm::setEqEnabled,
+                                onPreviewEqBands = vm::previewEqBands,
+                                onSetEqBands = vm::setEqBands,
+                                onSetDiscordRpc = vm::setDiscordRpc,
+                                onSaveDiscordToken = vm::saveDiscordToken,
+                                onClearDiscordToken = vm::clearDiscordToken,
+                                onReconnectDiscordRpc = vm::reconnectDiscordRpc,
+                                onSetCrossfadeSec = vm::setCrossfadeSec,
+                                onSetDownloadOpus = vm::setDownloadOpus,
+                                onPickDownloadFolder = { downloadFolderLauncher.launch(null) },
+                                onResetDownloadFolder = vm::resetDownloadFolder,
+                                onSetNotifArtStyle = vm::setNotifArtStyle,
+                                onSetNotifActionLeft = vm::setNotifActionLeft,
+                                onSetNotifActionRight = vm::setNotifActionRight,
+                                onSetNotifSubtitleMode = vm::setNotifSubtitleMode,
+                                onClearHistory = vm::clearHistory,
+                                onSaveJamServerUrl = vm::saveJamServerUrl,
+                                onSaveListenBrainz = vm::saveListenBrainz,
+                                onSaveLastFm = vm::saveLastFm,
+                                onOpenGoogleSignIn = { signInOpen = true },
+                                onSignOut = vm::signOut,
+                                onCreateJam = { name -> vm.container.jamClient.createRoom(settings.jamServerUrl, name) },
+                                onJoinJam = { code, name -> vm.container.jamClient.joinRoom(settings.jamServerUrl, code, name) },
+                                onLeaveJam = vm.container.jamClient::leave,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Full-screen Now Playing overlay with Related, Comments, Video Quality, Song Info, Pitch/Sing & Cast
+            AnimatedVisibility(
+                visible = nowPlayingOpen && playback.currentTrack != null,
+                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                val curId = playback.currentTrack?.id
+                NowPlayingScreen(
+                    state = playback,
+                    positionMsFlow = vm.playbackPositionMs,
+                    settings = settings,
+                    exoPlayer = vm.container.playerController.getExoPlayer(),
+                    isDownloaded = curId != null && downloads.any { it.track.id == curId },
+                    downloadTask = curId?.let { activeDownloads[it] },
+                    relatedState = relatedState,
+                    commentsState = commentsState,
+                    signedIn = session != null,
+                    onClose = { nowPlayingOpen = false },
+                    onOpenThemePicker = { themeGalleryOpen = true },
+                    onTogglePlayPause = vm.container.playerController::togglePlayPause,
+                    onSkipNext = vm.container.playerController::skipNext,
+                    onSkipPrev = vm.container.playerController::skipPrevious,
+                    onSeekTo = vm.container.playerController::seekTo,
+                    onRetryPlayback = vm.container.playerController::retryCurrentTrack,
+                    onToggleShuffle = vm.container.playerController::toggleShuffle,
+                    onCycleRepeat = vm.container.playerController::cycleRepeatMode,
+                    onToggleLike = vm.container.playerController::toggleLikeCurrent,
+                    onSetSpeed = vm.container.playerController::setPlaybackSpeed,
+                    onSetPitchSemitones = vm.container.playerController::setPitchSemitones,
+                    onSetLinkPitchToSpeed = vm.container.playerController::setLinkPitchToSpeed,
+                    onResetPacePitch = vm.container.playerController::resetSpeedAndPitch,
+                    onToggleSing = vm.container.playerController::toggleSingMode,
+                    onSetSingVocalLevel = vm.container.playerController::setSingVocalLevel,
+                    onToggleVideoMode = vm.container.playerController::toggleVideoMode,
+                    onSelectVideoQuality = vm::selectVideoQuality,
+                    onDownloadCurrent = { playback.currentTrack?.let(vm::downloadTrack) },
+                    onDownloadTrack = vm::downloadTrack,
+                    onTapAbLoop = vm.container.playerController::tapAbLoop,
+                    onSetSleepDuration = vm.container.playerController::setSleepTimerDuration,
+                    onSetSleepUntilClock = vm.container.playerController::setSleepTimerUntilClock,
+                    onSetSleepEndOfTrack = vm.container.playerController::setSleepEndOfTrack,
+                    onCancelSleep = vm.container.playerController::cancelSleepTimer,
+                    onSetEqEnabled = vm::setEqEnabled,
+                    onPreviewEqBands = vm::previewEqBands,
+                    onSetEqBands = vm::setEqBands,
+                    onCycleSeekbarStyle = vm::cycleSeekbarStyle,
+                    onCycleVisualizerStyle = vm::cycleVisualizerStyle,
+                    onPlayQueueIndex = vm.container.playerController::playQueueIndex,
+                    onMoveQueueIndex = vm::moveQueueItem,
+                    onRemoveQueueIndex = vm::removeFromQueueWithUndo,
+                    onClearUpcomingQueue = vm.container.playerController::clearUpcomingQueue,
+                    onSelectLyricSource = vm.container.playerController::selectLyricSource,
+                    onChangeLyricMode = vm::setLyricMode,
+                    onToggleRomanization = { vm.setShowRomanization(!settings.showRomanization) },
+                    onToggleTranslation = { vm.setShowTranslation(!settings.showTranslation) },
+                    onSelectTranslationLang = vm::setTranslationLang,
+                    onCycleLyricFont = vm::cycleLyricFontChoice,
+                    onAdjustLyricOffset = { targetMs ->
+                        val cur = playback.songLyricOffsetMs ?: settings.lyricOffsetMs
+                        vm.adjustCurrentSongLyricOffset(targetMs - cur)
+                    },
+                    onResetSongLyricOffset = vm.container.playerController::resetSongLyricOffset,
+                    onRetryLyrics = vm.container.playerController::retryLyrics,
+                    onLoadRelated = vm::loadRelatedForCurrent,
+                    onLoadComments = { vm.loadCommentsForCurrent(force = false) },
+                    onSortComments = vm::sortComments,
+                    onLoadMoreComments = vm::loadMoreComments,
+                    onLoadCommentReplies = vm::loadCommentReplies,
+                    onToggleLikeComment = vm::toggleLikeComment,
+                    onPostComment = vm::postComment,
+                    onPostCommentReply = vm::postCommentReply,
+                    onOpenTarget = { target ->
+                        if (target !is Target.Song) nowPlayingOpen = false
+                        vm.openTarget(target)
+                    },
+                    onPlayRelatedTrack = { track ->
+                        vm.container.playerController.playTrackWithSmartRadio(track)
+                    },
+                    onPlayNext = vm.container.playerController::playNext,
+                    onAddToQueue = vm.container.playerController::addToQueue,
+                    onAddToPlaylist = openPlaylistPicker,
+                    onOpenArtist = { track, link ->
+                        vm.openArtistFromTrack(
+                            track = track,
+                            link = link,
+                            onSwitchToSearch = {
+                                vm.closeDetail()
+                                selectedTab = RootTab.Search
+                            },
+                            onOpened = {
+                                nowPlayingOpen = false
+                            },
+                        )
+                    },
+                    onOpenAlbum = { track ->
+                        vm.openAlbumFromTrack(
+                            track = track,
+                            onSwitchToSearch = {
+                                vm.closeDetail()
+                                selectedTab = RootTab.Search
+                            },
+                            onOpened = {
+                                nowPlayingOpen = false
+                            },
+                        )
+                    },
+                )
+            }
+
+            if (themeGalleryOpen) {
+                FullThemeGalleryDialog(
+                    themes = themes,
+                    activeThemeId = settings.themeId,
+                    appearanceMode = settings.appearanceMode,
+                    communityState = communityThemesState,
+                    onSelectTheme = vm::setTheme,
+                    onSetAppearanceMode = vm::setAppearanceMode,
+                    onLoadCommunityThemes = vm::loadCommunityThemes,
+                    onInstallCommunityTheme = vm::installCommunityTheme,
+                    onImportThemeJson = { themeFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                    onDeleteCustomTheme = vm::deleteCustomTheme,
+                    onDismiss = { themeGalleryOpen = false },
+                )
+            }
+
+            if (signInOpen) {
+                GoogleSignInDialog(
+                    onCookieCaptured = { cookie ->
+                        signInOpen = false
+                        vm.completeGoogleSignIn(cookie)
+                    },
+                    onDismiss = { signInOpen = false },
+                )
+            }
+
+            playlistPickerTrack?.let { targetTrack ->
+                AddToPlaylistDialog(
+                    track = targetTrack,
+                    playlists = libraryState.playlists,
+                    signedIn = session != null,
+                    onSelectPlaylist = { plId, plTitle -> vm.addTrackToPlaylist(plId, plTitle, targetTrack) },
+                    onCreateNewPlaylist = { newTitle -> vm.createPlaylist(newTitle, initialTrack = targetTrack) },
+                    onOpenSignIn = { signInOpen = true },
+                    onDismiss = { playlistPickerTrack = null },
+                )
+            }
+
+            if (recognizeOpen) {
+                SongRecognitionDialog(
+                    phase = recognizePhase,
+                    onStartAgain = vm::startSongRecognition,
+                    onCancel = vm::cancelSongRecognition,
+                    onPlayTrack = { track ->
+                        vm.resetSongRecognition()
+                        vm.container.playerController.playTrackWithSmartRadio(track)
+                        nowPlayingOpen = true
+                    },
+                    onSearchQuery = { q ->
+                        vm.resetSongRecognition()
+                        selectedTab = RootTab.Search
+                        vm.submitSearch(q)
+                    },
+                    onDismiss = {
+                        vm.cancelSongRecognition()
+                        recognizeOpen = false
+                    },
+                )
+            }
+
+            if (spotifyTransferOpen) {
+                SpotifyTransferDialog(
+                    uiState = spotifyTransferState,
+                    signedIn = session != null,
+                    onStartTransfer = vm::startSpotifyTransfer,
+                    onPlayMatched = { tracks ->
+                        if (tracks.isNotEmpty()) {
+                            vm.container.playerController.playTrack(tracks.first(), tracks, 0)
+                            nowPlayingOpen = true
+                        }
+                    },
+                    onSaveToPlaylist = vm::saveTransferredPlaylistToYtm,
+                    onReset = vm::clearSpotifyTransfer,
+                    onDismiss = { spotifyTransferOpen = false },
+                )
+            }
+
+            if (proxyDialogOpen) {
+                ProxySettingsDialog(
+                    mode = settings.proxyMode,
+                    customUrl = settings.proxyCustomUrl,
+                    onSave = vm::setProxy,
+                    onDismiss = { proxyDialogOpen = false },
+                )
+            }
+
+            if (channelDialogOpen) {
+                ChannelSwitcherDialog(
+                    channels = channels,
+                    onSelect = vm::selectAccountChannel,
+                    onDismiss = { channelDialogOpen = false },
+                )
+            }
+
+            val availRelease = updateState.available
+            if (availRelease != null && !updateState.dismissed) {
+                UpdateAvailableDialog(
+                    release = availRelease,
+                    downloading = updateState.downloading,
+                    alreadyDownloaded = updateState.alreadyDownloaded,
+                    downloadedLabel = updateState.downloadedLabel,
+                    signatureMismatch = updateState.signatureMismatch,
+                    progress = updateState.downloadProgress,
+                    statusMessage = updateState.statusMessage,
+                    onDownload = vm::downloadUpdate,
+                    onUninstallOld = vm::openUninstallCurrentApp,
+                    onDismiss = vm::dismissUpdatePrompt,
+                )
+            }
+
+            // Quiet floating feedback pill with optional Undo action
+            AnimatedVisibility(
+                visible = toastState != null,
+                enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 }),
+                exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 2 }),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(
+                        bottom = if (nowPlayingOpen) 28.dp else if (playback.currentTrack != null) 152.dp else 88.dp,
+                        start = 20.dp,
+                        end = 20.dp,
+                    ),
+            ) {
+                toastState?.let { t ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF1A191F).copy(alpha = 0.96f),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.border(
+                            width = 0.8.dp,
+                            color = if (t.isError) Color(0xFFE06C75).copy(alpha = 0.45f) else Color.White.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(12.dp),
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (t.isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = if (t.isError) Color(0xFFFF7B7B) else visuals.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = t.message,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (t.undoLabel != null && t.onUndo != null) {
+                                Text(
+                                    text = t.undoLabel,
+                                    color = visuals.accent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { t.onUndo.invoke() }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

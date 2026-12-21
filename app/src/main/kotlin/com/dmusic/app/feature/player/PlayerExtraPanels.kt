@@ -1,0 +1,1015 @@
+package com.dmusic.app.feature.player
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.media.MediaRouter
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material.icons.rounded.ThumbUpOffAlt
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import coil3.compose.AsyncImage
+import com.dmusic.app.CommentsUiState
+import com.dmusic.app.RelatedUiState
+import com.dmusic.app.core.designsystem.LocalAppVisuals
+import com.dmusic.app.core.model.Card
+import com.dmusic.app.core.model.Link
+import com.dmusic.app.core.model.Target
+import com.dmusic.app.core.model.Track
+import com.dmusic.app.core.model.TrackComment
+import com.dmusic.app.core.player.PlaybackUiState
+import com.dmusic.app.feature.components.ShelfSection
+
+@Composable
+fun RelatedPane(
+    uiState: RelatedUiState,
+    currentTrackId: String?,
+    onRetry: () -> Unit,
+    onOpenTarget: (Target) -> Unit,
+    onPlayTrack: (Track) -> Unit,
+    onPlayNext: (Track) -> Unit,
+    onAddToQueue: (Track) -> Unit,
+    onDownloadTrack: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    when {
+        uiState.loading -> {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = visuals.accent, strokeWidth = 2.5.dp)
+            }
+        }
+        uiState.error != null -> {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(uiState.error, color = Color.White.copy(alpha = 0.78f), fontSize = 14.sp)
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(onClick = onRetry, shape = RoundedCornerShape(10.dp)) {
+                    Icon(Icons.Rounded.Refresh, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Coba Lagi", color = Color.White, fontSize = 13.sp)
+                }
+            }
+        }
+        uiState.shelves.isEmpty() -> {
+            Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    "Belum ada rekomendasi terkait untuk lagu ini",
+                    color = Color.White.copy(alpha = 0.65f),
+                    fontSize = 14.sp,
+                )
+            }
+        }
+        else -> {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                itemsIndexed(uiState.shelves, key = { idx, s -> "rel_${idx}_${s.title}" }) { _, shelf ->
+                    ShelfSection(
+                        shelf = shelf,
+                        currentTrackId = currentTrackId,
+                        onOpenTarget = onOpenTarget,
+                        onPlayTrackFromShelf = { track, _ -> onPlayTrack(track) },
+                        onPlayNext = onPlayNext,
+                        onAddToQueue = onAddToQueue,
+                        onDownloadTrack = onDownloadTrack,
+                        onAddToPlaylist = onAddToPlaylist,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CommentsPane(
+    uiState: CommentsUiState,
+    signedIn: Boolean,
+    onRetry: () -> Unit,
+    onSort: (newest: Boolean) -> Unit,
+    onLoadMore: () -> Unit,
+    onLoadReplies: (TrackComment) -> Unit,
+    onToggleLike: (TrackComment) -> Unit,
+    onPostComment: (String) -> Unit,
+    onPostReply: (TrackComment, String) -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    var draft by remember { mutableStateOf("") }
+    var replyingTo by remember { mutableStateOf<TrackComment?>(null) }
+    var replyDraft by remember { mutableStateOf("") }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Header + Sort toggle
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (uiState.countText.isNotBlank()) "Komentar · ${uiState.countText}" else "Komentar",
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (uiState.sortTopToken != null && uiState.sortNewestToken != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(false to "Teratas", true to "Terbaru").forEach { (isNewest, label) ->
+                        val active = uiState.sortNewest == isNewest
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (active) visuals.accent else Color.White.copy(alpha = 0.12f),
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onSort(isNewest) },
+                        ) {
+                            Text(
+                                label,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Composer when signed in and allowed
+        if (signedIn && !uiState.createParams.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    placeholder = { Text("Tulis komentar...", color = Color.White.copy(alpha = 0.48f), fontSize = 13.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = {
+                        val txt = draft.trim()
+                        if (txt.isNotEmpty()) {
+                            onPostComment(txt)
+                            draft = ""
+                        }
+                    },
+                    enabled = draft.isNotBlank() && !uiState.sending,
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, "Kirim", tint = if (draft.isNotBlank()) visuals.accent else Color.White.copy(alpha = 0.4f))
+                }
+            }
+        }
+
+        when {
+            uiState.loading -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = visuals.accent, strokeWidth = 2.5.dp)
+                }
+            }
+            uiState.error != null -> {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(uiState.error, color = Color.White.copy(alpha = 0.78f), fontSize = 14.sp)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(onClick = onRetry, shape = RoundedCornerShape(10.dp)) {
+                        Text("Coba Lagi", color = Color.White, fontSize = 13.sp)
+                    }
+                }
+            }
+            uiState.commentsDisabled || uiState.comments.isEmpty() -> {
+                Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (uiState.commentsDisabled) "Komentar dinonaktifkan untuk lagu ini" else "Belum ada komentar",
+                        color = Color.White.copy(alpha = 0.65f),
+                        fontSize = 14.sp,
+                    )
+                }
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(uiState.comments, key = { it.id }) { comment ->
+                        val replies = uiState.repliesByCommentId[comment.id]
+                        val loadingReplies = comment.id in uiState.loadingRepliesIds
+                        CommentItemCard(
+                            comment = comment,
+                            signedIn = signedIn,
+                            onLike = { onToggleLike(comment) },
+                            onReplyClick = if (signedIn && !comment.replyParams.isNullOrBlank()) {
+                                {
+                                    replyingTo = if (replyingTo?.id == comment.id) null else comment
+                                    replyDraft = ""
+                                }
+                            } else null,
+                        )
+                        if (replyingTo?.id == comment.id) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 36.dp, top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = replyDraft,
+                                    onValueChange = { replyDraft = it },
+                                    placeholder = { Text("Balas ${comment.author}...", color = Color.White.copy(alpha = 0.45f), fontSize = 12.sp) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = {
+                                        val txt = replyDraft.trim()
+                                        if (txt.isNotEmpty()) {
+                                            onPostReply(comment, txt)
+                                            replyDraft = ""
+                                            replyingTo = null
+                                        }
+                                    },
+                                    enabled = replyDraft.isNotBlank() && !uiState.sending,
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.Send, "Kirim balasan", tint = visuals.accent, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                        if (replies != null) {
+                            Column(
+                                modifier = Modifier.padding(start = 34.dp, top = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                replies.forEach { rep ->
+                                    CommentItemCard(
+                                        comment = rep,
+                                        signedIn = signedIn,
+                                        onLike = { onToggleLike(rep) },
+                                        onReplyClick = null,
+                                    )
+                                }
+                            }
+                        } else if (!comment.repliesToken.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .padding(start = 34.dp, top = 4.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !loadingReplies) { onLoadReplies(comment) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (loadingReplies) {
+                                    CircularProgressIndicator(color = visuals.accent, strokeWidth = 1.8.dp, modifier = Modifier.size(12.dp))
+                                }
+                                Text(
+                                    text = if (comment.repliesCountText.isNotBlank()) "Lihat ${comment.repliesCountText} balasan" else "Lihat balasan",
+                                    color = visuals.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+
+                    if (uiState.nextToken != null) {
+                        item(key = "more_comments") {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                if (uiState.loadingMore) {
+                                    CircularProgressIndicator(color = visuals.accent, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                                } else {
+                                    OutlinedButton(onClick = onLoadMore, shape = RoundedCornerShape(10.dp)) {
+                                        Text("Muat komentar lainnya", color = Color.White, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentItemCard(
+    comment: TrackComment,
+    signedIn: Boolean,
+    onLike: () -> Unit,
+    onReplyClick: (() -> Unit)?,
+) {
+    val visuals = LocalAppVisuals.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White.copy(alpha = 0.07f))
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        AsyncImage(
+            model = comment.avatarUrl.takeIf { it.isNotBlank() },
+            contentDescription = comment.author,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.14f)),
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = comment.author,
+                    color = if (comment.isCreator) visuals.accent else Color.White.copy(alpha = 0.92f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (comment.publishedTime.isNotBlank()) {
+                    Text(
+                        text = comment.publishedTime,
+                        color = Color.White.copy(alpha = 0.48f),
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+            Text(
+                text = comment.text,
+                color = Color.White.copy(alpha = 0.88f),
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.padding(top = 2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = signedIn || comment.likeAction != null, onClick = onLike)
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                ) {
+                    Icon(
+                        imageVector = if (comment.isLiked) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
+                        contentDescription = "Suka",
+                        tint = if (comment.isLiked) visuals.accent else Color.White.copy(alpha = 0.6f),
+                        modifier = Modifier.size(14.dp),
+                    )
+                    val likeLabel = if (comment.isLiked && comment.likesLikedText.isNotBlank()) comment.likesLikedText else comment.likesText
+                    if (likeLabel.isNotBlank()) {
+                        Text(likeLabel, color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp)
+                    }
+                }
+                if (onReplyClick != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onReplyClick)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Reply, "Balas", tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(14.dp))
+                        Text("Balas", color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SongInfoDialog(
+    state: PlaybackUiState,
+    onOpenArtist: (Link) -> Unit,
+    onOpenAlbum: () -> Unit,
+    onSaveToPlaylist: () -> Unit,
+    onResetLyricOffset: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    val context = LocalContext.current
+    val track = state.currentTrack ?: return
+    val stream = state.streamInfo
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Info Lagu", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim)
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AsyncImage(
+                        model = track.bestThumbUrl(240),
+                        contentDescription = track.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)).background(visuals.surfaceElevated),
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(track.title, color = visuals.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(track.artistLine, color = visuals.textDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (track.durationLabel.isNotEmpty()) {
+                            Text(track.durationLabel, color = visuals.textFaint, fontSize = 11.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = visuals.text.copy(alpha = 0.08f))
+
+                // Clickable Artists
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Artis", color = visuals.textFaint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    val artists = track.artists.ifEmpty { listOf(Link(track.artistLine)) }
+                    artists.forEach { art ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(visuals.surfaceElevated.copy(alpha = 0.6f))
+                                .clickable {
+                                    onDismiss()
+                                    onOpenArtist(art)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.Person, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                                Text(art.name, color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            }
+                            Text("Buka →", color = visuals.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+
+                // Clickable Album if present
+                track.album?.let { alb ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Album", color = visuals.textFaint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(visuals.surfaceElevated.copy(alpha = 0.6f))
+                                .clickable {
+                                    onDismiss()
+                                    onOpenAlbum()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Rounded.Album, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                                Text(alb.name, color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text("Buka →", color = visuals.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+
+                // Stream & Technical Details
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = visuals.surfaceElevated.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        InfoMetaRow("Kualitas", stream?.qualityBadge ?: "-")
+                        InfoMetaRow("Sumber Stream", stream?.origin?.name ?: "-")
+                        stream?.loudnessDb?.let { InfoMetaRow("Loudness", "%+.1f dB".format(it)) }
+                        state.songLyricOffsetMs?.let {
+                            InfoMetaRow("Offset Lirik Lagu", if (it == 0) "0 ms" else "%+d ms".format(it))
+                        }
+                        if (track.localUri == null) {
+                            InfoMetaRow("ID Video", track.id)
+                        }
+                    }
+                }
+
+                // Quick actions
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (track.localUri == null) {
+                        Button(
+                            onClick = {
+                                onDismiss()
+                                onSaveToPlaylist()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Ke Playlist", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("D'Music Link", "https://music.youtube.com/watch?v=${track.id}"))
+                                onDismiss()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, null, tint = visuals.text, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Salin Link", color = visuals.text, fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+                }
+                if (state.songLyricOffsetMs != null && state.songLyricOffsetMs != 0) {
+                    TextButton(onClick = onResetLyricOffset, modifier = Modifier.align(Alignment.End)) {
+                        Text("Reset offset lirik lagu ini", color = visuals.accent, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InfoMetaRow(label: String, value: String) {
+    val visuals = LocalAppVisuals.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, color = visuals.textDim, fontSize = 12.sp)
+        Text(value, color = visuals.text, fontSize = 12.sp, fontWeight = FontWeight.Medium, style = TextStyle(fontFeatureSettings = "tnum"))
+    }
+}
+
+@Composable
+fun PacePitchSingDialog(
+    speed: Float,
+    pitchSemitones: Int,
+    linkPitchToSpeed: Boolean,
+    singEnabled: Boolean,
+    singVocalLevel: Float,
+    onSetSpeed: (Float) -> Unit,
+    onSetPitch: (Int) -> Unit,
+    onSetLinkPitch: (Boolean) -> Unit,
+    onResetPacePitch: () -> Unit,
+    onToggleSing: () -> Unit,
+    onSetSingVocalLevel: (Float) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Kecepatan, Pitch & Sing", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim)
+                    }
+                }
+
+                // Speed
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Kecepatan Putar", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text("${"%.2fx".format(speed)}", color = visuals.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"))
+                    }
+                    Slider(
+                        value = speed,
+                        onValueChange = { onSetSpeed((it * 20f).toInt() / 20f) },
+                        valueRange = 0.5f..2.0f,
+                        colors = SliderDefaults.colors(thumbColor = visuals.accent, activeTrackColor = visuals.accent),
+                    )
+                }
+
+                // Pitch / Transpose
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column {
+                            Text("Pitch / Transpose", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text("Ubah nada lagu (-6 sampai +6 semitone)", color = visuals.textDim, fontSize = 11.sp)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(
+                                shape = CircleShape,
+                                color = visuals.surfaceElevated,
+                                modifier = Modifier.size(30.dp).clip(CircleShape).clickable { onSetPitch(pitchSemitones - 1) },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Remove, null, tint = visuals.text, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            Text(
+                                text = if (pitchSemitones > 0) "+$pitchSemitones" else "$pitchSemitones",
+                                color = if (pitchSemitones != 0) visuals.accent else visuals.text,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = visuals.surfaceElevated,
+                                modifier = Modifier.size(30.dp).clip(CircleShape).clickable { onSetPitch(pitchSemitones + 1) },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Add, null, tint = visuals.text, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Tautkan pitch ke kecepatan (Vinyl)", color = visuals.textDim, fontSize = 12.sp)
+                        Switch(
+                            checked = linkPitchToSpeed,
+                            onCheckedChange = onSetLinkPitch,
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = visuals.accent),
+                        )
+                    }
+                    if (speed != 1.0f || pitchSemitones != 0 || linkPitchToSpeed) {
+                        TextButton(onClick = onResetPacePitch, modifier = Modifier.align(Alignment.End)) {
+                            Text("Reset ke 1.0x / 0 st", color = visuals.accent, fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = visuals.text.copy(alpha = 0.08f))
+
+                // Sing / Vocal Remover DSP
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.MicOff, null, tint = if (singEnabled) visuals.accent else visuals.textDim, modifier = Modifier.size(19.dp))
+                            Column {
+                                Text("Mode Sing (Vocal Remover)", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text("Kecilkan vokal utama secara real-time sambil menjaga bass", color = visuals.textDim, fontSize = 11.sp)
+                            }
+                        }
+                        Switch(
+                            checked = singEnabled,
+                            onCheckedChange = { onToggleSing() },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = visuals.accent),
+                        )
+                    }
+                    if (singEnabled) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Level Vokal", color = visuals.textDim, fontSize = 12.sp)
+                            Text("${(singVocalLevel * 100).toInt()}%", color = visuals.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"))
+                        }
+                        Slider(
+                            value = singVocalLevel,
+                            onValueChange = onSetSingVocalLevel,
+                            valueRange = 0f..1f,
+                            colors = SliderDefaults.colors(thumbColor = visuals.accent, activeTrackColor = visuals.accent),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CastOutputDialog(onDismiss: () -> Unit) {
+    val visuals = LocalAppVisuals.current
+    val context = LocalContext.current
+    val router = remember(context) { context.getSystemService(Context.MEDIA_ROUTER_SERVICE) as? MediaRouter }
+    val routes = remember(router) {
+        if (router == null) emptyList()
+        else (0 until router.routeCount).mapNotNull { i -> runCatching { router.getRouteAt(i) }.getOrNull() }
+    }
+    var selectedName by remember(router) {
+        mutableStateOf(router?.getSelectedRoute(MediaRouter.ROUTE_TYPE_LIVE_AUDIO)?.name?.toString().orEmpty())
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Cast, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
+                        Text("Output Audio & Cast", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim)
+                    }
+                }
+
+                if (routes.isEmpty()) {
+                    Text("Perangkat speaker ponsel aktif.", color = visuals.textDim, fontSize = 13.sp)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        routes.forEach { route ->
+                            val name = route.name?.toString().orEmpty().ifBlank { "Perangkat Audio" }
+                            val isSelected = name == selectedName
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isSelected) visuals.accent.copy(alpha = 0.16f) else visuals.surfaceElevated.copy(alpha = 0.55f))
+                                    .clickable {
+                                        runCatching { router?.selectRoute(MediaRouter.ROUTE_TYPE_LIVE_AUDIO, route) }
+                                        selectedName = name
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Icon(Icons.Rounded.Speaker, null, tint = if (isSelected) visuals.accent else visuals.textDim, modifier = Modifier.size(18.dp))
+                                    Text(name, color = if (isSelected) visuals.accent else visuals.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                }
+                                if (isSelected) {
+                                    Icon(Icons.Rounded.Check, null, tint = visuals.accent, modifier = Modifier.size(17.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val launched = runCatching {
+                            context.startActivity(
+                                Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG")
+                                    .putExtra("package_name", context.packageName)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.isSuccess
+                        if (!launched) {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_CAST_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }.onFailure {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                }
+                            }
+                        }
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.GraphicEq, null, tint = visuals.text, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Buka Pengalih Output Sistem / Cast", color = visuals.text, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AddToPlaylistDialog(
+    track: Track,
+    playlists: List<Card>,
+    signedIn: Boolean,
+    onSelectPlaylist: (playlistId: String, title: String) -> Unit,
+    onCreateNewPlaylist: (title: String) -> Unit,
+    onOpenSignIn: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    var newTitle by remember { mutableStateOf("") }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 480.dp)
+                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Simpan ke Playlist", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Text(track.title, color = visuals.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim)
+                    }
+                }
+
+                if (!signedIn) {
+                    Text("Masuk akun Google untuk menyimpan lagu ke playlist YouTube Music.", color = visuals.textDim, fontSize = 13.sp)
+                    Button(
+                        onClick = { onDismiss(); onOpenSignIn() },
+                        colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Masuk dengan Google", color = Color.White, fontWeight = FontWeight.Medium)
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = newTitle,
+                            onValueChange = { newTitle = it },
+                            placeholder = { Text("Nama playlist baru...", color = visuals.textDim, fontSize = 13.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = {
+                                if (newTitle.isNotBlank()) {
+                                    onCreateNewPlaylist(newTitle.trim())
+                                    onDismiss()
+                                }
+                            },
+                            enabled = newTitle.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Buat", color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+
+                    if (playlists.isNotEmpty()) {
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 260.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            itemsIndexed(playlists, key = { idx, c -> "plpick_${idx}_${c.title}" }) { _, card ->
+                                val plId = (card.target as? Target.Playlist)?.id ?: return@itemsIndexed
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(visuals.surfaceElevated.copy(alpha = 0.5f))
+                                        .clickable {
+                                            onSelectPlaylist(plId, card.title)
+                                            onDismiss()
+                                        }
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    AsyncImage(
+                                        model = card.bestThumbUrl(120),
+                                        contentDescription = card.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(visuals.surfaceElevated),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(card.title, color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (card.subtitle.isNotBlank()) {
+                                            Text(card.subtitle, color = visuals.textDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

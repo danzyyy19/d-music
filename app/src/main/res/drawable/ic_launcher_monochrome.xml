@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Pure monochrome glyph for Material You / Samsung Color Palette themed icons -->
+    <path
+        android:pathData="M33,45.5 L33,62.5"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round"
+        android:strokeColor="#FFFFFFFF" />
+    <path
+        android:pathData="M42.5,36.5 L42.5,71.5"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round"
+        android:strokeColor="#FFFFFFFF" />
+    <path
+        android:pathData="M52,42 L52,66"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round"
+        android:strokeColor="#FFFFFFFF" />
+    <path
+        android:pathData="M58.5,36.5 C71.5,36.5 76.5,43.8 76.5,54 C76.5,64.2 71.5,71.5 58.5,71.5"
+        android:strokeWidth="5.8"
+        android:strokeLineCap="round"
+        android:strokeColor="#FFFFFFFF"
+        android:fillColor="#00000000" />
+</vector>

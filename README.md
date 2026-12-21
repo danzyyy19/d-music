@@ -1,27 +1,24 @@
 <div align="center">
-  <img src="docs/icon.svg" alt="D'Music app icon" width="96">
+  <img src="docs/icon.svg" alt="D'Music app icon" width="88">
   <h1>D'Music</h1>
-  <p><strong>YouTube Music in a fast, native Android app.</strong></p>
-  <p>Built in pure Kotlin with Jetpack Compose and Media3 ExoPlayer. No WebView player, lightweight memory footprint, 30 visual themes, center-locked multi-language Karaoke Wave lyrics, Official Music Video mode, Studio Hi-Fi DSP, and 100% offline playback.</p>
+  <p>Native YouTube Music client for Android written in Kotlin, Jetpack Compose, and Media3 ExoPlayer.</p>
 
   <p>
-    <a href="https://github.com/danzyyy19/d-music/releases"><img src="https://img.shields.io/github/v/release/danzyyy19/d-music?include_prereleases&style=flat-square&color=ff2e4d" alt="Latest release"></a>
-    <a href="https://github.com/danzyyy19/d-music/releases"><img src="https://img.shields.io/github/downloads/danzyyy19/d-music/total?style=flat-square&color=ff2e4d" alt="Downloads"></a>
-    <img src="https://img.shields.io/badge/platform-Android%208.0%2B-333333?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+">
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/danzyyy19/d-music?style=flat-square&color=333333" alt="License: GPL-3.0"></a>
-    <a href="https://saweria.co/danzyyy19"><img src="https://img.shields.io/badge/Saweria-Support%20danzyyy-ff9f1c?style=flat-square&logo=buymeacoffee&logoColor=white" alt="Support on Saweria"></a>
+    <a href="https://github.com/danzyyy19/d-music/releases"><img src="https://img.shields.io/github/v/release/danzyyy19/d-music?include_prereleases&style=flat-square&color=eb334f" alt="Latest release"></a>
+    <a href="https://github.com/danzyyy19/d-music/releases"><img src="https://img.shields.io/github/downloads/danzyyy19/d-music/total?style=flat-square&color=eb334f" alt="Downloads"></a>
+    <img src="https://img.shields.io/badge/Android-8.0%2B-333333?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+">
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/danzyyy19/d-music?style=flat-square&color=333333" alt="GPL-3.0"></a>
+    <a href="https://saweria.co/danzyyy19"><img src="https://img.shields.io/badge/Saweria-Support-ff9f1c?style=flat-square&logo=buymeacoffee&logoColor=white" alt="Saweria"></a>
   </p>
 
   <p>
     <a href="https://github.com/danzyyy19/d-music/releases">Download APK</a> ·
-    <a href="#features">Features</a> ·
     <a href="#screenshots">Screenshots</a> ·
-    <a href="#installation">Installation</a> ·
-    <a href="#usage">Usage</a> ·
-    <a href="#building-from-source">Build from source</a> ·
+    <a href="#what-it-does">Features</a> ·
+    <a href="#installation">Install</a> ·
+    <a href="#building-from-source">Build</a> ·
     <a href="CHANGELOG.md">Changelog</a> ·
-    <a href="PRIVACY.md">Privacy</a> ·
-    <a href="https://saweria.co/danzyyy19">Saweria</a>
+    <a href="PRIVACY.md">Privacy</a>
   </p>
 </div>
 
@@ -30,283 +27,160 @@
 <table align="center">
   <tr>
     <td align="center" width="33%">
-      <img src="docs/screenshots/home.png" alt="D'Music Home screen with dynamic Match-Song theme, custom banner, and floating mini player" width="240" /><br/>
-      <sub><b>Beranda & Match-Song Theme</b></sub>
+      <img src="docs/screenshots/home.png" alt="D'Music home screen" width="240" /><br/>
+      <sub>Home and dynamic album banner</sub>
     </td>
     <td align="center" width="33%">
-      <img src="docs/screenshots/now_playing.png" alt="D'Music Now Playing screen with Opus quality badge, Video toggle, Neon Glow seekbar, and EQ controls" width="240" /><br/>
-      <sub><b>Now Playing & Audio DSP</b></sub>
+      <img src="docs/screenshots/now_playing.png" alt="D'Music Now Playing screen" width="240" /><br/>
+      <sub>Now Playing with live visualizer</sub>
     </td>
     <td align="center" width="33%">
-      <img src="docs/screenshots/lyrics.png" alt="D'Music centered Karaoke Wave lyrics with per-character Japanese sweep, synced Romanji wave, and Indonesian translation" width="240" /><br/>
-      <sub><b>Karaoke Wave + Romanji + Terjemahan</b></sub>
+      <img src="docs/screenshots/lyrics.png" alt="D'Music synced karaoke lyrics" width="240" /><br/>
+      <sub>Word-synced karaoke lyrics</sub>
     </td>
   </tr>
 </table>
 
----
-
-## Why D'Music
-
-Most unofficial YouTube Music clients on mobile wrap the web player inside a heavy browser shell or lack synchronized karaoke lyrics, visual themes, and true offline karaoke support. **D'Music** draws every screen natively with **Jetpack Compose** and streams directly through **Jetpack Media3 (ExoPlayer)** — inspired by [Aeri (`ytm-rs`)](https://github.com/grapedjuice/ytm-rs) and crafted specifically for Android.
-
-| Capability | D'Music (Android) | Mobile Browser YTM |
-| --- | :---: | :---: |
-| 100% Native UI & Media3 ExoPlayer engine | **Yes** | No |
-| Background, lockscreen & full media notification (`Prev / Play / Next`) | **Yes** | Limited |
-| 30 Visual Themes + System / Dark / Light / Match Song | **Yes** | No |
-| Center-locked Karaoke Wave lyrics (per-char & per-word) + Romanji | **Yes** | No |
-| 38-language lyric translation + Offline synced lyrics & translation | **Yes** | No |
-| Strict Official Music Video (`OMV`) switching with `segmentMap` sync | **Yes** | Partial |
-| Complete Offline Manager (`.m4a` / `.opus` + cover + offline karaoke) | **Yes** | Paid only |
-| Built-in 10-Band Biquad Equalizer + Studio Hi-Fi Soft-Limiter DSP | **Yes** | No |
-| In-app GitHub Auto-Updater with full Release Notes | **Yes** | – |
-
----
-
-## Table of contents
-
-- [Why D'Music](#why-dmusic)
-- [Features](#features)
-- [Screenshots](#screenshots)
-- [Installation](#installation)
-- [Usage](#usage)
-- [Tech Stack & Architecture](#tech-stack--architecture)
-- [Building from source](#building-from-source)
-- [Notes & FAQ](#notes--faq)
-- [Support Developer](#support-developer)
-- [Contributing](#contributing)
-- [License](#license)
-- [Acknowledgements](#acknowledgements)
-- [Star History](#star-history)
-
----
-
-## Features
-
-### Listening & Playback
-- **Personalized music feed:** Home shelves, Quick picks, Listen again, personalized mixes, mood filters, Explore charts, new releases, and instant search across songs, albums, artists, and playlists.
-- **Google Account & Local Stats:** Sign in with Google (session safely persisted in Android Keystore across APK updates) to access your Liked Songs, playlists, and saved albums — plus persistent local SQLite listening statistics (play count, total time listened, top tracks).
-- **Full playback controls:** Queue management (play next, add to queue, remove, clear), autoplay radio, shuffle, repeat (`Off` / `All` / `One`), playback speed (`0.5x–2.0x`), A-B repeat loop, and **Custom Sleep Timer** (pick exact Hours + Minutes or a specific Stop-at Clock Time).
-- **Smart Android media integration:** Full lockscreen & notification bar controls (`Previous`, `Play/Pause`, `Next`) via Media3 `ForwardingPlayer`, plus configurable **Stop music when app is swiped closed** (enabled by default).
-- **Strict Official Music Video mode:** Switch between Audio and Video inside Now Playing (`TextureView` powered by `VISIONOS` HLS & H.264 + AAC). Uses strict `MUSIC_VIDEO_TYPE_OMV` matching (artist, normalized title, variant rejection, duration check, and signed-in `counterpartRenderer` `segmentMap` intro offset) so it plays only the genuine Official Music Video instead of fan uploads, covers, or short trailers.
-- **SponsorBlock:** Automatically skips non-music intros, skits, and sponsor segments.
-
-### Sound Quality & Built-in Audio DSP
-- **Best available YouTube stream:** Streams **Opus 48 kHz** (`itag 251`, up to ~160 kbps VBR) for free accounts and **256 kbps** (`itag 774` / `141`) automatically for signed-in YouTube Premium accounts.
-- **10-Band Peaking Biquad Equalizer:** Custom native `AudioProcessor` with 10 curated presets (`Flat`, `Studio Hi-Fi`, `Hi-Res Clarity`, `Bass Boost`, `Vocal`, `Pop`, `Rock`, `Jazz`, `Acoustic`, `Night`) plus full per-band manual tuning (`32 Hz` to `16 kHz`).
-- **Studio Hi-Fi Enhancer (for non-Premium & Premium):** Subtle acoustic presence, low-end warmth, air-band brilliance, and a `tanh` soft-clipping limiter to keep audio punchy and distortion-free at high clarity.
-- **Smooth transitions:** Crossfade (`0–12s`), `-14 LUFS` volume normalization, and Skip Silence.
-
-### Karaoke Lyrics & Multi-Language
-- **Multi-provider synced lyrics:** Fetches word/syllable-synced lyrics from **Better Lyrics** (Apple TTML), **Unison**, **LRCLib**, and **YouTube Music** with automatic fallback and manual provider switcher.
-- **Script-aware Karaoke Wave:** Smooth per-character sweep for **Japanese & Chinese (CJK)** and accurate per-word sweep for **Korean, Russian (Cyrillic), Indonesian, English**, and more.
-- **Center-locked ultra-smooth scrolling:** Active sung lines glide smoothly and stay centered vertically between top and bottom (never marching to the bottom and snapping back), while respecting manual user drag gestures.
-- **Synchronized Romanization & 38-Language Translation:** Live Karaoke Wave highlight on Romanji/Pinyin/KR plus a searchable **38-language** translation picker (Bahasa Indonesia, English, 日本語, 한국어, العربية, Русский, Français, Español, and 30+ more).
-- **Full-Screen Immersive Karaoke:** Distraction-free full-screen lyrics mode with a translucent `⋮` corner menu — plus a slim interactive progress bar beneath the album header in standard Lyrics/Up Next views.
-
-### 30 Themes & Deep Customization
-- **Visual Theme Gallery (30 themes):** Browse all 30 built-in presets with real preview cards, search, and category filters (`Semua`, `Animasi`, `Vinyl`, `Minimal`, `Cover`) — including `D'Music`, `Apple Music`, `Apple Music Refine`, `Material 3`, `Spicy`, `Spinning Record`, `reCover`, `Expressive`, and more.
-- **4 Appearance Modes:** **Follow System**, **Dark**, **Light**, and **Match Song** (dynamic ambient palette extracted live from the current album cover).
-- **Typography & Look:** 10 selectable fonts configurable **separately for App/System UI and Lyrics**, lyric weight & alignment, **3 original D'Music emblem styles** (`D'Music Wave`, `D'Music Vinyl`, `D'Music Minimal`), custom Home Banner (Dynamic Album, curated gradients, or Gallery photo), **4 Wave Seekbar styles**, and **5 Live Music Visualizer styles**.
-
-### Complete Offline Music Manager
-- **True offline audio + karaoke lyrics:** Download any song, album, or playlist in original `.m4a` (AAC) or `.opus` alongside local album artwork and complete `.lyrics.json` / `.lrc` files containing word timings, **Romanji**, and your **selected Translation language**.
-- **Dedicated Offline Manager:** Located in **Koleksi** — toggle **Mode Offline**, play/shuffle offline library, search and sort downloaded songs, view storage usage, delete single or all tracks, and batch-sync missing offline lyrics + translations with one tap (**Sync Lirik Offline**).
-
-### Together, Connections & Automatic Updates
-- **Listen Together (Jam):** Real-time synchronized listening rooms wire-compatible with Aeri desktop.
-- **Scrobbling:** Built-in **ListenBrainz** and **Last.fm** scrobbling.
-- **Multi-language UI:** Bahasa Indonesia, English, 日本語, 한국어, and Español.
-- **Automatic GitHub Updates:** Automatically checks [GitHub Releases](https://github.com/danzyyy19/d-music/releases), displays the complete changelog/bug-fix summary, lets you open the GitHub Releases page directly, and downloads + launches the APK installer right inside the app.
-
----
+D'Music talks directly to YouTube Music's InnerTube API and plays audio and video through Android's Media3 ExoPlayer, without embedding a browser player. The interface draws inspiration from [ytm-rs](https://github.com/grapedjuice/ytm-rs) while adapting navigation, gestures, offline storage, and media controls for phones.
 
 ## Screenshots
 
 <table align="center">
   <tr>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/home.png" alt="Home screen" width="230" /><br/>
-      <b>Beranda</b><br/>
-      <sub>Dynamic banner, mixes & floating mini player</sub>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/search.png" alt="Search screen" width="200" /><br/>
+      <sub>Search with studio ranking</sub>
     </td>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/now_playing.png" alt="Now Playing" width="230" /><br/>
-      <b>Now Playing</b><br/>
-      <sub>Opus stream, Video switch, EQ & Wave Seekbar</sub>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/equalizer.png" alt="10-Band Equalizer" width="200" /><br/>
+      <sub>10-Band Biquad EQ</sub>
     </td>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/lyrics.png" alt="Karaoke Wave Lyrics" width="230" /><br/>
-      <b>Karaoke Wave Lyrics</b><br/>
-      <sub>Centered scroll, CJK sweep, Romanji & 38-lang translation</sub>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/discord_rpc.png" alt="Discord Rich Presence settings" width="200" /><br/>
+      <sub>Discord Rich Presence</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/themes.png" alt="Theme gallery" width="200" /><br/>
+      <sub>30 built-in themes</sub>
     </td>
   </tr>
   <tr>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/full_karaoke.png" alt="Full-Screen Karaoke Mode" width="230" /><br/>
-      <b>Full-Screen Karaoke</b><br/>
-      <sub>Clean distraction-free view with translucent ⋮ menu</sub>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/home.png" alt="Home feed" width="200" /><br/>
+      <sub>Home & swipe mini-player</sub>
     </td>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/themes.png" alt="30-Theme Visual Gallery" width="230" /><br/>
-      <b>Galeri 30 Tema</b><br/>
-      <sub>Real previews, filters & Sistem/Gelap/Terang/Lagu</sub>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/now_playing.png" alt="Now Playing" width="200" /><br/>
+      <sub>Player, Video & Song Info</sub>
     </td>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/library.png" alt="Offline Manager and Listening Statistics" width="230" /><br/>
-      <b>Mode Offline & Statistik</b><br/>
-      <sub>Offline audio + karaoke lyrics sync & local stats</sub>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/lyrics.png" alt="Synced lyrics" width="200" /><br/>
+      <sub>Multi-provider lyrics</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/library.png" alt="Offline library and stats" width="200" /><br/>
+      <sub>Offline mode & play stats</sub>
     </td>
   </tr>
 </table>
 
----
+## What it does
+
+### Playback and queue
+- Streams Opus 48 kHz (up to ~160 kbps VBR on free accounts) and 256 kbps Opus/AAC automatically when signed in with a YouTube Premium account.
+- Swipe left on the bottom mini-player to skip to the next song, or swipe right to go back.
+- Smart autoplay builds the queue from radio recommendations and your local listening history instead of stepping linearly through search results.
+- Full queue editing (reorder, play next, remove, filter), shuffle, repeat (Off, All, One), speed control (0.5x to 2.0x), A-B loop, and a sleep timer that accepts either a duration or a target clock time.
+- Official Music Video toggle inside Now Playing with a live resolution picker (Auto, 1080p, 720p, 480p, 360p, 240p) and `segmentMap` timestamp alignment.
+- Song Info dialog showing bitrate, codec, loudness, video ID, and direct links to open any featured artist or album page.
+- Optional SponsorBlock skipping for non-music intros and segments, plus configurable behavior when swiping the app out of Recents.
+
+### Audio DSP and 10-band equalizer
+- Custom Media3 `AudioProcessor` with 10 peaking biquad filters (`31 Hz` to `16 kHz`) that update in real time as you drag any slider.
+- 10 presets (Flat, Studio Hi-Fi, Hi-Res Clarity, Bass Boost, Vocal, Pop, Rock, Jazz, Acoustic, Night) plus custom per-band saving.
+- Optional Studio Hi-Fi enhancer with soft-clipping headroom protection, `-14 LUFS` loudness normalization, skip silence, and crossfade (0 to 12 seconds).
+
+### Lyrics and translations
+- Fetches synced and word-level lyrics from Better Lyrics (Apple TTML), Unison, LRCLib, and YouTube Music with automatic fallback and manual source switching.
+- Center-locked scrolling with per-character sweep for CJK scripts and per-word sweep for Latin, Hangul, and Cyrillic.
+- Optional romanization and line-by-line translation across 38 languages, plus a full-screen karaoke view.
+
+### Discord Rich Presence and social
+- Native Android Discord Gateway v10 client that updates your Discord profile with `"Listening to D'Music"`, album artwork, track progress, and optional links. Includes a built-in login flow and manual token input under Settings -> Koneksi & sosial -> Discord Rich Presence.
+- Listen Together (Jam) rooms with host playback sync and guest auto-switching.
+- Built-in ListenBrainz and Last.fm scrobbling, microphone song recognition, and Spotify playlist import.
+
+### Offline library and statistics
+- Downloads audio as `.m4a` or `.opus` alongside album covers and offline synced lyrics (including romanization and your chosen translation language).
+- Custom download folder picker (default `Music/D'Music` or any SAF folder), batch offline lyric sync, and offline-only mode.
+- Local SQLite play counter, total listening time, recently played list, and automatic JSON history backup under `Download/DMusic/`.
+
+### Themes and customization
+- 30 built-in themes plus community theme import, four appearance modes (System, Dark, Light, Match Song), and 10 selectable fonts configurable separately for the UI and lyrics.
+- Custom Home banner (current album art, gradients, or a photo from your gallery), 4 seekbar styles, 5 visualizers, and a notification customizer (extra buttons, cover style, and subtitle format).
 
 ## Installation
 
-<details open>
-<summary><b>Android APK (Recommended — Android 8.0 / API 26+)</b></summary>
+1. Download the latest `DMusic-v*.apk` from [GitHub Releases](https://github.com/danzyyy19/d-music/releases).
+2. Open the APK on Android 8.0 (API 26) or newer and allow installation from unknown sources if prompted.
+3. Optional: sign in with Google under **Setelan -> Akun** to sync Liked Songs, playlists, and YouTube Premium streams.
 
-1. Open the [**GitHub Releases**](https://github.com/danzyyy19/d-music/releases) page and download the latest **`DMusic-v*.apk`** (starting with `v0.1-beta`).
-2. Tap the downloaded APK on your Android device.
-3. If prompted, enable **Install unknown apps** for your browser or file manager, then tap **Install**.
-4. Open **D'Music** — optional Google Sign-In is available under **Setelan › Akun**.
+Existing installations can update in place directly from the app via **Setelan -> Tentang & pembaruan -> Periksa pembaruan sekarang**. Releases use a consistent signing key so updating keeps your Google session and local library intact.
 
-</details>
+## Tech stack
 
-<details>
-<summary><b>Automatic In-App Updates</b></summary>
-
-- Whenever a new release is published on `danzyyy19/d-music`, D'Music checks automatically and displays a release dialog with the full changelog of new features and bug fixes.
-- Tap **Unduh & Pasang** to download and install the update directly, or tap **Buka GitHub** to inspect all releases on GitHub.
-- You can also trigger a manual check anytime from **Setelan › Tentang & pembaruan › Periksa pembaruan sekarang**.
-
-</details>
-
----
-
-## Usage
-
-| To… | Do this |
+| Area | Stack |
 | --- | --- |
-| **Sign in with Google** | **Setelan › Akun › Masuk** to unlock Liked Songs, playlists, saved albums, and YouTube Premium 256 kbps streams. |
-| **Switch themes & appearance** | Tap the palette icon in the header or **Setelan › Tema › Lihat semua** to browse all 30 presets and pick `Sistem`, `Gelap`, `Terang`, or `Lagu` (Match Song). |
-| **Customize fonts, logo & banner** | **Setelan › Tampilan & personalisasi** for separate System & Lyric fonts, Logo style, custom Gallery Banner, Wave Seekbar, and Music Visualizer. |
-| **Full-Screen Karaoke** | Open **Lyrics** in Now Playing and tap **Full Karaoke**. Tap the subtle `⋮` icon in the top-right to access styles, Romanji, translation, or exit. |
-| **Change translation language** | Tap the language badge (e.g., `ID ▾`) in the Lyrics toolbar to search and choose from 38 languages. |
-| **Switch to Official Music Video** | Tap the **Video** pill in Now Playing. D'Music strictly verifies and plays the official MV (`MUSIC_VIDEO_TYPE_OMV`) when available. |
-| **Download for offline karaoke** | Tap the download icon on any track or album. Manage tracks, batch-sync offline lyrics + Romanji + translation, and enable **Mode Offline** inside **Koleksi**. |
-| **Enhance sound without Premium** | Turn on **Setelan › Audio & equalizer › Studio Hi-Fi Enhancer** and pick a preset or tune the **10-Band Equalizer**. |
-| **Custom Sleep Timer** | Tap **Timer** in Now Playing to pick presets, enter custom Hours + Minutes, or schedule an exact clock stop time. |
-| **View Changelog & Updates** | **Setelan › Tentang & pembaruan › Catatan rilis & pembaruan (GitHub)** or **Periksa pembaruan sekarang**. |
-
----
-
-## Tech Stack & Architecture
-
-| Layer | Technology |
-| --- | --- |
-| **Language & UI** | Kotlin 2.x, Jetpack Compose (Material 3), Coroutines & Flow |
-| **Audio & Video Engine** | Jetpack Media3 (`ExoPlayer`, `MediaSessionService`, `ForwardingPlayer`, `TextureView`) |
-| **Audio DSP** | Custom 10-Band Peaking Biquad `AudioProcessor` + Studio Hi-Fi `tanh` Soft-Limiter |
-| **YouTube Music API** | Native InnerTube client (`WEB_REMIX` + `ANDROID_VR` / `VISIONOS` streams, `PO-token` & `visitorData` handling) |
-| **Lyrics Pipeline** | Better Lyrics TTML proxy, Unison, LRCLib, YouTube Music + offline JSON/LRC serializer |
-| **Persistence & Security** | Local SQLite database + Android Keystore AES-GCM `SessionVault` |
-| **Image & Networking** | OkHttp 4, Kotlinx Serialization, Coil 2, Palette API |
-
----
+| Language and UI | Kotlin 2.x, Jetpack Compose (Material 3), Coroutines, Flow |
+| Media engine | Jetpack Media3 (ExoPlayer, HLS, MediaSessionService, TextureView) |
+| Audio processing | Custom 10-band peaking biquad `AudioProcessor` + soft limiter |
+| Networking | OkHttp 4 split into 3 isolated pools (interactive, image, background) + DNS-over-HTTPS fallback |
+| Images | Coil 3 (`SingletonImageLoader` with disk/memory caching and next-track preloading) |
+| Storage | SQLite (stats and downloads), DataStore Preferences, Android Keystore AES-GCM `SessionVault` |
 
 ## Building from source
 
-Requirements: **JDK 17** and **Android SDK (`compileSdk 35`)**.
+You need JDK 17 and Android SDK (`compileSdk 35`).
 
 ```sh
 git clone https://github.com/danzyyy19/d-music.git
 cd d-music
 ```
 
-<details open>
-<summary><b>Windows (PowerShell)</b></summary>
+Windows (PowerShell):
 
 ```powershell
 .\gradlew.bat testDebugUnitTest assembleDebug
 ```
 
-</details>
-
-<details>
-<summary><b>Linux / macOS</b></summary>
+Linux or macOS:
 
 ```sh
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-</details>
+The built APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Pushing a tag matching `v*` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to run the unit tests, build the APK, and attach it to a GitHub Release.
 
-The compiled APK is generated at `app/build/outputs/apk/debug/app-debug.apk`.
-Tagged releases (`v*`) automatically build and publish release APKs with full release notes via [`.github/workflows/release.yml`](.github/workflows/release.yml).
+## Notes and FAQ
 
----
+**Why does free streaming top out around 160 kbps?**
+YouTube restricts 256 kbps Opus/AAC streams to signed-in YouTube Premium accounts. On free accounts D'Music picks the highest-bitrate Opus 48 kHz stream available (~130-160 kbps VBR).
 
-## Notes & FAQ
+**Why do some tracks say Official Music Video is unavailable?**
+Video mode checks `MUSIC_VIDEO_TYPE_OMV`, artist identity, title matching, and duration so it does not swap an official song for a fan upload, cover, or short promo clip.
 
-- **Why is audio capped around ~160 kbps without YouTube Premium?**
-  YouTube's servers restrict 256 kbps Opus/AAC streams strictly to authenticated YouTube Premium accounts. On free accounts, D'Music automatically selects the highest-bitrate **Opus 48 kHz** stream (~130–160 kbps VBR) and provides the built-in **Studio Hi-Fi Enhancer** + **10-Band Biquad EQ** to maximize clarity without distortion.
-- **Why do some songs say Official Music Video is unavailable?**
-  D'Music intentionally validates `MUSIC_VIDEO_TYPE_OMV`, artist identity, title variants, and duration so it will not substitute an unofficial fan upload, cover, or 1-minute short promo trailer when switching from an official song to Video mode.
-- **Does Google Sign-In stay logged in after updating the APK?**
-  Yes. Credentials are stored persistently in app-private encrypted storage (`SessionVault`) and survive in-place APK upgrades.
-- **Privacy & Telemetry:** D'Music collects zero analytics or telemetry — see [PRIVACY.md](PRIVACY.md) for every service it connects to.
-- **Legal & Trademark Disclaimer:** D'Music is an independent, non-commercial, open-source project licensed under GPL-3.0. It is **not affiliated with, endorsed by, or sponsored by Google LLC, YouTube, Apple Inc., or Spotify AB**. All trademarks, music recordings, and artwork belong to their respective owners. See [NOTICE.md](NOTICE.md) for complete third-party open-source attributions.
+**Privacy and disclaimer**
+D'Music sends zero analytics or telemetry. Every external endpoint the app talks to is listed in [PRIVACY.md](PRIVACY.md). Third-party attributions live in [NOTICE.md](NOTICE.md).
 
----
+D'Music is an independent open-source client under GPL-3.0 and is not affiliated with Google LLC, YouTube, Apple Inc., Spotify AB, or Discord Inc.
 
-## Support Developer
+## Support
 
-Jika kamu suka dengan **D'Music** dan ingin mendukung pengembangan fitur baru serta pemeliharaan aplikasi ini (donasi sukarela — aplikasi ini 100% gratis, bebas iklan, dan open-source):
+D'Music is free and open source without ads. If you want to support development voluntarily, you can contribute on [Saweria](https://saweria.co/danzyyy19).
 
-<p align="left">
-  <a href="https://saweria.co/danzyyy19">
-    <img src="https://img.shields.io/badge/Traktir%20via%20Saweria-saweria.co%2Fdanzyyy19-ff9f1c?style=for-the-badge&logo=buymeacoffee&logoColor=white" alt="Dukung danzyyy di Saweria">
-  </a>
-</p>
+## Credits and license
 
-👉 **https://saweria.co/danzyyy19**
-
----
-
-## Contributing
-
-Found a bug, visual glitch, or feature idea?
-- Open an issue on [**GitHub Issues**](https://github.com/danzyyy19/d-music/issues).
-- Pull requests are always welcome! Please run `./gradlew testDebugUnitTest` before submitting.
-
----
-
-## License
-
-**Copyright © 2026 [danzyyy](https://github.com/danzyyy19). All rights reserved.**
-
-D'Music is free and open-source software licensed under the [**GNU General Public License v3.0 (GPL-3.0)**](LICENSE).
-
----
-
-## Acknowledgements
-
-- Inspired by [**Aeri (`ytm-rs`)**](https://github.com/grapedjuice/ytm-rs) and its clean native YouTube Music design philosophy.
-- Synchronized lyrics powered by [**Better Lyrics**](https://github.com/better-lyrics), **Unison**, and [**LRCLib**](https://lrclib.net/).
-- Theme presets adapted from the Better Lyrics community theme collection with credit to each creator.
-- Built with **Jetpack Compose**, **Jetpack Media3 (ExoPlayer)**, **OkHttp**, **Coil**, and SIL OFL fonts (**Inter**, **DM Sans**, **Figtree**, **Google Sans Flex**, **Instrument Sans**).
-
----
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=danzyyy19%2Fd-music&type=date&legend=bottom-right">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=danzyyy19/d-music&type=date&theme=dark&legend=bottom-right" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=danzyyy19/d-music&type=date&legend=bottom-right" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=danzyyy19/d-music&type=date&legend=bottom-right" />
- </picture>
-</a>
+- Inspired by [ytm-rs](https://github.com/grapedjuice/ytm-rs).
+- Synced lyrics via Better Lyrics, Unison, and [LRCLib](https://lrclib.net/).
+- Community theme presets adapted with credit to each creator inside the Theme Gallery.
+- Licensed under the [GNU General Public License v3.0](LICENSE). Copyright 2026 [danzyyy](https://github.com/danzyyy19).
