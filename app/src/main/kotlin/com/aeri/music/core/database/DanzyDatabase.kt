@@ -91,6 +91,15 @@ class DanzyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_history_started ON listening_history(started_at_ms DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_history_video ON listening_history(video_id)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS search_history (
+                query TEXT PRIMARY KEY,
+                searched_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_search_history_time ON search_history(searched_at_ms DESC)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -191,6 +200,44 @@ class DanzyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         writableDatabase.delete("listening_history", null, null)
     }
 
+    // ------------------------------------------------------------------ Search History
+
+    @Synchronized
+    fun addSearchHistory(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        val cv = ContentValues().apply {
+            put("query", clean)
+            put("searched_at_ms", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("search_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        writableDatabase.execSQL(
+            "DELETE FROM search_history WHERE query NOT IN (SELECT query FROM search_history ORDER BY searched_at_ms DESC LIMIT 25)"
+        )
+    }
+
+    @Synchronized
+    fun listSearchHistory(limit: Int = 20): List<String> {
+        val out = mutableListOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT query FROM search_history ORDER BY searched_at_ms DESC LIMIT ?",
+            arrayOf(limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) out.add(c.getString(0))
+        }
+        return out
+    }
+
+    @Synchronized
+    fun deleteSearchHistoryItem(query: String) {
+        writableDatabase.delete("search_history", "query = ?", arrayOf(query))
+    }
+
+    @Synchronized
+    fun clearSearchHistory() {
+        writableDatabase.delete("search_history", null, null)
+    }
+
     @Synchronized
     fun getListeningStats(): ListeningStats {
         val entries = mutableListOf<HistoryEntry>()
@@ -266,7 +313,7 @@ class DanzyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
     companion object {
         private const val DB_NAME = "danzy_music.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
 
         /**
          * Exact ytm-rs `src/history.rs::counts` rule:

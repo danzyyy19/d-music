@@ -43,8 +43,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.guava.await
@@ -129,6 +132,10 @@ class PlayerController(
     private val _notificationMetadata = MutableStateFlow<MediaMetadata?>(null)
     val notificationMetadata: StateFlow<MediaMetadata?> = _notificationMetadata.asStateFlow()
     private var notifMetaJob: Job? = null
+
+    private val _events = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 12)
+    val events: SharedFlow<Pair<String, Boolean>> = _events.asSharedFlow()
+    private var smartRadioJob: Job? = null
 
     fun getExoPlayer(): ExoPlayer? = exoPlayer
 
@@ -256,18 +263,68 @@ class PlayerController(
         }
         playTrackAt(startIndex)
         if (queue.size <= 1 && currentSettings.autoplayRadio && !currentSettings.offlineMode) {
-            scope.launch {
-                runCatching { ytm.radio(track.id, limit = 20) }
-                    .onSuccess { radioTracks ->
-                        val extra = radioTracks.filter { it.id != track.id }
-                        if (extra.isNotEmpty()) {
-                            _state.update { st ->
-                                if (st.currentTrack?.id == track.id && st.queue.size <= 1) {
-                                    st.copy(queue = st.queue + extra)
-                                } else st
-                            }
-                        }
-                    }
+            fetchSmartAutoplayFor(track)
+        }
+    }
+
+    /**
+     * Spotify-inspired Smart Autoplay engine:
+     * Blends YouTube Music's contextual radio for the current song with the user's local Listening DNA
+     * (favorite artists, most-played tracks, liked tracks) while filtering out recently played songs
+     * and avoiding remixes/covers when the current song is an original studio track.
+     */
+    private fun fetchSmartAutoplayFor(seed: Track) {
+        smartRadioJob?.cancel()
+        smartRadioJob = scope.launch(Dispatchers.IO) {
+            val radioTracks = runCatching { ytm.radio(seed.id, limit = 30) }.getOrDefault(emptyList())
+            val stats = runCatching { db.getListeningStats() }.getOrNull()
+            val curState = _state.value
+            val existingIds = curState.queue.map { it.id }.toSet()
+            val recentIds = stats?.recent?.take(15)?.map { it.track.id }?.toSet().orEmpty()
+            val excludeIds = existingIds + recentIds + seed.id
+
+            val favoriteArtistNames = stats?.topArtists?.map { it.name.lowercase() }?.toSet().orEmpty()
+            val seedArtist = seed.artists.firstOrNull()?.name?.lowercase().orEmpty()
+            val likedIds = curState.likedIds
+
+            val filteredRadio = radioTracks
+                .distinctBy { it.id }
+                .filter { it.id !in excludeIds }
+                .sortedByDescending { t ->
+                    var score = 0.0
+                    val artistLower = t.artists.firstOrNull()?.name?.lowercase().orEmpty()
+                    if (!t.video) score += 10.0
+                    if (artistLower in favoriteArtistNames) score += 14.0
+                    if (artistLower == seedArtist) score += 6.0
+                    if (t.id in likedIds) score += 8.0
+                    score
+                }
+
+            // Gently weave 1-2 personal favorite tracks from Listening DNA into the flow
+            val familiarFavorites = stats?.topSongs
+                ?.mapNotNull { it.track }
+                ?.filter { it.id !in excludeIds && filteredRadio.none { r -> r.id == it.id } }
+                ?.take(3)
+                .orEmpty()
+
+            val blended = mutableListOf<Track>()
+            val radioIter = filteredRadio.iterator()
+            val favIter = familiarFavorites.iterator()
+            var step = 0
+            while (radioIter.hasNext() && blended.size < 20) {
+                if (step > 0 && step % 4 == 0 && favIter.hasNext()) {
+                    blended.add(favIter.next())
+                }
+                blended.add(radioIter.next())
+                step++
+            }
+            if (blended.isEmpty()) return@launch
+
+            _state.update { st ->
+                if (st.currentTrack?.id == seed.id) {
+                    val fresh = blended.filter { cand -> st.queue.none { it.id == cand.id } }
+                    if (fresh.isNotEmpty()) st.copy(queue = st.queue + fresh) else st
+                } else st
             }
         }
     }
@@ -285,6 +342,7 @@ class PlayerController(
             if (st.queue.isEmpty()) st.copy(queue = listOf(track))
             else st.copy(queue = st.queue + track)
         }
+        _events.tryEmit("Ditambahkan ke antrean: ${track.title}" to false)
     }
 
     fun playNext(track: Track) {
@@ -293,6 +351,7 @@ class PlayerController(
             val nextQueue = st.queue.toMutableList().apply { add(insertAt, track) }
             st.copy(queue = nextQueue)
         }
+        _events.tryEmit("Akan diputar selanjutnya: ${track.title}" to false)
     }
 
     fun removeFromQueue(index: Int) {
@@ -309,6 +368,7 @@ class PlayerController(
             val cur = st.currentTrack ?: return@update st
             st.copy(queue = listOf(cur), currentIndex = 0)
         }
+        _events.tryEmit("Antrean berikutnya dibersihkan" to false)
     }
 
     fun togglePlayPause() {
@@ -548,6 +608,7 @@ class PlayerController(
             val set = if (nowLiked) st.likedIds + track.id else st.likedIds - track.id
             st.copy(likedIds = set)
         }
+        _events.tryEmit((if (nowLiked) "Ditambahkan ke Favorit" else "Dihapus dari Favorit") to false)
         scope.launch {
             runCatching { ytm.likeTrack(track.id, nowLiked) }
         }
@@ -562,6 +623,11 @@ class PlayerController(
     ) {
         val queue = _state.value.queue
         val track = queue.getOrNull(index) ?: return
+
+        // Smart Autoplay queue top-up when nearing the end of the queue
+        if (currentSettings.autoplayRadio && !currentSettings.offlineMode && queue.size - 1 - index <= 2) {
+            fetchSmartAutoplayFor(track)
+        }
 
         playJob?.cancel()
         lyricsJob?.cancel()

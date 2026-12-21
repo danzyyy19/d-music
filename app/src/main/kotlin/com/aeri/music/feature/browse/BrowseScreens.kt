@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -130,7 +131,7 @@ fun HomeScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 148.dp),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Header brand bar with custom Danzy / YouTube Music logo
@@ -295,7 +296,7 @@ fun ExploreScreen(
     val strings = LocalDanzyStrings.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 148.dp),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
         item(key = "title") {
@@ -398,9 +399,12 @@ fun ExploreScreen(
 @Composable
 fun SearchScreen(
     uiState: SearchUiState,
+    searchHistory: List<String> = emptyList(),
     currentTrackId: String?,
     onQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
+    onDeleteHistoryItem: (String) -> Unit = {},
+    onClearHistory: () -> Unit = {},
     onOpenTarget: (Target) -> Unit,
     onPlayTrackFromList: (Track, List<Track>) -> Unit,
     onPlayNext: (Track) -> Unit,
@@ -451,13 +455,73 @@ fun SearchScreen(
 
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(bottom = 148.dp, start = 12.dp, end = 12.dp),
+            contentPadding = PaddingValues(bottom = 20.dp, start = 12.dp, end = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (uiState.loading) {
                 item(key = "loading") {
                     Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = visuals.accent)
+                    }
+                }
+            }
+
+            // Recent Search History when search bar is empty
+            if (uiState.query.isBlank() && uiState.songs.isEmpty() && searchHistory.isNotEmpty()) {
+                item(key = "search_history_hdr") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Riwayat pencarian",
+                            color = visuals.textDim,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Hapus semua",
+                            color = visuals.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onClearHistory)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                items(searchHistory, key = { "hist_$it" }) { pastQuery ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                dismissKeyboard()
+                                onSubmitSearch(pastQuery)
+                            }
+                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.History, null, tint = visuals.textFaint, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = pastQuery,
+                            color = visuals.text,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = { onDeleteHistoryItem(pastQuery) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Rounded.Close, "Hapus", tint = visuals.textFaint, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -644,7 +708,7 @@ fun LibraryScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 148.dp, start = 16.dp, end = 16.dp),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 20.dp, start = 16.dp, end = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item(key = "title") {
@@ -1098,7 +1162,7 @@ fun DetailScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 148.dp),
+        contentPadding = PaddingValues(bottom = 20.dp),
     ) {
         item(key = "back") {
             Row(

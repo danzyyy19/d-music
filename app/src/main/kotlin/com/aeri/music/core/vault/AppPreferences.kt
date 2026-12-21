@@ -156,6 +156,8 @@ data class UserSettings(
     val crossfadeSec: Int = 0,
     // Downloads
     val downloadOpus: Boolean = false,
+    val downloadFolderUri: String = "",
+    val downloadFolderLabel: String = "Music/D'Music",
     // Notification customization
     val notifArtStyle: NotificationArtStyle = NotificationArtStyle.Original,
     val notifActionLeft: NotificationActionChoice = NotificationActionChoice.Like,
@@ -210,6 +212,8 @@ class AppPreferences(private val context: Context) {
         val EQ_BANDS = stringPreferencesKey("eq_bands")
         val CROSSFADE_SEC = intPreferencesKey("crossfade_sec")
         val DOWNLOAD_OPUS = booleanPreferencesKey("download_opus")
+        val DOWNLOAD_FOLDER_URI = stringPreferencesKey("download_folder_uri")
+        val DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("download_folder_label")
         val NOTIF_ART_STYLE = stringPreferencesKey("notif_art_style")
         val NOTIF_ACTION_LEFT = stringPreferencesKey("notif_action_left")
         val NOTIF_ACTION_RIGHT = stringPreferencesKey("notif_action_right")
@@ -275,6 +279,8 @@ class AppPreferences(private val context: Context) {
             eqBandsDb = bands,
             crossfadeSec = (p[Keys.CROSSFADE_SEC] ?: 0).coerceIn(0, 12),
             downloadOpus = p[Keys.DOWNLOAD_OPUS] ?: false,
+            downloadFolderUri = p[Keys.DOWNLOAD_FOLDER_URI] ?: "",
+            downloadFolderLabel = p[Keys.DOWNLOAD_FOLDER_LABEL]?.takeIf { it.isNotBlank() } ?: "Music/D'Music",
             notifArtStyle = NotificationArtStyle.entries.firstOrNull { it.name == p[Keys.NOTIF_ART_STYLE] }
                 ?: NotificationArtStyle.Original,
             notifActionLeft = NotificationActionChoice.entries.firstOrNull { it.name == p[Keys.NOTIF_ACTION_LEFT] }
@@ -332,6 +338,10 @@ class AppPreferences(private val context: Context) {
     }
     suspend fun setCrossfadeSec(sec: Int) = context.danzyDataStore.edit { it[Keys.CROSSFADE_SEC] = sec.coerceIn(0, 12) }
     suspend fun setDownloadOpus(on: Boolean) = context.danzyDataStore.edit { it[Keys.DOWNLOAD_OPUS] = on }
+    suspend fun setDownloadFolder(uri: String, label: String) = context.danzyDataStore.edit {
+        it[Keys.DOWNLOAD_FOLDER_URI] = uri.trim()
+        it[Keys.DOWNLOAD_FOLDER_LABEL] = label.trim().ifBlank { "Music/D'Music" }
+    }
     suspend fun setNotifArtStyle(style: NotificationArtStyle) = context.danzyDataStore.edit { it[Keys.NOTIF_ART_STYLE] = style.name }
     suspend fun setNotifActionLeft(action: NotificationActionChoice) = context.danzyDataStore.edit { it[Keys.NOTIF_ACTION_LEFT] = action.name }
     suspend fun setNotifActionRight(action: NotificationActionChoice) = context.danzyDataStore.edit { it[Keys.NOTIF_ACTION_RIGHT] = action.name }

@@ -1,31 +1,30 @@
-## D'Music v0.2-beta — 30 Tema Nyata, Notifikasi Kustom & Auto-Updater Sempurna
+## D'Music v0.3-beta — Podcast, Pencarian Pintar, Folder Unduhan & UI Polish
 
-Pembaruan besar untuk menyempurnakan pengalaman pemakaian harian: seluruh 30 tema kini benar-benar mengubah tampilan aplikasi secara nyata, notifikasi media bisa dikustomisasi penuh, lirik otomatis berada sedikit di atas tengah layar dilengkapi tombol Sync, dan Auto-Updater kini menyimpan APK ke folder Download HP tanpa mengunduh ulang.
-
----
-
-### Fitur Baru di v0.2-beta
-- **30 Tema Visual yang Benar-Benar Berbeda:** Setiap tema kini memiliki palet warna khas, permukaan kartu, sudut border, latar belakang, serta 7 gaya bingkai sampul album (`Vinyl Berputar` lengkap dengan alur piringan hitam, `Glass Frame`, `Neon Glow`, `Material Expressive`, `Full-Bleed Editorial`, dan `Cinema Frame`).
-- **Kustomisasi Notifikasi Media Lengkap:** Atur langsung lewat **Setelan › Pemutaran & notifikasi › Kustomisasi notifikasi media** lengkap dengan pratinjau langsung:
-  - Pilih **2 tombol kustom tambahan** di kiri & kanan notifikasi (`Favorit ♥`, `Acak`, `Ulangi`, `Mundur 10d`, `Maju 10d`, `Tutup / Stop`, atau `Kosong`) mendampingi tombol `Prev / Play-Pause / Next`.
-  - Pilih **5 gaya sampul album notifikasi** (`Original Penuh`, `Kartu Membulat`, `Piringan Vinyl`, `Poster + Glow`, dan `Minimalis D'Music`) yang langsung berubah real-time tanpa memutus musik.
-  - Pilih **format teks subjudul** (`Artis saja`, `Artis • Album`, atau `Artis • Kualitas Audio`).
-- **Tombol Sync Lirik Cepat:** Saat lirik tidak sengaja ter-scroll jauh, tombol mengambang **Sync** langsung muncul di kanan bawah untuk kembali sinkron ke baris yang sedang dinyanyikan dalam sekali ketuk.
-- **Simpan APK Update di Folder Download/DMusic:** File pembaruan otomatis disimpan permanen di penyimpanan internal **`Download/DMusic/`** dan langsung dipasang ulang tanpa pernah mengunduh ulang jika file sudah ada.
+Pembaruan besar yang menambahkan riwayat & peringkat pencarian lagu original terpopuler, Smart Autoplay cerdas ala Spotify, pemilih folder hasil unduhan, dukungan penuh Podcast, notifikasi toast aksi yang simpel & rapi, serta perbaikan bug ruang kosong scroll & changelog lokal.
 
 ---
 
-### Perbaikan Bug di v0.2-beta
-- **Deteksi Pembaruan Otomatis Saat Aplikasi Dibuka:** Auto-Updater kini otomatis mengecek rilis baru baik saat aplikasi baru dibuka maupun saat kembali aktif dari background (`ON_RESUME`), tidak lagi terlewat.
-- **Tampilan Log Pembaruan Rapi:** Catatan rilis di dalam popup pembaruan & Changelog kini dirender rapi dengan judul, poin bullet, dan pemisah bersih — tidak ada lagi simbol mentah `###`, `**`, `---`, atau tag `<sub>`.
-- **Perbaikan Instalasi Pembaruan APK:** Memeriksa izin *Pasang aplikasi tak dikenal* secara otomatis serta mendeteksi konflik tanda tangan versi lama dengan panduan langsung (**Hapus versi lama**). Mulai dari rilis yang menggunakan signing key proyek (`v0.1.1-beta` / `v0.2-beta`), seluruh pembaruan berikutnya akan langsung menimpa mulus tanpa logout akun Google.
-- **Posisi Scroll Lirik Lebih Ideal:** Memperbaiki lirik yang sempat tertinggal di bagian bawah saat dibuka di tengah lagu; kini baris aktif otomatis meluncur halus ke posisi sedikit di atas tengah layar (~30% dari atas) agar baris lirik berikutnya mudah dibaca dan diprediksi.
+### Fitur Baru di v0.3-beta
+- **Notifikasi Toast Aksi Simpel & Elegan:** Setiap aksi (download mulai/berhasil, tambah/hapus favorit, antrean, ganti tema, ganti folder unduhan, sinkronisasi lirik offline) kini menampilkan kapsul feedback minimalis di atas mini player — bersih, cepat, dan tanpa efek berlebihan.
+- **Pilih Folder Hasil Unduhan:** Buka **Setelan › Offline & penyimpanan › Folder hasil unduhan** untuk memilih folder mana saja di penyimpanan internal HP (atau gunakan default `Music/D'Music`) agar kamu selalu tahu letak pasti file lagu yang diunduh.
+- **Riwayat Pencarian & Peringkat Lagu Original Terpopuler:**
+  - Menyimpan hingga 25 riwayat pencarian terakhir dengan tombol ketuk ulang, hapus satuan, dan hapus semua.
+  - Pencarian lagu kini memprioritaskan **versi studio Original & paling populer** di urutan paling atas — bukan lagi tenggelam oleh remix, DJ, koplo, atau cover (kecuali kamu memang mengetik kata remix/cover).
+- **Smart Autoplay Cerdas (Ala Spotify):** Lagu berikutnya otomatis dipilih dengan memadukan radio konteks lagu yang sedang diputar dan riwayat selera artis/lagu favoritmu, sambil menyaring agar lagu yang baru diputar tidak berulang.
+
+---
+
+### Perbaikan Bug di v0.3-beta
+- **Perbaikan Fitur Podcast:** Menambahkan parser episode `musicMultiRowListItemRenderer` & show `MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE` sehingga tab chip **Podcast** di Beranda kini menampilkan dan memutar episode serta acara Podcast dengan lancar.
+- **Perbaikan Changelog Lokal:** Menu *Lihat ringkasan lokal* kini selalu menampilkan versi & catatan perubahan sesuai versi aplikasi yang terpasang (tidak lagi menampilkan versi lama).
+- **Perbaikan Ruang Kosong Scroll Bawah:** Menghapus kelebihan padding bawah (`148dp`) di Setelan, Beranda, Jelajah, Cari, Koleksi, dan Detail sehingga layar berhenti rapi tepat di akhir konten tanpa ruang kosong di bawah.
+- **Perbaikan Pembaruan Otomatis Semver:** Auto-Updater kini selalu memilih versi semver tertinggi dari GitHub Releases (tidak terpengaruh urutan API) dan menimpa aplikasi secara langsung tanpa uninstall bagi pengguna **`v0.2-beta` → `v0.3-beta`** (tanda tangan APK identik).
 
 ---
 
 ### Cara Memperbarui
-- **Dari dalam aplikasi:** Buka **Setelan › Tentang & pembaruan › Periksa pembaruan sekarang**, lalu ketuk **Unduh & Pasang** (atau **Pasang APK** jika sudah tersimpan di `Download/DMusic/`).
-- **Instalasi manual:** Unduh **`DMusic-v0.2-beta.apk`** di bagian **Assets** di bawah. *(Jika memperbarui dari build lokal `v0.1-beta` lama dan muncul pesan konflik paket, cukup hapus versi lama sekali saja lalu pasang APK ini — update selanjutnya akan otomatis mulus.)*
+- **Dari dalam aplikasi (`v0.2-beta`):** Buka D'Music atau masuk ke **Setelan › Tentang & pembaruan › Periksa pembaruan sekarang**, lalu ketuk **Unduh & Pasang**. APK disimpan di `Download/DMusic/` dan langsung memperbarui tanpa uninstall & tanpa logout Google!
+- **Instalasi manual:** Unduh **`DMusic-v0.3-beta.apk`** di bagian **Assets** di bawah.
 
 ---
 

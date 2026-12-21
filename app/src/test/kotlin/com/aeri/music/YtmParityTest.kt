@@ -319,4 +319,54 @@ class YtmParityTest {
         assertFalse(YtmRepository.isOfficialVideoMatch(ugcUpload, song))
         assertFalse(YtmRepository.isOfficialVideoMatch(wrongArtist, song))
     }
+
+    @Test
+    fun searchRankingPrioritizesPopularOriginalOverRemixesAndCovers() {
+        val remix = Track(
+            id = "rem001",
+            title = "Saat Kau Pergi (DJ Remix Full Bass Koplo)",
+            artists = listOf(Link("DJ Remix ID")),
+            plays = 15_000_000L,
+        )
+        val cover = Track(
+            id = "cov002",
+            title = "Saat Kau Pergi (Acoustic Cover)",
+            artists = listOf(Link("Cover Band")),
+            plays = 4_000_000L,
+        )
+        val original = Track(
+            id = "orig003",
+            title = "Saat Kau Pergi",
+            artists = listOf(Link("Vagetoz")),
+            plays = 32_000_000L,
+        )
+        val ranked = YtmRepository.rankSearchSongs("saat kau pergi", listOf(remix, cover, original))
+        assertEquals("orig003", ranked.first().id)
+
+        // And if the user explicitly searches for "remix", keep remix prioritized!
+        val rankedRemix = YtmRepository.rankSearchSongs("saat kau pergi remix", listOf(original, remix))
+        assertEquals("rem001", rankedRemix.first().id)
+    }
+
+    @Test
+    fun parsesPodcastMultiRowEpisodesAndPlaysCounts() {
+        val epJson = """
+            {
+              "title": { "runs": [{ "text": "Episode 12: Teknologi AI" }] },
+              "subtitle": { "runs": [{ "text": "42 min" }] },
+              "secondTitle": { "runs": [{ "text": "Tech Talk ID" }] },
+              "onTap": { "watchEndpoint": { "videoId": "podEp123456" } }
+            }
+        """.trimIndent()
+        val track = YtmParser.parseMultiRowItem(Json.parseToJsonElement(epJson).jsonObject)
+        assertNotNull(track)
+        assertEquals("podEp123456", track!!.id)
+        assertEquals("Episode 12: Teknologi AI", track.title)
+        assertEquals("Tech Talk ID", track.artistLine)
+        assertEquals(2520, track.durationSec)
+
+        assertEquals(45_000_000L, YtmParser.parsePlaysCount("45M plays"))
+        assertEquals(12_000_000L, YtmParser.parsePlaysCount("12 jt kali diputar"))
+        assertEquals(850_000L, YtmParser.parsePlaysCount("850K views"))
+    }
 }

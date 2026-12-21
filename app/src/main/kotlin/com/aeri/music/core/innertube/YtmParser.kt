@@ -221,15 +221,16 @@ object YtmParser {
             val shelf = sObj.obj("musicPlaylistShelfRenderer") ?: sObj.obj("musicShelfRenderer") ?: continue
             val items = shelf.arr("contents").orEmpty()
             items.forEachIndexed { idx, elem ->
-                val row = elem.asObj()?.obj("musicResponsiveListItemRenderer") ?: return@forEachIndexed
-                parseListItem(row)?.let { t ->
-                    val merged = t.copy(
-                        thumbs = t.thumbs.ifEmpty { headerThumbs },
-                        trackNr = t.trackNr ?: if (isAlbum) idx + 1 else null,
-                        album = t.album ?: if (isAlbum) Link(title, id) else null,
-                    )
-                    tracks.add(merged)
-                }
+                val elemObj = elem.asObj() ?: return@forEachIndexed
+                val parsed = elemObj.obj("musicResponsiveListItemRenderer")?.let(::parseListItem)
+                    ?: elemObj.obj("musicMultiRowListItemRenderer")?.let(::parseMultiRowItem)
+                    ?: return@forEachIndexed
+                val merged = parsed.copy(
+                    thumbs = parsed.thumbs.ifEmpty { headerThumbs },
+                    trackNr = parsed.trackNr ?: if (isAlbum) idx + 1 else null,
+                    album = parsed.album ?: if (isAlbum) Link(title, id) else null,
+                )
+                tracks.add(merged)
             }
             if (continuation == null) {
                 continuation = extractContinuation(shelf) ?: extractItemContinuation(items)
@@ -433,6 +434,18 @@ object YtmParser {
     }
 
     private fun parseShelf(s: JsonObject, includeVideos: Boolean): Shelf? {
+        // Also support vertical musicShelfRenderer (used by Podcast & Mood pages!)
+        s.obj("musicShelfRenderer")?.let { shelf ->
+            val title = runsText(shelf["title"]) ?: return null
+            val rawItems = shelf.arr("contents").orEmpty().mapNotNull { it.asObj() }
+            val tracks = rawItems.mapNotNull { obj ->
+                obj.obj("musicResponsiveListItemRenderer")?.let(::parseListItem)
+                    ?: obj.obj("musicMultiRowListItemRenderer")?.let(::parseMultiRowItem)
+            }
+            if (tracks.isEmpty()) return null
+            return Shelf(title = title, kind = ShelfKind.Songs(tracks = tracks, rows = tracks.size.coerceIn(1, 5)))
+        }
+
         val r = s.obj("musicCarouselShelfRenderer") ?: return null
         val h = r.obj("header")?.obj("musicCarouselShelfBasicHeaderRenderer")
         val title = runsText(h?.get("title")) ?: return null
@@ -445,11 +458,19 @@ object YtmParser {
             isListenAgain(h?.obj("title")?.arr("runs")?.firstOrNull()?.asObj()?.obj("navigationEndpoint"))
 
         val raw = r.arr("contents").orEmpty().mapNotNull { it.asObj() }
-        var items = raw.filter { includeVideos || !isVideoItem(it) || it.obj("musicResponsiveListItemRenderer") != null }
+        var items = raw.filter {
+            includeVideos ||
+                !isVideoItem(it) ||
+                it.obj("musicResponsiveListItemRenderer") != null ||
+                it.obj("musicMultiRowListItemRenderer") != null
+        }
         if (items.isEmpty() && speedDial) items = raw
 
-        val kind = if (items.any { it.obj("musicResponsiveListItemRenderer") != null }) {
-            val tracks = items.mapNotNull { it.obj("musicResponsiveListItemRenderer")?.let(::parseListItem) }
+        val kind = if (items.any { it.obj("musicResponsiveListItemRenderer") != null || it.obj("musicMultiRowListItemRenderer") != null }) {
+            val tracks = items.mapNotNull { obj ->
+                obj.obj("musicResponsiveListItemRenderer")?.let(::parseListItem)
+                    ?: obj.obj("musicMultiRowListItemRenderer")?.let(::parseMultiRowItem)
+            }
             val rows = r.str("numItemsPerColumn")?.toIntOrNull() ?: 4
             if (tracks.isEmpty()) return null
             ShelfKind.Songs(tracks = tracks, rows = rows)
@@ -465,6 +486,44 @@ object YtmParser {
             own = own,
             speedDial = speedDial && kind is ShelfKind.Cards,
             kind = kind,
+        )
+    }
+
+    /**
+     * Parses YouTube Music Podcast episode rows (`musicMultiRowListItemRenderer`) used on the Podcast
+     * Home feed and inside Podcast Show detail pages (`MPSP...`).
+     */
+    fun parseMultiRowItem(r: JsonObject): Track? {
+        val title = runsText(r["title"]) ?: return null
+        val vid = r.obj("onTap")?.obj("watchEndpoint")?.str("videoId")
+            ?: r.obj("overlay")?.obj("musicItemThumbnailOverlayRenderer")?.obj("content")
+                ?.obj("musicPlayButtonRenderer")?.obj("playNavigationEndpoint")?.obj("watchEndpoint")?.str("videoId")
+            ?: r.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("onTap")?.obj("watchEndpoint")?.str("videoId")
+            ?: r.obj("menu")?.obj("menuRenderer")?.arr("items").orEmpty().firstNotNullOfOrNull {
+                it.asObj()?.obj("menuNavigationItemRenderer")?.obj("navigationEndpoint")?.obj("watchEndpoint")?.str("videoId")
+            }
+            ?: return null
+
+        val subtitleText = runsText(r["subtitle"]).orEmpty()
+        val secondTitle = runsText(r["secondTitle"]).orEmpty()
+        val showLinks = parseArtistLinks(r["secondTitle"]).ifEmpty {
+            parseArtistLinks(r["subtitle"])
+        }.ifEmpty {
+            val fallbackName = secondTitle.ifBlank { subtitleText.substringBefore("•").trim() }.ifBlank { "Podcast" }
+            listOf(Link(fallbackName, extractBrowseId(r["secondTitle"]?.asObj())))
+        }
+        val duration = runsList(r["subtitle"]).firstNotNullOfOrNull { run ->
+            val t = run.str("text").orEmpty()
+            parseDurationSec(t) ?: parseHumanDurationSec(t)
+        } ?: parseHumanDurationSec(subtitleText)
+
+        return Track(
+            id = vid,
+            title = title,
+            artists = showLinks,
+            durationSec = duration,
+            thumbs = parseThumbs(r.obj("thumbnail")?.obj("musicThumbnailRenderer")),
+            explicit = hasExplicitBadge(r["badges"]),
         )
     }
 
@@ -566,6 +625,7 @@ object YtmParser {
         val artists = mutableListOf<Link>()
         var album: Link? = null
         var duration: Int? = null
+        var plays: Long? = null
         var inArtists = true
 
         for (c in 1 until cols.size) {
@@ -575,13 +635,16 @@ object YtmParser {
                 val name = run.str("text").orEmpty()
                 val kind = extractPageType(run)
                 val browseId = extractBrowseId(run)
+                if (plays == null) {
+                    parsePlaysCount(name)?.let { plays = it }
+                }
                 if (c == 1 && inArtists) {
                     when (name.trim()) {
                         "•" -> inArtists = false
                         ",", "&", "and", "feat.", "ft.", "" -> {}
-                        "Song", "Video", "Episode" -> if (idx != 0) artists.add(Link(name, browseId))
+                        "Song", "Video", "Episode", "Lagu", "Podcast" -> if (idx != 0) artists.add(Link(name, browseId))
                         else -> if ((kind == null || kind == "MUSIC_PAGE_TYPE_ARTIST" || kind == "MUSIC_PAGE_TYPE_USER_CHANNEL") &&
-                            parseDurationSec(name) == null && !name.lowercase().endsWith("plays")
+                            parseDurationSec(name) == null && parsePlaysCount(name) == null
                         ) {
                             artists.add(Link(name.trim(), browseId))
                         }
@@ -616,6 +679,7 @@ object YtmParser {
             durationSec = duration,
             thumbs = parseThumbs(r.obj("thumbnail")?.obj("musicThumbnailRenderer")),
             trackNr = trackNr,
+            plays = plays,
             musicVideo = isMusicVideo(parts),
             video = hasVideoType(parts),
             explicit = hasExplicitBadge(r["badges"]),
@@ -684,7 +748,12 @@ object YtmParser {
             "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL" -> Target.Artist(id)
             "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" -> Target.Artist(id.removePrefix("MPLA"))
             "MUSIC_PAGE_TYPE_PLAYLIST" -> Target.Playlist(id.removePrefix("VL"))
-            else -> null
+            "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE" -> Target.Playlist(id)
+            else -> when {
+                id.startsWith("MPSP") || id.startsWith("VL") -> Target.Playlist(id)
+                id.startsWith("MPRE") -> Target.Album(id)
+                else -> null
+            }
         }
     }
 
@@ -779,6 +848,29 @@ object YtmParser {
         if (parts.size !in 2..3) return null
         val nums = parts.map { it.toIntOrNull() ?: return null }
         return if (nums.size == 2) nums[0] * 60 + nums[1] else nums[0] * 3600 + nums[1] * 60 + nums[2]
+    }
+
+    internal fun parseHumanDurationSec(raw: String): Int? {
+        val s = raw.lowercase()
+        var total = 0
+        Regex("""(\d+)\s*(?:hr|hrs|hour|hours|jam|j)""").find(s)?.groupValues?.get(1)?.toIntOrNull()?.let { total += it * 3600 }
+        Regex("""(\d+)\s*(?:min|mins|minute|minutes|mnt|menit)""").find(s)?.groupValues?.get(1)?.toIntOrNull()?.let { total += it * 60 }
+        Regex("""(\d+)\s*(?:sec|secs|detik|dtk)""").find(s)?.groupValues?.get(1)?.toIntOrNull()?.let { total += it }
+        return total.takeIf { it > 0 }
+    }
+
+    internal fun parsePlaysCount(raw: String): Long? {
+        val s = raw.trim().lowercase()
+        if (!s.contains("play") && !s.contains("view") && !s.contains("putar") && !s.contains("tonton")) return null
+        val match = Regex("""(\d+(?:[.,]\d+)?)\s*(b|m|k|jt|juta|rb|ribu|miliar)?""").find(s) ?: return null
+        val num = match.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
+        val mul = when (match.groupValues[2]) {
+            "b", "miliar" -> 1_000_000_000.0
+            "m", "jt", "juta" -> 1_000_000.0
+            "k", "rb", "ribu" -> 1_000.0
+            else -> 1.0
+        }
+        return (num * mul).toLong().takeIf { it > 0L }
     }
 
     private fun JsonElement.asObj(): JsonObject? = this as? JsonObject

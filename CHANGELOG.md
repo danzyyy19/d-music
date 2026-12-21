@@ -4,6 +4,21 @@ Semua perubahan penting pada **D'Music** dicatat di sini. Setiap rilis di halama
 
 ---
 
+## [v0.3-beta] - 2026-12-21
+
+### Fitur Baru
+- **Notifikasi Toast Aksi Simpel:** Feedback kapsul minimalis untuk download, favorit, antrean, tema, folder unduhan, dan sinkronisasi lirik.
+- **Pemilih Folder Unduhan Kustom:** Pilih folder penyimpanan lagu unduhan di HP (`Setelan › Offline & penyimpanan › Folder hasil unduhan`) atau default `Music/D'Music`.
+- **Riwayat Pencarian & Peringkat Original Terpopuler:** Simpan riwayat pencarian + urutkan lagu studio Original & paling populer di atas remix/cover.
+- **Smart Autoplay (Ala Spotify):** Rekomendasi otomatis memadukan radio kontekstual + DNA selera lokal tanpa pengulangan.
+
+### Perbaikan Bug
+- **Fitur Podcast:** Mendukung penuh episode (`musicMultiRowListItemRenderer`) & acara Podcast (`MPSP...`).
+- **Ruang Kosong Scroll Bawah:** Menghapus kelebihan `bottom = 148.dp` di seluruh layar utama agar berhenti rapi tepat di akhir konten.
+- **Changelog Lokal & Semver Auto-Updater:** Ringkasan lokal selalu sesuai versi terpasang dan pengecekan rilis selalu memilih versi tertinggi.
+
+---
+
 ## [v0.2-beta] - 2026-12-21
 
 ### Fitur Baru

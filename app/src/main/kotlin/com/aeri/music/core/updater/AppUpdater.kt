@@ -489,6 +489,15 @@ class AppUpdater(
         const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
         val BUNDLED_CHANGELOG: String = """
+            v0.3-beta — Podcast, Pencarian Pintar, Folder Unduhan & Toast Bersih
+            • Notifikasi toast mengambang yang simpel & elegan untuk setiap aksi (Download, Favorit, Antrean, Tema, Folder, Riwayat)
+            • Pemilih folder hasil unduhan kustom di Setelan (file langsung terlihat di File Manager HP)
+            • Perbaikan penuh fitur Podcast: episode & show Podcast kini tampil dan bisa langsung diputar
+            • Riwayat Pencarian lokal (ketuk ulang, hapus per item, hapus semua) + peringkat hasil pencarian memprioritaskan lagu Original & Terpopuler di atas remix/cover
+            • Smart Autoplay (ala Spotify): rekomendasi lagu selanjutnya otomatis memadukan radio konteks lagu + selera artis & lagu favoritmu tanpa mengulang lagu baru diputar
+            • Perbaikan bug ruang kosong berlebih di bagian bawah Setelan, Beranda, Jelajah, Cari, dan Koleksi
+            • Perbaikan bug ringkasan changelog lokal agar selalu menampilkan versi terpasang yang benar & pembaruan otomatis memilih versi semver tertinggi
+
             v0.2-beta — 30 Tema Nyata, Notifikasi Kustom & Auto-Updater Sempurna
             • Auto-Updater simpan APK ke folder Download/DMusic HP dan tidak pernah mengunduh ulang file yang sudah ada
             • Deteksi pembaruan otomatis setiap kali aplikasi dibuka atau kembali aktif (ON_RESUME)

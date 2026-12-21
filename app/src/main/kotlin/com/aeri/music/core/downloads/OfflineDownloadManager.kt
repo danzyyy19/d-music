@@ -2,8 +2,10 @@ package com.aeri.music.core.downloads
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.aeri.music.core.database.DanzyDatabase
 import com.aeri.music.core.database.DownloadedTrack
@@ -18,8 +20,11 @@ import com.aeri.music.core.model.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -65,6 +70,9 @@ class OfflineDownloadManager(
 
     private val _syncingLyrics = MutableStateFlow(false)
     val syncingLyrics: StateFlow<Boolean> = _syncingLyrics.asStateFlow()
+
+    private val _events = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 12)
+    val events: SharedFlow<Pair<String, Boolean>> = _events.asSharedFlow()
 
     fun isDownloaded(videoId: String): Boolean =
         _downloads.value.any { it.track.id == videoId && File(it.audioPath).exists() }
@@ -146,6 +154,7 @@ class OfflineDownloadManager(
                     }
                 }
                 _downloads.value = db.listDownloads()
+                _events.tryEmit("Lirik offline disinkronkan (${targets.size} lagu)" to false)
             } finally {
                 _syncingLyrics.value = false
             }
@@ -156,12 +165,15 @@ class OfflineDownloadManager(
         track: Track,
         preferOpus: Boolean = false,
         exportToMusicFolder: Boolean = true,
+        customFolderUri: String = "",
+        folderLabel: String = "Music/D'Music",
         wantRomanization: Boolean = true,
         wantTranslation: Boolean = false,
         translationTargetLang: String = "id",
     ) {
         if (_activeTasks.value[track.id]?.failed == false) return
         _activeTasks.update { it + (track.id to DownloadTaskState(track.id, track.title, 0f)) }
+        _events.tryEmit("Mengunduh ${track.title}..." to false)
 
         scope.launch {
             runCatching {
@@ -205,8 +217,13 @@ class OfflineDownloadManager(
                     jsonFile.absolutePath
                 }.getOrNull()
 
-                if (exportToMusicFolder && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    runCatching { exportToPublicMusic(audioFile, "$safeName.$ext", ext) }
+                if (exportToMusicFolder) {
+                    val exportedCustom = if (customFolderUri.isNotBlank()) {
+                        runCatching { exportToSafFolder(audioFile, customFolderUri, "$safeName.$ext", ext) }.getOrDefault(false)
+                    } else false
+                    if (!exportedCustom) {
+                        runCatching { exportToPublicMusic(audioFile, "$safeName.$ext", ext) }
+                    }
                 }
 
                 val kbps = ((stream.bitrateBps ?: 128_000L) / 1000L).toInt()
@@ -223,10 +240,12 @@ class OfflineDownloadManager(
                 db.upsertDownload(item)
                 _downloads.value = db.listDownloads()
                 _activeTasks.update { it - track.id }
+                _events.tryEmit("Berhasil mengunduh ${track.title} ($folderLabel)" to false)
             }.onFailure { err ->
                 _activeTasks.update { map ->
                     map + (track.id to DownloadTaskState(track.id, track.title, 0f, failed = true, error = err.message))
                 }
+                _events.tryEmit("Gagal mengunduh ${track.title}" to true)
             }
         }
     }
@@ -299,21 +318,38 @@ class OfflineDownloadManager(
         onProgress(1f)
     }
 
-    private fun exportToPublicMusic(source: File, displayName: String, ext: String) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+    private fun exportToSafFolder(source: File, treeUriString: String, displayName: String, ext: String): Boolean {
+        val treeUri = Uri.parse(treeUriString)
+        val docId = DocumentsContract.getTreeDocumentId(treeUri)
+        val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
         val mime = if (ext == "opus") "audio/ogg" else "audio/mp4"
-        val values = ContentValues().apply {
-            put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
-            put(MediaStore.Audio.Media.MIME_TYPE, mime)
-            put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/D'Music")
-            put(MediaStore.Audio.Media.IS_PENDING, 1)
+        val createdUri = DocumentsContract.createDocument(context.contentResolver, parentDocUri, mime, displayName)
+            ?: return false
+        context.contentResolver.openOutputStream(createdUri)?.use { out ->
+            source.inputStream().use { it.copyTo(out) }
+        } ?: return false
+        return true
+    }
+
+    private fun exportToPublicMusic(source: File, displayName: String, ext: String) {
+        val mime = if (ext == "opus") "audio/ogg" else "audio/mp4"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Audio.Media.MIME_TYPE, mime)
+                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/D'Music")
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return
+            resolver.openOutputStream(uri)?.use { out -> source.inputStream().use { it.copyTo(out) } }
+            values.clear()
+            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } else {
+            val pubDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "D'Music").apply { mkdirs() }
+            source.copyTo(File(pubDir, displayName), overwrite = true)
         }
-        val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return
-        resolver.openOutputStream(uri)?.use { out -> source.inputStream().use { it.copyTo(out) } }
-        values.clear()
-        values.put(MediaStore.Audio.Media.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
     }
 
     internal fun exportToLrc(lyrics: LyricsData): String = buildString {

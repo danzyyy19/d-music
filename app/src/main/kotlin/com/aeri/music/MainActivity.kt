@@ -14,13 +14,23 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -31,7 +41,11 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -113,6 +127,8 @@ private fun AeriMusicRoot(vm: AeriAppViewModel) {
     val homeState by vm.home.collectAsStateWithLifecycle()
     val exploreState by vm.explore.collectAsStateWithLifecycle()
     val searchState by vm.search.collectAsStateWithLifecycle()
+    val searchHistory by vm.searchHistory.collectAsStateWithLifecycle()
+    val toastState by vm.toast.collectAsStateWithLifecycle()
     val libraryState by vm.library.collectAsStateWithLifecycle()
     val detailState by vm.detail.collectAsStateWithLifecycle()
 
@@ -132,6 +148,14 @@ private fun AeriMusicRoot(vm: AeriAppViewModel) {
     ) { uri ->
         if (uri != null) {
             vm.saveCustomBannerFromUri(context, uri)
+        }
+    }
+
+    val downloadFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            vm.saveDownloadFolderFromUri(context, uri)
         }
     }
 
@@ -328,9 +352,12 @@ private fun AeriMusicRoot(vm: AeriAppViewModel) {
                             )
                             RootTab.Search -> SearchScreen(
                                 uiState = searchState,
+                                searchHistory = searchHistory,
                                 currentTrackId = playback.currentTrack?.id,
                                 onQueryChange = vm::onSearchQueryChange,
                                 onSubmitSearch = vm::submitSearch,
+                                onDeleteHistoryItem = vm::deleteSearchHistoryItem,
+                                onClearHistory = vm::clearSearchHistory,
                                 onOpenTarget = vm::openTarget,
                                 onPlayTrackFromList = { track, list ->
                                     vm.container.playerController.playTrack(track, list)
@@ -410,6 +437,8 @@ private fun AeriMusicRoot(vm: AeriAppViewModel) {
                                 onSetEqBands = vm::setEqBands,
                                 onSetCrossfadeSec = vm::setCrossfadeSec,
                                 onSetDownloadOpus = vm::setDownloadOpus,
+                                onPickDownloadFolder = { downloadFolderLauncher.launch(null) },
+                                onResetDownloadFolder = vm::resetDownloadFolder,
                                 onSetNotifArtStyle = vm::setNotifArtStyle,
                                 onSetNotifActionLeft = vm::setNotifActionLeft,
                                 onSetNotifActionRight = vm::setNotifActionRight,
@@ -512,6 +541,55 @@ private fun AeriMusicRoot(vm: AeriAppViewModel) {
                     onUninstallOld = vm::openUninstallCurrentApp,
                     onDismiss = vm::dismissUpdatePrompt,
                 )
+            }
+
+            // Sleek, quiet Apple/Spotify-grade floating feedback pill for every action (zero AI slop)
+            AnimatedVisibility(
+                visible = toastState != null,
+                enter = fadeIn() + slideInVertically(initialOffsetY = { it / 2 }),
+                exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 2 }),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(
+                        bottom = if (nowPlayingOpen) 28.dp else if (playback.currentTrack != null) 152.dp else 88.dp,
+                        start = 20.dp,
+                        end = 20.dp,
+                    ),
+            ) {
+                toastState?.let { t ->
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xFF1A191F).copy(alpha = 0.96f),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier.border(
+                            width = 0.8.dp,
+                            color = if (t.isError) Color(0xFFFF6B6B).copy(alpha = 0.45f) else Color.White.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(999.dp),
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (t.isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = if (t.isError) Color(0xFFFF7B7B) else visuals.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = t.message,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

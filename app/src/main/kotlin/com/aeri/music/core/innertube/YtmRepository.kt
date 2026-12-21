@@ -64,7 +64,8 @@ class YtmRepository(
             put("browseId", "FEmusic_home")
             if (params != null) put("params", params)
         }
-        return YtmParser.parseHome(api.call("browse", body, auth = true))
+        // Include podcast/video items when a mood/podcast chip filter is active so Podcast shelves never come back empty!
+        return YtmParser.parseHome(api.call("browse", body, auth = true), includeVideos = params != null)
     }
 
     suspend fun homeMore(continuation: String): HomePage {
@@ -103,12 +104,13 @@ class YtmRepository(
         return YtmParser.parseSearchLead(api.call("search", body, auth = true))
     }
 
-    suspend fun searchSongs(query: String): SearchPage {
+    suspend fun searchSongs(query: String, topCardSong: Track? = null): SearchPage {
         val body = buildJsonObject {
             put("query", query)
             put("params", SearchFilter.Songs.params)
         }
-        return YtmParser.parseSearchTrackPage(api.call("search", body, auth = true))
+        val page = YtmParser.parseSearchTrackPage(api.call("search", body, auth = true))
+        return page.copy(tracks = rankSearchSongs(query, page.tracks, topCardSong))
     }
 
     suspend fun searchCards(query: String, filter: SearchFilter): List<Card> {
@@ -280,7 +282,81 @@ class YtmRepository(
             "piano", "guitar", "drum", "bass", "reaction", "tutorial", "amv", "fmv",
             "teaser", "trailer", "short", "sped", "slowed", "reverb", "8d", "mashup",
             "parody", "concert", "fancam", "dance", "practice", "choreography", "lyric", "lyrics",
+            "koplo", "dj", "jedag", "jedug", "dangdut", "lo-fi", "lofi", "bootleg", "remake",
         )
+
+        /**
+         * Ranks YouTube Music song search results so the ORIGINAL, MOST POPULAR studio version
+         * always appears first (never buries originals underneath DJ / Remix / Koplo / Cover uploads
+         * unless the user explicitly searched for those keywords!).
+         */
+        internal fun rankSearchSongs(query: String, tracks: List<Track>, topCardSong: Track? = null): List<Track> {
+            val combined = buildList {
+                if (topCardSong != null && tracks.none { it.id == topCardSong.id }) {
+                    add(topCardSong)
+                }
+                addAll(tracks)
+            }
+            if (combined.size <= 1) return combined
+
+            val queryNorm = normalizeSearchText(query)
+            val queryTokens = queryNorm.split(' ').filter { it.isNotBlank() }.toSet()
+            val userAskedVariant = queryTokens.any { it in VARIANT_WORDS }
+
+            fun score(track: Track, originalIndex: Int): Double {
+                var s = 0.0
+                val titleNorm = normalizeSearchText(track.title)
+                val artistNorm = normalizeSearchText(track.artistLine)
+                val titleTokens = titleNorm.split(' ').filter { it.isNotBlank() }.toSet()
+                val artistTokens = artistNorm.split(' ').filter { it.isNotBlank() }.toSet()
+                val allTokens = titleTokens + artistTokens
+
+                // 1. Top Result boost from YouTube Music's own lead card
+                if (topCardSong != null && track.id == topCardSong.id) s += 38.0
+
+                // 2. Exact / prefix title match with the query
+                when {
+                    titleNorm == queryNorm -> s += 45.0
+                    titleNorm.startsWith(queryNorm) -> s += 28.0
+                    queryNorm.isNotBlank() && titleNorm.contains(queryNorm) -> s += 16.0
+                }
+                if (queryTokens.isNotEmpty()) {
+                    val matched = queryTokens.count { it in allTokens }
+                    s += (matched.toDouble() / queryTokens.size) * 20.0
+                }
+
+                // 3. Official studio audio track (non-UGC video) + popularity plays count
+                if (!track.video) s += 14.0
+                val plays = track.plays ?: 0L
+                if (plays > 0L) {
+                    s += kotlin.math.ln(plays.toDouble() + 1.0) * 3.5
+                }
+
+                // 4. Strongly demote remixes / DJ / koplo / covers / slowed / karaoke when user didn't ask for them!
+                if (!userAskedVariant) {
+                    val variantHits = allTokens.count { it in VARIANT_WORDS }
+                    if (variantHits > 0) s -= 55.0 * variantHits
+                    if (titleNorm.contains("sped up") || titleNorm.contains("jedag jedug") || titleNorm.contains("full bass")) {
+                        s -= 60.0
+                    }
+                }
+
+                // 5. Mild tie-breaker preserving YouTube Music's relevance ordering among equally clean studio tracks
+                s -= originalIndex * 1.2
+                return s
+            }
+
+            return combined
+                .mapIndexed { idx, t -> t to score(t, idx) }
+                .sortedByDescending { it.second }
+                .map { it.first }
+        }
+
+        private fun normalizeSearchText(raw: String): String = raw
+            .lowercase()
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
 
         private val VIDEO_SUFFIX_REGEX = Regex(
             """\s*[\(\[【「『]?\s*(?:official\s*(?:music\s*)?video|official\s*mv|music\s*video|m/v|mv|hd|4k|uhd|hq|full\s*ver\.?|ver\.?)\s*[\)\]】」』]?""",

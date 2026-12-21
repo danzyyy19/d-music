@@ -1,7 +1,9 @@
 package com.aeri.music
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -73,6 +75,12 @@ data class LibraryUiState(
     val error: String? = null,
 )
 
+data class ActionToast(
+    val id: Long,
+    val message: String,
+    val isError: Boolean = false,
+)
+
 data class DetailUiState(
     val target: Target? = null,
     val collection: CollectionDetail? = null,
@@ -116,6 +124,13 @@ class AeriAppViewModel(val container: AppContainer) : ViewModel() {
     private val _detail = MutableStateFlow<DetailUiState?>(null)
     val detail: StateFlow<DetailUiState?> = _detail.asStateFlow()
 
+    private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
+    val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
+
+    private val _toast = MutableStateFlow<ActionToast?>(null)
+    val toast: StateFlow<ActionToast?> = _toast.asStateFlow()
+    private var toastJob: Job? = null
+
     private var suggestJob: Job? = null
 
     init {
@@ -124,6 +139,15 @@ class AeriAppViewModel(val container: AppContainer) : ViewModel() {
                 container.playerController.updateSettings(s)
                 container.ytmApi.setLocale(s.appLanguage.code, s.appLanguage.gl)
             }
+        }
+        viewModelScope.launch {
+            container.downloadManager.events.collect { (msg, isErr) -> showToast(msg, isErr) }
+        }
+        viewModelScope.launch {
+            container.playerController.events.collect { (msg, isErr) -> showToast(msg, isErr) }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _searchHistory.value = container.database.listSearchHistory()
         }
         viewModelScope.launch {
             runCatching { container.ytmApi.rotateCookiesIfNeeded() }
@@ -185,10 +209,39 @@ class AeriAppViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun showToast(message: String, isError: Boolean = false) {
+        if (message.isBlank()) return
+        val item = ActionToast(id = System.nanoTime(), message = message, isError = isError)
+        _toast.value = item
+        toastJob?.cancel()
+        toastJob = viewModelScope.launch {
+            delay(2500L)
+            if (_toast.value?.id == item.id) {
+                _toast.value = null
+            }
+        }
+    }
+
     fun clearHistory() {
         viewModelScope.launch(Dispatchers.IO) {
             container.database.clearHistory()
             _stats.value = container.database.getListeningStats()
+            showToast("Riwayat & statistik putar dihapus")
+        }
+    }
+
+    fun deleteSearchHistoryItem(query: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.database.deleteSearchHistoryItem(query)
+            _searchHistory.value = container.database.listSearchHistory()
+        }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.database.clearSearchHistory()
+            _searchHistory.value = emptyList()
+            showToast("Riwayat pencarian dihapus")
         }
     }
 
@@ -200,10 +253,37 @@ class AeriAppViewModel(val container: AppContainer) : ViewModel() {
             track = track,
             preferOpus = s.downloadOpus,
             exportToMusicFolder = true,
+            customFolderUri = s.downloadFolderUri,
+            folderLabel = s.downloadFolderLabel,
             wantRomanization = true,
             wantTranslation = true,
             translationTargetLang = s.translationTargetLang,
         )
+    }
+
+    fun saveDownloadFolderFromUri(context: Context, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+                val rawDocId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull().orEmpty()
+                val cleanLabel = rawDocId
+                    .substringAfter(':', rawDocId)
+                    .trim('/')
+                    .ifBlank { "Folder Kustom" }
+                container.preferences.setDownloadFolder(uri.toString(), cleanLabel)
+                showToast("Folder unduhan: $cleanLabel")
+            }.onFailure {
+                showToast("Gagal memilih folder unduhan", isError = true)
+            }
+        }
+    }
+
+    fun resetDownloadFolder() {
+        viewModelScope.launch {
+            container.preferences.setDownloadFolder("", "Music/D'Music")
+            showToast("Folder unduhan dikembalikan ke Music/D'Music")
+        }
     }
 
     fun downloadAll(tracks: List<Track>) {
@@ -222,9 +302,15 @@ class AeriAppViewModel(val container: AppContainer) : ViewModel() {
 
     fun dismissDownloadTask(videoId: String) = container.downloadManager.dismissTask(videoId)
 
-    fun deleteDownload(videoId: String) = container.downloadManager.deleteDownload(videoId)
+    fun deleteDownload(videoId: String) {
+        container.downloadManager.deleteDownload(videoId)
+        showToast("Lagu offline dihapus")
+    }
 
-    fun deleteAllDownloads() = container.downloadManager.deleteAllDownloads()
+    fun deleteAllDownloads() {
+        container.downloadManager.deleteAllDownloads()
+        showToast("Semua lagu offline dihapus")
+    }
 
     fun saveCustomBannerFromUri(context: Context, uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -262,6 +348,10 @@ class AeriAppViewModel(val container: AppContainer) : ViewModel() {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return
         suggestJob?.cancel()
+        viewModelScope.launch(Dispatchers.IO) {
+            container.database.addSearchHistory(trimmed)
+            _searchHistory.value = container.database.listSearchHistory()
+        }
         if (settings.value.offlineMode) {
             val localMatches = downloads.value.map { it.track }.filter {
                 it.title.contains(trimmed, ignoreCase = true) || it.artistLine.contains(trimmed, ignoreCase = true)
@@ -272,13 +362,16 @@ class AeriAppViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             _search.update { it.copy(query = trimmed, loading = true) }
             val leadDef = async { runCatching { container.ytmRepository.searchLead(trimmed) }.getOrDefault(SearchLead()) }
-            val songsDef = async { runCatching { container.ytmRepository.searchSongs(trimmed).tracks }.getOrDefault(emptyList()) }
+            val rawSongsDef = async { runCatching { container.ytmRepository.searchSongs(trimmed).tracks }.getOrDefault(emptyList()) }
             val albumsDef = async { runCatching { container.ytmRepository.searchCards(trimmed, SearchFilter.Albums) }.getOrDefault(emptyList()) }
             val artistsDef = async { runCatching { container.ytmRepository.searchCards(trimmed, SearchFilter.Artists) }.getOrDefault(emptyList()) }
+            val leadRes = leadDef.await()
+            val topSong = (leadRes.top?.target as? Target.Song)?.track
+            val rankedSongs = com.aeri.music.core.innertube.YtmRepository.rankSearchSongs(trimmed, rawSongsDef.await(), topSong)
             _search.update {
                 it.copy(
-                    lead = leadDef.await(),
-                    songs = songsDef.await(),
+                    lead = leadRes,
+                    songs = rankedSongs,
                     albums = albumsDef.await(),
                     artists = artistsDef.await(),
                     loading = false,
@@ -344,13 +437,13 @@ class AeriAppViewModel(val container: AppContainer) : ViewModel() {
     // Settings mutators
     fun setTheme(id: String) = viewModelScope.launch {
         container.preferences.setThemeId(id)
-        // If user was in Match-Song mode and picks a specific palette theme (not D'Music / Dynamic),
-        // switch to Dark mode so the selected theme's distinct colors & atmosphere apply immediately!
         if (settings.value.appearanceMode == ThemeAppearanceMode.SongDynamic &&
             id != "aeri" && id != "dynamic-background"
         ) {
             container.preferences.setAppearanceMode(ThemeAppearanceMode.Dark)
         }
+        val name = container.themes.firstOrNull { it.id == id }?.name ?: id
+        showToast("Tema $name diterapkan")
     }
     fun setAppearanceMode(mode: ThemeAppearanceMode) = viewModelScope.launch { container.preferences.setAppearanceMode(mode) }
     fun setAppLanguage(lang: AppLanguage) = viewModelScope.launch {

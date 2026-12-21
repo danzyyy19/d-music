@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.FormatBold
@@ -218,6 +219,8 @@ fun SettingsAndThemesScreen(
     onSetEqBands: (String, List<Float>) -> Unit,
     onSetCrossfadeSec: (Int) -> Unit,
     onSetDownloadOpus: (Boolean) -> Unit,
+    onPickDownloadFolder: () -> Unit,
+    onResetDownloadFolder: () -> Unit,
     onSetNotifArtStyle: (NotificationArtStyle) -> Unit,
     onSetNotifActionLeft: (NotificationActionChoice) -> Unit,
     onSetNotifActionRight: (NotificationActionChoice) -> Unit,
@@ -249,7 +252,7 @@ fun SettingsAndThemesScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 148.dp, start = 16.dp, end = 16.dp),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 20.dp, start = 16.dp, end = 16.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Header
@@ -549,6 +552,33 @@ fun SettingsAndThemesScreen(
                 GroupDivider()
                 SwitchRow("Unduh format .opus", "Mati = .m4a (AAC), Aktif = .opus (lebih hemat)", settings.downloadOpus, onSetDownloadOpus)
                 GroupDivider()
+                NavRow(
+                    icon = Icons.Rounded.FolderOpen,
+                    title = "Folder hasil unduhan",
+                    value = settings.downloadFolderLabel,
+                ) {
+                    onPickDownloadFolder()
+                }
+                if (settings.downloadFolderUri.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Text(
+                            text = "Kembalikan ke Music/D'Music",
+                            color = visuals.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onResetDownloadFolder)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                GroupDivider()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -558,7 +588,7 @@ fun SettingsAndThemesScreen(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("Penyimpanan musik offline", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text("${downloads.size} lagu · ${"%.1f".format(totalMb)} MB (Music/D'Music)", color = visuals.textDim, fontSize = 12.sp)
+                        Text("${downloads.size} lagu · ${"%.1f".format(totalMb)} MB (${settings.downloadFolderLabel})", color = visuals.textDim, fontSize = 12.sp)
                     }
                     Icon(Icons.Rounded.CloudOff, null, tint = visuals.textFaint, modifier = Modifier.size(18.dp))
                 }
@@ -817,9 +847,9 @@ fun SettingsAndThemesScreen(
             onDismiss = { activePicker = null },
         )
         ActiveSettingsPicker.Changelog -> ChangelogDialog(
-            version = updateState.latestKnown?.tagName ?: "v$currentVersion",
-            changelog = updateState.latestKnown?.changelog ?: AppUpdater.BUNDLED_CHANGELOG,
-            onOpenGitHub = { openUrl(updateState.latestKnown?.htmlUrl ?: AppUpdater.RELEASES_PAGE) },
+            version = "v$currentVersion",
+            changelog = AppUpdater.BUNDLED_CHANGELOG,
+            onOpenGitHub = { openUrl(AppUpdater.RELEASES_PAGE) },
             onDismiss = { activePicker = null },
         )
         null -> Unit
