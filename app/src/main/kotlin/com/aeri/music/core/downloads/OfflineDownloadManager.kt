@@ -1,0 +1,330 @@
+package com.aeri.music.core.downloads
+
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import com.aeri.music.core.database.DanzyDatabase
+import com.aeri.music.core.database.DownloadedTrack
+import com.aeri.music.core.innertube.YtmRepository
+import com.aeri.music.core.lyrics.LyricsParser
+import com.aeri.music.core.lyrics.LyricsRepository
+import com.aeri.music.core.model.AudioCodec
+import com.aeri.music.core.model.LyricProvider
+import com.aeri.music.core.model.LyricsData
+import com.aeri.music.core.model.StreamWant
+import com.aeri.music.core.model.Track
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+
+data class DownloadTaskState(
+    val videoId: String,
+    val title: String,
+    val progress: Float = 0f,
+    val failed: Boolean = false,
+    val error: String? = null,
+)
+
+/**
+ * Complete Offline Music & Karaoke Lyrics Manager for D'Music:
+ * - Downloads YouTube's original AAC (.m4a) or Opus (.opus) audio without re-encoding
+ * - Saves local cover art (.jpg), standard .lrc sidecar, AND full word-synced karaoke .lyrics.json
+ *   (including word parts, Romanji, and Translation for 100% offline karaoke!)
+ * - Exports clean audio copies to Music/D'Music via MediaStore
+ * - Supports syncing offline lyrics for existing downloads, dismissing failed tasks, & bulk clear
+ */
+class OfflineDownloadManager(
+    private val context: Context,
+    private val http: OkHttpClient,
+    private val ytm: YtmRepository,
+    private val lyricsRepo: LyricsRepository,
+    private val db: DanzyDatabase,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val dir = File(context.filesDir, "downloads").apply { mkdirs() }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    private val _downloads = MutableStateFlow(db.listDownloads())
+    val downloads: StateFlow<List<DownloadedTrack>> = _downloads.asStateFlow()
+
+    private val _activeTasks = MutableStateFlow<Map<String, DownloadTaskState>>(emptyMap())
+    val activeTasks: StateFlow<Map<String, DownloadTaskState>> = _activeTasks.asStateFlow()
+
+    private val _syncingLyrics = MutableStateFlow(false)
+    val syncingLyrics: StateFlow<Boolean> = _syncingLyrics.asStateFlow()
+
+    fun isDownloaded(videoId: String): Boolean =
+        _downloads.value.any { it.track.id == videoId && File(it.audioPath).exists() }
+
+    fun getDownloadedFile(videoId: String): DownloadedTrack? =
+        db.getDownload(videoId)?.takeIf { File(it.audioPath).exists() }
+
+    fun hasOfflineLyrics(videoId: String): Boolean =
+        File(dir, "$videoId.lyrics.json").exists() || File(dir, "$videoId.lrc").exists()
+
+    fun loadOfflineLyrics(videoId: String, durationMs: Int = 0): LyricsData? {
+        val richFile = File(dir, "$videoId.lyrics.json")
+        if (richFile.exists()) {
+            val decoded = runCatching { json.decodeFromString<LyricsData>(richFile.readText()) }.getOrNull()
+            if (decoded != null && decoded.lines.isNotEmpty()) return decoded
+        }
+        val lrcFile = File(dir, "$videoId.lrc")
+        if (lrcFile.exists()) {
+            val raw = runCatching { lrcFile.readText() }.getOrNull()
+            if (!raw.isNullOrBlank()) {
+                return LyricsParser.buildLyricsData(
+                    LyricProvider.LrclibSynced,
+                    LyricsParser.parseLrc(raw, durationMs),
+                )
+            }
+        }
+        return null
+    }
+
+    fun saveOfflineLyrics(videoId: String, lyrics: LyricsData) {
+        if (!isDownloaded(videoId)) return
+        scope.launch {
+            runCatching {
+                val jsonFile = File(dir, "$videoId.lyrics.json")
+                jsonFile.writeText(json.encodeToString(LyricsData.serializer(), lyrics))
+                val lrcText = exportToLrc(lyrics)
+                val lrcFile = if (lrcText.isNotBlank()) File(dir, "$videoId.lrc").apply { writeText(lrcText) } else null
+                db.getDownload(videoId)?.let { cur ->
+                    db.upsertDownload(cur.copy(lyricsPath = jsonFile.absolutePath.takeIf { jsonFile.exists() } ?: lrcFile?.absolutePath))
+                    _downloads.value = db.listDownloads()
+                }
+            }
+        }
+    }
+
+    fun syncMissingOfflineLyrics(
+        targetLang: String = "id",
+        wantRomanization: Boolean = true,
+        wantTranslation: Boolean = true,
+        onlyVideoId: String? = null,
+    ) {
+        if (_syncingLyrics.value) return
+        _syncingLyrics.value = true
+        scope.launch {
+            try {
+                val targets = if (onlyVideoId != null) {
+                    _downloads.value.filter { it.track.id == onlyVideoId }
+                } else {
+                    _downloads.value
+                }
+                for (item in targets) {
+                    runCatching {
+                        val durMs = (item.track.durationSec ?: 0) * 1000
+                        val bundle = lyricsRepo.fetchAll(item.track, durMs)
+                        val best = bundle.sources.firstOrNull() ?: return@runCatching
+                        val enriched = lyricsRepo.enrichWithExtras(
+                            lyrics = best,
+                            wantRomanization = wantRomanization,
+                            wantTranslation = wantTranslation,
+                            targetLang = targetLang,
+                        )
+                        val jsonFile = File(dir, "${item.track.id}.lyrics.json")
+                        jsonFile.writeText(json.encodeToString(LyricsData.serializer(), enriched))
+                        val lrcText = exportToLrc(enriched)
+                        if (lrcText.isNotBlank()) {
+                            File(dir, "${item.track.id}.lrc").writeText(lrcText)
+                        }
+                        db.upsertDownload(item.copy(lyricsPath = jsonFile.absolutePath))
+                    }
+                }
+                _downloads.value = db.listDownloads()
+            } finally {
+                _syncingLyrics.value = false
+            }
+        }
+    }
+
+    fun downloadTrack(
+        track: Track,
+        preferOpus: Boolean = false,
+        exportToMusicFolder: Boolean = true,
+        wantRomanization: Boolean = true,
+        wantTranslation: Boolean = false,
+        translationTargetLang: String = "id",
+    ) {
+        if (_activeTasks.value[track.id]?.failed == false) return
+        _activeTasks.update { it + (track.id to DownloadTaskState(track.id, track.title, 0f)) }
+
+        scope.launch {
+            runCatching {
+                val want = if (preferOpus) StreamWant.Opus else StreamWant.Aac
+                val stream = ytm.resolveStream(track.id, highQualityPremium = true, want = want)
+                val ext = if (stream.codec == AudioCodec.Opus) "opus" else "m4a"
+                val safeName = sanitizeFilename("${track.artistLine} - ${track.title}")
+                val audioFile = File(dir, "${track.id}.$ext")
+
+                downloadBinary(stream.url, stream.userAgent, audioFile, stream.sizeBytes) { frac ->
+                    _activeTasks.update { map ->
+                        val cur = map[track.id] ?: return@update map
+                        map + (track.id to cur.copy(progress = frac))
+                    }
+                }
+
+                // Save cover art locally
+                val thumbFile = track.bestThumbUrl(544)?.let { url ->
+                    val f = File(dir, "${track.id}.jpg")
+                    runCatching { downloadBinary(url, stream.userAgent, f, 0L) {} }.getOrNull()
+                    f.takeIf { it.exists() }
+                }
+
+                // Save full rich offline karaoke lyrics (.lyrics.json + .lrc sidecar)
+                val lyricsPath = runCatching {
+                    val bundle = lyricsRepo.fetchAll(track, stream.durationMs.toInt())
+                    val best = bundle.sources.firstOrNull() ?: return@runCatching null
+                    val enriched = lyricsRepo.enrichWithExtras(
+                        lyrics = best,
+                        wantRomanization = wantRomanization,
+                        wantTranslation = wantTranslation,
+                        targetLang = translationTargetLang,
+                    )
+                    val jsonFile = File(dir, "${track.id}.lyrics.json").apply {
+                        writeText(json.encodeToString(LyricsData.serializer(), enriched))
+                    }
+                    val lrcText = exportToLrc(enriched)
+                    if (lrcText.isNotBlank()) {
+                        File(dir, "${track.id}.lrc").writeText(lrcText)
+                    }
+                    jsonFile.absolutePath
+                }.getOrNull()
+
+                if (exportToMusicFolder && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    runCatching { exportToPublicMusic(audioFile, "$safeName.$ext", ext) }
+                }
+
+                val kbps = ((stream.bitrateBps ?: 128_000L) / 1000L).toInt()
+                val item = DownloadedTrack(
+                    track = track,
+                    audioPath = audioFile.absolutePath,
+                    thumbPath = thumbFile?.absolutePath,
+                    lyricsPath = lyricsPath,
+                    format = ext.uppercase(),
+                    bitrateKbps = kbps,
+                    sizeBytes = audioFile.length(),
+                    downloadedAtMs = System.currentTimeMillis(),
+                )
+                db.upsertDownload(item)
+                _downloads.value = db.listDownloads()
+                _activeTasks.update { it - track.id }
+            }.onFailure { err ->
+                _activeTasks.update { map ->
+                    map + (track.id to DownloadTaskState(track.id, track.title, 0f, failed = true, error = err.message))
+                }
+            }
+        }
+    }
+
+    fun dismissTask(videoId: String) {
+        _activeTasks.update { it - videoId }
+    }
+
+    fun deleteDownload(videoId: String) {
+        scope.launch {
+            db.getDownload(videoId)?.let { item ->
+                File(item.audioPath).delete()
+                item.thumbPath?.let { File(it).delete() }
+                item.lyricsPath?.let { File(it).delete() }
+            }
+            File(dir, "$videoId.lyrics.json").delete()
+            File(dir, "$videoId.lrc").delete()
+            db.deleteDownload(videoId)
+            _downloads.value = db.listDownloads()
+        }
+    }
+
+    fun deleteAllDownloads() {
+        scope.launch {
+            val all = db.listDownloads()
+            all.forEach { item ->
+                File(item.audioPath).delete()
+                item.thumbPath?.let { File(it).delete() }
+                item.lyricsPath?.let { File(it).delete() }
+                File(dir, "${item.track.id}.lyrics.json").delete()
+                File(dir, "${item.track.id}.lrc").delete()
+                db.deleteDownload(item.track.id)
+            }
+            _downloads.value = db.listDownloads()
+        }
+    }
+
+    private suspend fun downloadBinary(
+        url: String,
+        ua: String,
+        target: File,
+        expectedBytes: Long,
+        onProgress: (Float) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(url).header("User-Agent", ua).get().build()
+        val tmp = File(target.parentFile, "${target.name}.part")
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("HTTP ${resp.code} downloading file")
+            val body = resp.body ?: error("Empty download body")
+            val total = body.contentLength().takeIf { it > 0 } ?: expectedBytes
+            body.byteStream().use { input ->
+                FileOutputStream(tmp).use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    var readTotal = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                        readTotal += n
+                        if (total > 0) onProgress((readTotal.toFloat() / total).coerceIn(0f, 1f))
+                    }
+                }
+            }
+        }
+        if (target.exists()) target.delete()
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+        onProgress(1f)
+    }
+
+    private fun exportToPublicMusic(source: File, displayName: String, ext: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val mime = if (ext == "opus") "audio/ogg" else "audio/mp4"
+        val values = ContentValues().apply {
+            put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
+            put(MediaStore.Audio.Media.MIME_TYPE, mime)
+            put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/D'Music")
+            put(MediaStore.Audio.Media.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return
+        resolver.openOutputStream(uri)?.use { out -> source.inputStream().use { it.copyTo(out) } }
+        values.clear()
+        values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+    }
+
+    internal fun exportToLrc(lyrics: LyricsData): String = buildString {
+        lyrics.lines.filter { !it.isInstrumental && it.text.isNotBlank() }.forEach { line ->
+            val min = line.startMs / 60_000
+            val sec = (line.startMs % 60_000) / 1000
+            val cs = (line.startMs % 1000) / 10
+            append("[%02d:%02d.%02d]%s\n".format(min, sec, cs, line.text))
+        }
+    }
+
+    private fun sanitizeFilename(raw: String): String =
+        raw.replace(Regex("""[\\/:*?"<>|]"""), "_").take(80).ifBlank { "track" }
+}

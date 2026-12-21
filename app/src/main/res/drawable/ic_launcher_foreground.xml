@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer glowing crimson-magenta disc -->
+    <path android:pathData="M54,22 A32,32 0 1,0 54,86 A32,32 0 1,0 54,22 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="22"
+                android:startY="22"
+                android:endX="86"
+                android:endY="86"
+                android:type="linear">
+                <item android:offset="0" android:color="#FFFF2A55" />
+                <item android:offset="0.65" android:color="#FFE6194B" />
+                <item android:offset="1" android:color="#FF8A2BE2" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Crisp inner ring (YT Music + Danzy sonic ring aesthetic) -->
+    <path
+        android:pathData="M54,31 A23,23 0 1,0 54,77 A23,23 0 1,0 54,31 Z"
+        android:strokeWidth="2.8"
+        android:strokeColor="#F2FFFFFF"
+        android:fillColor="#00000000" />
+    <!-- Centered Play Triangle -->
+    <path
+        android:pathData="M47,42 L67,54 L47,66 Z"
+        android:fillColor="#FFFFFFFF" />
+</vector>
