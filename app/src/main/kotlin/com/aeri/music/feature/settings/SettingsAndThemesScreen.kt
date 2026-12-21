@@ -1408,6 +1408,20 @@ fun UpdateAvailableDialog(
                         Text(if (downloading) "Mengunduh..." else "Unduh & Pasang", color = Color.White, fontWeight = FontWeight.SemiBold)
                     }
                 }
+                val ctx = LocalContext.current
+                TextButton(
+                    onClick = {
+                        runCatching {
+                            ctx.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
+                    Text("Lihat detail rilis di GitHub ↗", color = visuals.accent, fontSize = 12.sp)
+                }
             }
         }
     }

@@ -4,6 +4,15 @@ Semua perubahan penting pada **D'Music** dicatat di sini. Setiap rilis di halama
 
 ---
 
+## [v0.1.1-beta] - 2026-12-21
+
+### Fitur & Perbaikan
+- **Konsistensi Signature APK untuk Auto-Update:** Menyeragamkan signing key antara build lokal dan GitHub Actions sehingga pembaruan otomatis di dalam aplikasi selalu bisa ditimpa langsung tanpa uninstall dan tanpa logout akun Google.
+- **Tombol "Lihat detail rilis di GitHub ↗":** Ditambahkan langsung di popup pembaruan otomatis (`UpdateAvailableDialog`).
+- **Uji Rilis Auto-Updater:** Rilis verifikasi pembaruan otomatis dari `v0.1-beta` ke `v0.1.1-beta`.
+
+---
+
 ## [v0.1-beta] - 2026-12-21
 
 Rilis beta publik pertama **D'Music** untuk Android!

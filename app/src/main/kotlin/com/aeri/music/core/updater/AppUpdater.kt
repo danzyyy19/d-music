@@ -222,6 +222,11 @@ class AppUpdater(
         const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
         val BUNDLED_CHANGELOG: String = """
+            v0.1.1-beta — Penyempurnaan Auto-Updater & Konsistensi APK
+            • Konsistensi signing key GitHub Actions & lokal agar pembaruan otomatis berjalan mulus tanpa logout Google
+            • Tombol "Lihat detail rilis di GitHub ↗" langsung pada popup pembaruan
+            • Verifikasi penuh alur unduh & pasang otomatis dari GitHub Releases
+
             v0.1-beta — Rilis Awal D'Music
             • Streaming YouTube Music native (Opus 48kHz & 256kbps Premium)
             • 30 tema preset lengkap dengan Galeri preview & mode Sistem / Gelap / Terang / Ikuti Lagu
