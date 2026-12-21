@@ -279,6 +279,7 @@ fun WaveSeekbar(
     accent: Color,
     onSeekPreview: (Float) -> Unit,
     onSeekCommit: (Float) -> Unit,
+    onSeekCancel: () -> Unit = {},
     heatmap: TrackHeatmap? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -336,6 +337,7 @@ fun WaveSeekbar(
                     },
                     onDragCancel = {
                         dragging = false
+                        onSeekCancel()
                     },
                 )
             },

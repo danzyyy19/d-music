@@ -62,12 +62,12 @@ class MusicRepository(
     private val cipherSolver: EjsCipherSolver,
     private val http: OkHttpClient,
 ) {
-    private val preferVisionOsHls = AtomicBoolean(false)
+    @Volatile private var preferVisionOsHlsUntilMs: Long = 0L
     private val json = Json { ignoreUnknownKeys = true }
     private val quickHttp = http.newBuilder().callTimeout(4, TimeUnit.SECONDS).build()
 
     fun markVisionOsFileCutoff() {
-        preferVisionOsHls.set(true)
+        preferVisionOsHlsUntilMs = System.currentTimeMillis() + 5 * 60_000L
     }
 
     /**
@@ -94,7 +94,7 @@ class MusicRepository(
             if (params != null) put("params", params)
         }
         // Include podcast/video items when a mood/podcast chip filter is active so Podcast shelves never come back empty!
-        return MusicResponseParser.parseHome(api.call("browse", body, auth = true), includeVideos = params != null)
+        return MusicResponseParser.parseHome(callResilient("browse", body), includeVideos = params != null)
     }
 
     suspend fun homeMore(continuation: String): HomePage {
@@ -282,7 +282,24 @@ class MusicRepository(
     suspend fun playlist(id: String): CollectionDetail {
         val browseId = if (id.startsWith("VL") || id.startsWith("MP")) id else "VL$id"
         val body = buildJsonObject { put("browseId", browseId) }
-        return MusicResponseParser.parseCollection(api.call("browse", body, auth = true), id, isAlbum = false)
+        val first = MusicResponseParser.parseCollection(callResilient("browse", body), id, isAlbum = false)
+        val allTracks = first.tracks.toMutableList()
+        val seenIds = first.tracks.mapTo(HashSet()) { it.id }
+        var cont = first.continuation
+        var pages = 0
+        while (!cont.isNullOrBlank() && pages < 8) {
+            pages++
+            val nextPage = runCatching {
+                val nextJson = callResilient("browse", buildJsonObject { put("continuation", cont) })
+                MusicResponseParser.parseCollection(nextJson, id, isAlbum = false)
+            }.getOrNull() ?: break
+            if (nextPage.tracks.isEmpty()) break
+            nextPage.tracks.forEach { t ->
+                if (seenIds.add(t.id)) allTracks.add(t)
+            }
+            cont = nextPage.continuation
+        }
+        return first.copy(tracks = allTracks, continuation = cont)
     }
 
     suspend fun artist(id: String): ArtistDetail {
@@ -1070,6 +1087,7 @@ class MusicRepository(
         highQualityPremium: Boolean = true,
         backupStreamHls: Boolean = false,
         want: StreamWant = StreamWant.Play,
+        allowHls: Boolean = true,
     ): ResolvedStream {
         val session = api.currentSession()
         if (!backupStreamHls && highQualityPremium && session != null && session.isPremium && cipherSolver.isReady()) {
@@ -1084,7 +1102,7 @@ class MusicRepository(
             vd = withTimeoutOrNull(2_500L) { runCatching { api.visitorData(fresh = false) }.getOrNull() }.orEmpty()
         }
 
-        if (backupStreamHls || preferVisionOsHls.get()) {
+        if (allowHls && (backupStreamHls || System.currentTimeMillis() < preferVisionOsHlsUntilMs)) {
             runCatching {
                 return playerClient.visionOsHlsStream(videoId, vd)
             }
@@ -1114,10 +1132,12 @@ class MusicRepository(
         }
 
         // Fast VISIONOS HLS 234 fallback (<250ms, works even when progressive URLs are cut off)
-        runCatching {
-            return playerClient.visionOsHlsStream(videoId, vd)
-        }.onFailure { e ->
-            runCatching { Log.w("DMusicStream", "VISIONOS_HLS failed for $videoId: ${e.message}") }
+        if (allowHls) {
+            runCatching {
+                return playerClient.visionOsHlsStream(videoId, vd)
+            }.onFailure { e ->
+                runCatching { Log.w("DMusicStream", "VISIONOS_HLS failed for $videoId: ${e.message}") }
+            }
         }
 
         // Only invoke V8 EJS cipher solver when signed in AND track specifically requires login/age/Premium (bounded 10s!)

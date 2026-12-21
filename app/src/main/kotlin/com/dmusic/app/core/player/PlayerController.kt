@@ -62,6 +62,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -116,6 +117,7 @@ data class PlaybackUiState(
     val videoMode: Boolean = false,
     val videoLoading: Boolean = false,
     val videoAspectRatio: Float = 16f / 9f,
+    val videoOffsetMs: Long = 0L,
     val videoQualities: List<StreamResolverClient.VideoQualityOption> = emptyList(),
     val selectedVideoQuality: StreamResolverClient.VideoQualityOption? = null,
     // A-B loop & Sleep timer
@@ -145,7 +147,10 @@ class PlayerController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var exoPlayer: ExoPlayer? = null
+    private val _exoPlayerFlow = MutableStateFlow<ExoPlayer?>(null)
+    val exoPlayerFlow: StateFlow<ExoPlayer?> = _exoPlayerFlow.asStateFlow()
     private var controller: MediaController? = null
+    private var serviceConnectJob: Job? = null
     private var playJob: Job? = null
     private var videoJob: Job? = null
     private var lyricsJob: Job? = null
@@ -231,7 +236,9 @@ class PlayerController(
     private var scrobbledCurrent: Boolean = false
     private var crossfadeTriggered: Boolean = false
     private var trackRetryCount: Int = 0
+    @Volatile
     private var pendingResumeStartMs: Long = 0L
+    @Volatile
     private var awaitingFirstResumePlay: Boolean = false
 
     // Multi-quality video playback state
@@ -329,16 +336,19 @@ class PlayerController(
                     return
                 }
                 videoQualitiesCache = emptyList()
+                val fallbackAudioPos = ((exoPlayer?.currentPosition?.takeIf { it > 0L } ?: videoResumePosMs) - videoOffsetMs).coerceAtLeast(0L)
+                videoOffsetMs = 0L
                 _state.update {
                     it.copy(
                         videoMode = false,
                         videoLoading = false,
+                        videoOffsetMs = 0L,
                         videoQualities = emptyList(),
                         selectedVideoQuality = null,
                         error = "Video tidak dapat diputar untuk lagu ini, beralih ke audio.",
                     )
                 }
-                playTrackAt(st.currentIndex, startAtMs = videoResumePosMs, autoPlay = videoWasPlaying)
+                playTrackAt(st.currentIndex, startAtMs = fallbackAudioPos, autoPlay = videoWasPlaying)
                 return
             }
 
@@ -392,19 +402,31 @@ class PlayerController(
             val idx = snap.currentIndex.coerceIn(0, snap.queue.lastIndex)
             val track = snap.queue[idx]
             val savedOffset = db.getLyricOffsetMs(track.id)
-            pendingResumeStartMs = snap.positionMs.coerceAtLeast(0L)
-            awaitingFirstResumePlay = true
-            _positionMs.value = pendingResumeStartMs
-            _state.update {
-                if (it.currentTrack != null) it
-                else it.copy(
-                    queue = snap.queue,
-                    currentIndex = idx,
-                    currentTrack = track,
-                    positionMs = pendingResumeStartMs,
-                    durationMs = (track.durationSec ?: 0) * 1000L,
-                    songLyricOffsetMs = savedOffset,
-                )
+            val savedOfflineLyrics = downloadManager.loadOfflineLyrics(track.id, (track.durationSec ?: 0) * 1000)
+            val resumePos = snap.positionMs.coerceAtLeast(0L)
+            withContext(Dispatchers.Main.immediate) {
+                if (_state.value.currentTrack != null) return@withContext
+                pendingResumeStartMs = resumePos
+                awaitingFirstResumePlay = true
+                _positionMs.value = resumePos
+                _state.update {
+                    if (it.currentTrack != null) it
+                    else it.copy(
+                        queue = snap.queue,
+                        currentIndex = idx,
+                        currentTrack = track,
+                        positionMs = resumePos,
+                        durationMs = (track.durationSec ?: 0) * 1000L,
+                        songLyricOffsetMs = savedOffset,
+                        lyricsBundle = if (savedOfflineLyrics != null) {
+                            LyricsBundle(sources = listOf(savedOfflineLyrics), loading = false)
+                        } else LyricsBundle(loading = !currentSettings.offlineMode),
+                    )
+                }
+                refreshNotificationMetadata()
+                if (savedOfflineLyrics == null && !currentSettings.offlineMode) {
+                    fetchLyricsFor(track, (track.durationSec ?: 0) * 1000)
+                }
             }
         }
     }
@@ -461,11 +483,39 @@ class PlayerController(
         ) {
             refreshNotificationMetadata()
         }
+        if (prev.highQualityPremium != settings.highQualityPremium ||
+            prev.preferStudioAudio != settings.preferStudioAudio ||
+            prev.backupStreamHls != settings.backupStreamHls
+        ) {
+            prefetchedStreams.clear()
+        }
+        val activeTrack = _state.value.currentTrack
+        if (!prev.sponsorBlockEnabled && settings.sponsorBlockEnabled && activeTrack != null && activeTrack.localUri == null && !settings.offlineMode) {
+            val tid = activeTrack.id
+            scope.launch(Dispatchers.IO) {
+                val segs = runCatching { ytm.sponsorBlockSegments(tid) }.getOrDefault(emptyList())
+                _state.update { st -> if (st.currentTrack?.id == tid) st.copy(sponsorSegments = segs) else st }
+            }
+        }
+        if (!prev.showSeekbarHeatmap && settings.showSeekbarHeatmap && activeTrack != null && activeTrack.localUri == null && !settings.offlineMode) {
+            val tid = activeTrack.id
+            heatmapJob?.cancel()
+            heatmapJob = scope.launch(Dispatchers.IO) {
+                val hm = runCatching { ytm.heatmap(tid) }.getOrNull()
+                _state.update { st -> if (st.currentTrack?.id == tid) st.copy(heatmap = hm) else st }
+            }
+        }
     }
 
     fun ensureServiceStarted() {
-        if (controller != null || exoPlayer != null) return
-        scope.launch {
+        if (exoPlayer != null) return
+        if (controller?.isConnected == true) return
+        if (serviceConnectJob?.isActive == true) return
+        controller?.let {
+            runCatching { it.release() }
+            controller = null
+        }
+        serviceConnectJob = scope.launch {
             runCatching {
                 val token = SessionToken(context, ComponentName(context, MusicPlaybackService::class.java))
                 controller = MediaController.Builder(context, token).buildAsync().await()
@@ -476,6 +526,7 @@ class PlayerController(
     internal fun attachPlayer(player: ExoPlayer) {
         exoPlayer?.removeListener(listener)
         exoPlayer = player
+        _exoPlayerFlow.value = player
         player.addListener(listener)
         player.skipSilenceEnabled = currentSettings.skipSilence
         eqProcessor.update(
@@ -493,8 +544,13 @@ class PlayerController(
         flushHistory("quit", synchronous = true)
         saveResumeSnapshot(synchronous = true)
         tickerJob?.cancel()
+        serviceConnectJob?.cancel()
+        serviceConnectJob = null
         exoPlayer?.removeListener(listener)
         exoPlayer = null
+        _exoPlayerFlow.value = null
+        controller?.let { runCatching { it.release() } }
+        controller = null
     }
 
     fun playTrackWithSmartRadio(track: Track) {
@@ -1027,6 +1083,7 @@ class PlayerController(
                 it.copy(
                     videoMode = false,
                     videoLoading = false,
+                    videoOffsetMs = 0L,
                     videoQualities = emptyList(),
                     selectedVideoQuality = null,
                 )
@@ -1082,6 +1139,7 @@ class PlayerController(
         val track = st.currentTrack ?: return
         val player = exoPlayer ?: return
         if (!st.videoMode) return
+        videoJob?.cancel()
         val idx = videoQualitiesCache.indexOfFirst { it.id == option.id }.takeIf { it >= 0 } ?: return
         videoCandidateIndex = idx
         videoPreferredHeightOverride = if (option.isAuto) 0 else option.height
@@ -1134,6 +1192,10 @@ class PlayerController(
                     if (stStream != null && stStream.origin == StreamOrigin.Local) {
                         val item = MediaItem.Builder().setUri(Uri.fromFile(File(stStream.url))).setMediaMetadata(meta).build()
                         ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context)).createMediaSource(item)
+                    } else if (stStream != null && stStream.isHls) {
+                        val audioHlsDs = OkHttpDataSource.Factory(http).setUserAgent(stStream.userAgent)
+                        val item = MediaItem.Builder().setUri(stStream.url).setMimeType(MimeTypes.APPLICATION_M3U8).setMediaMetadata(meta).build()
+                        HlsMediaSource.Factory(audioHlsDs).createMediaSource(item)
                     } else if (stStream != null) {
                         val audioDs = ChunkedStreamDataSource.Factory(http, stStream.userAgent)
                         val item = MediaItem.Builder().setUri(stStream.url).setMediaMetadata(meta).build()
@@ -1159,6 +1221,7 @@ class PlayerController(
                 videoMode = true,
                 videoLoading = false,
                 videoAspectRatio = aspect,
+                videoOffsetMs = videoOffsetMs,
                 videoQualities = videoQualitiesCache,
                 selectedVideoQuality = option,
                 error = null,
@@ -1236,6 +1299,11 @@ class PlayerController(
         if (!forceReload) trackRetryCount = 0
 
         _positionMs.value = startAtMs
+        // Reset stale video state & immediately clear previous track's notification metadata!
+        videoOffsetMs = 0L
+        videoQualitiesCache = emptyList()
+        _notificationMetadata.value = buildMeta(track)
+
         _state.update {
             it.copy(
                 currentIndex = index,
@@ -1247,6 +1315,7 @@ class PlayerController(
                 error = null,
                 videoMode = false,
                 videoLoading = false,
+                videoOffsetMs = 0L,
                 videoQualities = emptyList(),
                 selectedVideoQuality = null,
                 loopAMs = null,
@@ -1375,7 +1444,9 @@ class PlayerController(
                     } else {
                         _state.update { it.copy(lyricsBundle = LyricsBundle(sources = emptyList(), loading = false)) }
                     }
-                    launch { scrobbler.updateNowPlaying(track, currentSettings) }
+                    if (!currentSettings.offlineMode) {
+                        launch { scrobbler.updateNowPlaying(track, currentSettings) }
+                    }
                     return@launch
                 }
 
@@ -1566,19 +1637,15 @@ class PlayerController(
                 .setTitle(track.title)
                 .setArtist(subtitle)
                 .setAlbumTitle(track.album?.name)
-            if (style == NotificationArtStyle.Original) {
-                builder.setArtworkUri(track.bestThumbUrl(544)?.let(Uri::parse))
+            val jpeg = NotificationArtworkStyler.renderStyledArtworkPng(
+                context = context,
+                artworkUrl = track.bestThumbUrl(544),
+                style = style,
+            )
+            if (jpeg != null) {
+                builder.setArtworkData(jpeg, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
             } else {
-                val png = NotificationArtworkStyler.renderStyledArtworkPng(
-                    context = context,
-                    artworkUrl = track.bestThumbUrl(544),
-                    style = style,
-                )
-                if (png != null) {
-                    builder.setArtworkData(png, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                } else {
-                    builder.setArtworkUri(track.bestThumbUrl(544)?.let(Uri::parse))
-                }
+                builder.setArtworkUri(track.bestThumbUrl(544)?.let(Uri::parse))
             }
             if (_state.value.currentTrack?.id == track.id) {
                 _notificationMetadata.value = builder.build()
@@ -1768,8 +1835,10 @@ class PlayerController(
                         if (!scrobbledCurrent && curTrack != null && MusicDatabase.countsAsPlay(trackHeardMs, dur)) {
                             scrobbledCurrent = true
                             checkpointHistory("counted")
-                            val startedSec = trackStartedWallMs / 1000L
-                            launch { scrobbler.scrobble(curTrack, startedSec, currentSettings) }
+                            if (!currentSettings.offlineMode) {
+                                val startedSec = trackStartedWallMs / 1000L
+                                launch { scrobbler.scrobble(curTrack, startedSec, currentSettings) }
+                            }
                         }
                     }
                     lastTickWallMs = now
@@ -1788,10 +1857,13 @@ class PlayerController(
                         }
                     }
 
-                    // Crossfade smooth ramp before track ends
+                    // Crossfade smooth ramp before track ends (never bypass "End of Track" sleep timer or dead-end queues!)
                     val cfMs = currentSettings.crossfadeSec * 1000L
                     var volumeMul = 1.0f
-                    if (cfMs > 0L && dur > cfMs + 4000L && p.isPlaying && st.repeatMode != RepeatMode.One) {
+                    val canAdvanceNext = st.currentIndex + 1 < st.queue.size ||
+                        st.repeatMode == RepeatMode.All ||
+                        (currentSettings.autoplayRadio && !currentSettings.offlineMode && st.currentTrack?.localUri == null)
+                    if (cfMs > 0L && dur > cfMs + 4000L && p.isPlaying && st.repeatMode != RepeatMode.One && !st.sleepEndOfTrack && canAdvanceNext) {
                         val remaining = dur - pos
                         if (remaining in 1..cfMs) {
                             volumeMul = (remaining.toFloat() / cfMs).coerceIn(0.05f, 1.0f)

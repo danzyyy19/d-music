@@ -139,7 +139,7 @@ class ChunkedStreamDataSource(
     }
 
     private fun openFallbackDelegate(dataSpec: DataSpec): Long {
-        val fallback = OkHttpDataSource.Factory(streamHttp)
+        val fallback = OkHttpDataSource.Factory(httpClient)
             .setUserAgent(userAgent)
             .createDataSource()
         delegate = fallback

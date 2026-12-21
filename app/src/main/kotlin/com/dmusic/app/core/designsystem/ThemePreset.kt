@@ -246,21 +246,23 @@ object ThemeCatalog {
 
         val cov = root["cover"] as? JsonObject
         val spec = visualSignatureFor(id)
-        val rawCoverShape = if (cov?.get("shape")?.jsonPrimitive?.contentOrNull == "record" || spec.frameStyle == CoverFrameStyle.VinylDisc) {
+        val rawCoverShape = if (cov?.get("shape")?.jsonPrimitive?.contentOrNull == "record" || spec?.frameStyle == CoverFrameStyle.VinylDisc) {
             CoverShape.Record
         } else CoverShape.Rect
 
         val app = root["app"] as? JsonObject
         val pageWashArr = app?.get("page_wash") as? JsonArray
 
+        // Preserve custom/community JSON theme colors when id isn't one of the 30 curated built-in themes!
         val resolvedAccentSpec = when {
             id == "aeri" || id == "dynamic-background" -> "cover"
-            else -> spec.accentHex
+            spec != null -> spec.accentHex
+            else -> accentSpec
         }
-        val resolvedBgSolid = parseHexColor(spec.bgHex) ?: bgSolid
-        val resolvedSurface = parseHexColor(spec.surfaceHex) ?: parseHexColor(app?.get("menu_color")?.jsonPrimitive?.contentOrNull)
-        val resolvedLightBg = parseHexColor(spec.lightBgHex) ?: bgSolidLight
-        val resolvedBgMode = if (bg?.get("mode") != null) bgMode else (spec.backdropOverride ?: bgMode)
+        val resolvedBgSolid = spec?.let { parseHexColor(it.bgHex) } ?: bgSolid
+        val resolvedSurface = spec?.let { parseHexColor(it.surfaceHex) } ?: parseHexColor(app?.get("menu_color")?.jsonPrimitive?.contentOrNull)
+        val resolvedLightBg = spec?.let { parseHexColor(it.lightBgHex) } ?: bgSolidLight
+        val resolvedBgMode = if (bg?.get("mode") != null) bgMode else (spec?.backdropOverride ?: bgMode)
 
         return ThemePreset(
             id = id,
@@ -286,7 +288,7 @@ object ThemeCatalog {
             lyricPastSteps = parseDepthSteps(lyr?.get("past") as? JsonArray),
             lyricUpcomingSteps = parseDepthSteps(lyr?.get("upcoming") as? JsonArray),
             lyricLetterWave = letterWaveOn,
-            lyricGlowColor = parseHexColor(lyr?.get("glow_color")?.jsonPrimitive?.contentOrNull) ?: parseHexColor(spec.accentHex),
+            lyricGlowColor = parseHexColor(lyr?.get("glow_color")?.jsonPrimitive?.contentOrNull) ?: spec?.let { parseHexColor(it.accentHex) } ?: parseHexColor(resolvedAccentSpec),
             lyricGlowAlpha = lyr?.get("glow_alpha")?.jsonPrimitive?.floatOrNull ?: 0.55f,
             lyricActiveScale = lyr?.get("active_scale")?.jsonPrimitive?.floatOrNull ?: 1.0f,
             lyricRestScale = lyr?.get("rest_scale")?.jsonPrimitive?.floatOrNull ?: 0.96f,
@@ -294,18 +296,18 @@ object ThemeCatalog {
             lyricTransPill = lyr?.get("trans_pill")?.jsonPrimitive?.booleanOrNull ?: false,
             instrumentalStyle = instrumental,
             coverShape = rawCoverShape,
-            coverFrameStyle = spec.frameStyle,
-            coverRadiusDp = spec.coverRadiusDp ?: cov?.get("radius")?.jsonPrimitive?.floatOrNull ?: 16f,
+            coverFrameStyle = spec?.frameStyle ?: if (rawCoverShape == CoverShape.Record) CoverFrameStyle.VinylDisc else CoverFrameStyle.Standard,
+            coverRadiusDp = spec?.coverRadiusDp ?: cov?.get("radius")?.jsonPrimitive?.floatOrNull ?: 16f,
             coverSpinSecs = cov?.get("spin_secs")?.jsonPrimitive?.floatOrNull ?: if (rawCoverShape == CoverShape.Record) 18f else 0f,
             coverShadowAlpha = cov?.get("shadow")?.jsonPrimitive?.floatOrNull ?: 0.45f,
             appFontName = app?.get("font")?.jsonPrimitive?.contentOrNull ?: "Inter",
-            cardRadiusDp = spec.cardRadiusDp ?: app?.get("card_radius")?.jsonPrimitive?.floatOrNull ?: 12f,
+            cardRadiusDp = spec?.cardRadiusDp ?: app?.get("card_radius")?.jsonPrimitive?.floatOrNull ?: 12f,
             thumbRadiusDp = app?.get("thumb_radius")?.jsonPrimitive?.floatOrNull ?: 8f,
-            panelRadiusDp = spec.cardRadiusDp?.plus(4f) ?: app?.get("panel_radius")?.jsonPrimitive?.floatOrNull ?: 18f,
+            panelRadiusDp = spec?.cardRadiusDp?.plus(4f) ?: app?.get("panel_radius")?.jsonPrimitive?.floatOrNull ?: 18f,
             searchRadiusDp = app?.get("search_radius")?.jsonPrimitive?.floatOrNull ?: 24f,
             barAlpha = app?.get("bar_alpha")?.jsonPrimitive?.floatOrNull ?: 0.65f,
-            borderAlpha = spec.borderAlpha,
-            secondaryGlowColor = parseHexColor(spec.secondaryGlowHex),
+            borderAlpha = spec?.borderAlpha ?: 0.12f,
+            secondaryGlowColor = spec?.let { parseHexColor(it.secondaryGlowHex) },
             textColor = parseHexColor(app?.get("text_color")?.jsonPrimitive?.contentOrNull),
             textDimColor = parseHexColor(app?.get("text_dim")?.jsonPrimitive?.contentOrNull),
             menuColor = resolvedSurface,
@@ -318,7 +320,7 @@ object ThemeCatalog {
      * Curated visual identity for every single one of the 30 themes so switching themes immediately
      * transforms palette, surface tone, backdrop style, corner geometry, glass borders, and cover framing!
      */
-    private fun visualSignatureFor(id: String): ThemeVisualSpec = when (id) {
+    private fun visualSignatureFor(id: String): ThemeVisualSpec? = when (id) {
         "aeri" -> ThemeVisualSpec("#FF3048", "#0C0A0E", "#17141D", "#F7F4F9", CoverFrameStyle.Standard, BackdropMode.Fluid, 18f, 14f, 0.08f, "#7C3AED")
         "apple-music" -> ThemeVisualSpec("#FA2D48", "#09080C", "#1B1720", "#FAF5F6", CoverFrameStyle.GlassFrame, BackdropMode.Fluid, 14f, 16f, 0.16f, "#FF6B8A")
         "apple-music-v3" -> ThemeVisualSpec("#FF375F", "#0D0B12", "#201C26", "#F8F6FA", CoverFrameStyle.GlassFrame, BackdropMode.Fluid, 22f, 20f, 0.22f, "#BF5AF2")
@@ -349,7 +351,7 @@ object ThemeCatalog {
         "thejosueps-equal-tweaks-id" -> ThemeVisualSpec("#FB7185", "#160A10", "#27131D", "#FFF1F2", CoverFrameStyle.MaterialExpressive, BackdropMode.AccentGradient, 26f, 22f, 0.16f, "#E11D48")
         "wolfthee-theme-bytm" -> ThemeVisualSpec("#F97316", "#080706", "#171411", "#FFF7ED", CoverFrameStyle.CinemaFrame, BackdropMode.Solid, 6f, 8f, 0.14f, "#EA580C")
         "youtube-tv-theme" -> ThemeVisualSpec("#FF0033", "#0B0B0D", "#1A1A1E", "#F8F8FA", CoverFrameStyle.CinemaFrame, BackdropMode.CoverStatic, 18f, 14f, 0.14f, "#B91C1C")
-        else -> ThemeVisualSpec("#FF3048", "#0C0A0E", "#17141B")
+        else -> null
     }
 
     private fun parseDepthSteps(arr: JsonArray?): List<DepthStep> {

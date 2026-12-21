@@ -135,22 +135,32 @@ fun RelatedPane(
             }
         }
         else -> {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                itemsIndexed(uiState.shelves, key = { idx, s -> "rel_${idx}_${s.title}" }) { _, shelf ->
-                    ShelfSection(
-                        shelf = shelf,
-                        currentTrackId = currentTrackId,
-                        onOpenTarget = onOpenTarget,
-                        onPlayTrackFromShelf = { track, _ -> onPlayTrack(track) },
-                        onPlayNext = onPlayNext,
-                        onAddToQueue = onAddToQueue,
-                        onDownloadTrack = onDownloadTrack,
-                        onAddToPlaylist = onAddToPlaylist,
-                    )
+            val darkVisuals = visuals.copy(
+                isLight = false,
+                text = Color.White,
+                textDim = Color.White.copy(alpha = 0.72f),
+                textFaint = Color.White.copy(alpha = 0.45f),
+                surface = Color(0xFF17141C),
+                surfaceElevated = Color(0xFF231F2A),
+            )
+            androidx.compose.runtime.CompositionLocalProvider(LocalAppVisuals provides darkVisuals) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    itemsIndexed(uiState.shelves, key = { idx, s -> "rel_${idx}_${s.title}" }) { _, shelf ->
+                        ShelfSection(
+                            shelf = shelf,
+                            currentTrackId = currentTrackId,
+                            onOpenTarget = onOpenTarget,
+                            onPlayTrackFromShelf = { track, _ -> onPlayTrack(track) },
+                            onPlayNext = onPlayNext,
+                            onAddToQueue = onAddToQueue,
+                            onDownloadTrack = onDownloadTrack,
+                            onAddToPlaylist = onAddToPlaylist,
+                        )
+                    }
                 }
             }
         }
@@ -226,6 +236,13 @@ fun CommentsPane(
                     placeholder = { Text("Tulis komentar...", color = Color.White.copy(alpha = 0.48f), fontSize = 13.sp) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        cursorColor = visuals.accent,
+                        focusedBorderColor = visuals.accent,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                    ),
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(
@@ -303,6 +320,13 @@ fun CommentsPane(
                                     placeholder = { Text("Balas ${comment.author}...", color = Color.White.copy(alpha = 0.45f), fontSize = 12.sp) },
                                     singleLine = true,
                                     shape = RoundedCornerShape(10.dp),
+                                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = Color.White,
+                                        unfocusedTextColor = Color.White,
+                                        cursorColor = visuals.accent,
+                                        focusedBorderColor = visuals.accent,
+                                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                                    ),
                                     modifier = Modifier.weight(1f),
                                 )
                                 IconButton(

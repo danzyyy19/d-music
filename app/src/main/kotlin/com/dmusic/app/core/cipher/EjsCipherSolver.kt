@@ -182,9 +182,15 @@ class EjsCipherSolver(
         sandbox = null
     }
 
+    private val fetchHttp = http.newBuilder()
+        .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+
     private fun fetchText(url: String): String {
         val req = Request.Builder().url(url).get().build()
-        http.newCall(req).execute().use { resp ->
+        fetchHttp.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("HTTP ${resp.code} fetching $url")
             return resp.body?.string().orEmpty()
         }

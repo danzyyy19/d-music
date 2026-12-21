@@ -56,7 +56,8 @@ class SpotifyTransferClient(
     private val json = Json { ignoreUnknownKeys = true }
     private val client = http.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
     suspend fun fetchSpotifyTracks(rawUrl: String): Pair<String, List<SpotifyTrackItem>> = withContext(Dispatchers.IO) {

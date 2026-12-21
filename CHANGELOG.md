@@ -2,6 +2,15 @@
 
 Catatan perubahan untuk setiap rilis **D'Music**. Ringkasan versi terbaru juga tampil langsung di dialog pembaruan dalam aplikasi dan di [GitHub Releases](https://github.com/danzyyy19/d-music/releases).
 
+## [v0.4.2] - 2026-12-21
+
+### Perbaikan kritis & audit menyeluruh
+- **Discord Rich Presence stabil & tidak macet "Menghubungkan...":** Memisahkan `OkHttpClient` WebSocket dengan `callTimeout = 0`, `readTimeout = 0`, dan `pingInterval = 25s`; memvalidasi token via `GET /api/v9/users/@me` sebelum membuka Gateway; menambahkan `onClosing`, generation guard (`AtomicLong`), watchdog handshake 15 detik, parsing ringan untuk payload `READY` besar, pembersihan WebStorage Discord lama sebelum login ulang (tanpa mengganggu login Google), serta kartu pratinjau lagu aktif sungguhan.
+- **Sampul album & subjudul notifikasi langsung berubah live:** Memperbarui `MediaItem` secara in-place melalui `exo.replaceMediaItem(...)` (tanpa memutus audio), mengirim `onEvents(EVENT_MEDIA_METADATA_CHANGED)` + `onUpdateNotification` ke Media3, mengganti kompresi ke JPEG ringkas `384x384` dengan bingkai jelas di One UI, dan mereset metadata notifikasi tiap pindah lagu agar sampul lagu lama tidak tersisa.
+- **Tombol "Tutup" di notifikasi tidak lagi merusak pemutaran:** Melepas `MediaController` yang terputus saat service berhenti dan menjaga `ensureServiceStarted` dengan `serviceConnectJob` agar pemutaran berikutnya langsung hidup kembali.
+- **Listen Together (Jam), Auto-Updater, Podcast & Unduhan Offline:** Memindahkan callback sinkronisasi Jam Guest ke `Dispatchers.Main.immediate`, menghapus batas `callTimeout(10s)` pada unduhan APK Auto-Updater dan `callTimeout(9s)` pada fallback stream/Podcast, memblokir penyimpanan manifest HLS `.m3u8` ke `.m4a` dengan TTL 5 menit untuk `preferVisionOsHls`, mengunduh audio YouTube dalam chunk 512 KB, memakai sampul lokal di Mode Offline, dan memuat lanjutan halaman playlist (>100 lagu) serta seluruh daftar Upload/Musik Lokal di Koleksi.
+- **Tema kustom, Mode Terang & kualitas UI:** Menjaga warna tema kustom/komunitas agar tidak tertimpa merah default, memperbaiki kontras teks Mode Terang di panel Terkait/Antrean/Komentar & dialog, menyinkronkan offset lirik saat menonton MV (`videoOffsetMs`), mencegah Crossfade melewati Sleep Timer akhir lagu, memperbaiki seekbar yang terkunci saat drag dibatalkan, menambahkan scroll pada dialog 10-Band EQ, `BackHandler` di Fullscreen Karaoke, dan permintaan izin `POST_NOTIFICATIONS` di Android 13–15.
+
 ## [v0.4.1] - 2026-12-21
 
 ### Perbaikan bug & performa

@@ -93,9 +93,20 @@ class DynamicProxyController {
     @Volatile
     private var customConfig: ParsedProxyConfig? = null
 
+    private val onProxyChangedCallbacks = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    fun registerOnChanged(cb: () -> Unit) {
+        onProxyChangedCallbacks.add(cb)
+    }
+
     fun update(newMode: ProxyMode, customUrl: String) {
+        val nextCfg = if (newMode == ProxyMode.Custom) ProxyUrlParser.parse(customUrl) else null
+        val changed = mode != newMode || customConfig != nextCfg
         mode = newMode
-        customConfig = if (newMode == ProxyMode.Custom) ProxyUrlParser.parse(customUrl) else null
+        customConfig = nextCfg
+        if (changed) {
+            onProxyChangedCallbacks.forEach { runCatching { it() } }
+        }
     }
 
     val selector: ProxySelector = object : ProxySelector() {

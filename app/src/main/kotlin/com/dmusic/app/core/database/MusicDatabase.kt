@@ -224,20 +224,26 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
         val artistsStr = c.getString(c.getColumnIndexOrThrow("artists"))
         val albumStr = c.getString(c.getColumnIndexOrThrow("album"))
         val thumbUrl = c.getString(c.getColumnIndexOrThrow("thumb_url"))
+        val thumbPath = c.getString(c.getColumnIndexOrThrow("thumb_path"))
         val durSec = c.getInt(c.getColumnIndexOrThrow("duration_sec")).takeIf { it > 0 }
+        val localThumbUri = thumbPath?.takeIf { it.isNotBlank() && java.io.File(it).exists() }?.let { "file://$it" }
+        val thumbsList = buildList {
+            if (localThumbUri != null) add(Thumb(localThumbUri, 544, 544))
+            if (!thumbUrl.isNullOrBlank()) add(Thumb(thumbUrl, 360, 360))
+        }
         val track = Track(
             id = vid,
             title = title,
             artists = artistsStr.split(", ").filter { it.isNotBlank() }.map { Link(it) },
             album = albumStr?.takeIf { it.isNotBlank() }?.let { Link(it) },
             durationSec = durSec,
-            thumbs = thumbUrl?.let { listOf(Thumb(it, 360, 360)) }.orEmpty(),
+            thumbs = thumbsList,
         )
         val exportedIdx = c.getColumnIndex("exported_uri")
         return DownloadedTrack(
             track = track,
             audioPath = c.getString(c.getColumnIndexOrThrow("audio_path")),
-            thumbPath = c.getString(c.getColumnIndexOrThrow("thumb_path")),
+            thumbPath = thumbPath,
             lyricsPath = c.getString(c.getColumnIndexOrThrow("lyrics_path")),
             exportedUri = if (exportedIdx >= 0) c.getString(exportedIdx) else null,
             format = c.getString(c.getColumnIndexOrThrow("format")),
@@ -283,12 +289,9 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
         }
         _historyVersion.value = System.nanoTime()
         val now = System.currentTimeMillis()
-        if (endedReason == "quit") {
+        if (endedReason == "quit" || now - lastBackupMs > 60_000L) {
             lastBackupMs = now
-            runCatching { exportHistoryBackupLocked() }
-        } else if (now - lastBackupMs > 60_000L) {
-            lastBackupMs = now
-            // Offload MediaStore I/O off the DB monitor lock so Library loading never blocks!
+            // Always offload MediaStore I/O off the DB monitor & main thread so onTaskRemoved never ANRs!
             val snapshot = snapshotHistoryRowsLocked()
             if (snapshot.isNotEmpty()) {
                 backupExecutor.execute { runCatching { writeHistoryBackupFile(snapshot) } }

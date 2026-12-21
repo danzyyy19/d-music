@@ -1,9 +1,15 @@
 package com.dmusic.app.core.jam
 
 import com.dmusic.app.core.model.Track
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -47,7 +53,16 @@ class JamClient(
     private val onRemoteSync: (videoId: String, positionMs: Long, playing: Boolean) -> Unit,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
-    private var ws: WebSocket? = null
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val wsHttp = http.newBuilder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
+        .build()
+    private val connGen = AtomicLong(0L)
+    @Volatile private var ws: WebSocket? = null
 
     private val _state = MutableStateFlow(JamUiState())
     val state: StateFlow<JamUiState> = _state.asStateFlow()
@@ -65,13 +80,21 @@ class JamClient(
 
     private fun connect(serverUrl: String, code: String, create: Boolean, name: String) {
         leave()
-        val base = serverUrl.trimEnd('/')
+        val gen = connGen.incrementAndGet()
+        val base = serverUrl.trim().trimEnd('/')
         val url = "$base/room/$code"
+        val req = runCatching { Request.Builder().url(url).build() }.getOrElse {
+            _state.value = JamUiState(statusMessage = "URL server Jam tidak valid")
+            return
+        }
         _state.value = JamUiState(connecting = true, roomCode = code, isHost = create, statusMessage = "Connecting to $code...")
 
-        val req = Request.Builder().url(url).build()
-        ws = http.newWebSocket(req, object : WebSocketListener() {
+        val socket = wsHttp.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (connGen.get() != gen) {
+                    webSocket.close(1000, "stale")
+                    return
+                }
                 val hello = buildJsonObject {
                     put("t", "hello")
                     put("name", name)
@@ -81,10 +104,17 @@ class JamClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (connGen.get() != gen) return
                 runCatching { handleMessage(json.parseToJsonElement(text).jsonObject) }
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (connGen.get() != gen) return
+                runCatching { webSocket.close(code, reason) }
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (connGen.get() != gen) return
                 _state.value = _state.value.copy(
                     connected = false,
                     connecting = false,
@@ -93,9 +123,11 @@ class JamClient(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (connGen.get() != gen) return
                 _state.value = JamUiState(statusMessage = reason.ifBlank { "Room closed" })
             }
         })
+        if (connGen.get() == gen) ws = socket else socket.close(1000, "superseded")
     }
 
     fun sendHostState(queue: List<Track>, index: Int, videoId: String, positionMs: Long, playing: Boolean) {
@@ -156,6 +188,7 @@ class JamClient(
     }
 
     fun leave() {
+        connGen.incrementAndGet()
         ws?.close(1000, "bye")
         ws = null
         _state.value = JamUiState()
@@ -217,7 +250,9 @@ class JamClient(
         val vid = obj["vid"]?.jsonPrimitive?.contentOrNull?.takeIf { isValidVideoId(it) } ?: return
         val pos = obj["pos"]?.jsonPrimitive?.longOrNull ?: 0L
         val playing = obj["playing"]?.jsonPrimitive?.booleanOrNull ?: false
-        onRemoteSync(vid, pos, playing)
+        mainScope.launch {
+            onRemoteSync(vid, pos, playing)
+        }
     }
 
     private fun parseMembers(obj: JsonObject): List<JamMember> =

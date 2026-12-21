@@ -67,6 +67,11 @@ class AppUpdater(
     private val http: OkHttpClient,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val downloadHttp = http.newBuilder()
+        .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .build()
     private val _state = MutableStateFlow(UpdateUiState())
     val state: StateFlow<UpdateUiState> = _state.asStateFlow()
 
@@ -309,7 +314,7 @@ class AppUpdater(
             val insertedUri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             if (insertedUri != null) {
                 try {
-                    http.newCall(req).execute().use { resp ->
+                    downloadHttp.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) error("HTTP ${resp.code} saat mengunduh APK")
                         val body = resp.body ?: error("Respons kosong")
                         val total = body.contentLength().takeIf { it > 0 } ?: release.apkSizeBytes
@@ -344,7 +349,7 @@ class AppUpdater(
         val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DMusic")
         val targetDir = if (publicDir.exists() || publicDir.mkdirs()) publicDir else File(context.cacheDir, "updates").apply { mkdirs() }
         val target = File(targetDir, fileName)
-        http.newCall(req).execute().use { resp ->
+        downloadHttp.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("HTTP ${resp.code} saat mengunduh APK")
             val body = resp.body ?: error("Respons kosong")
             val total = body.contentLength().takeIf { it > 0 } ?: release.apkSizeBytes
@@ -489,6 +494,13 @@ class AppUpdater(
         const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
         val BUNDLED_CHANGELOG: String = """
+            v0.4.2 — Perbaikan Discord RPC, Gambar Notifikasi Live & Audit 21 Bug
+            • Discord Rich Presence kini memakai koneksi WebSocket khusus tanpa callTimeout (readTimeout=0, callTimeout=0, ping 25d), verifikasi token /users/@me sebelum membuka Gateway, penanganan onClosing + watchdog timeout 15d agar tidak pernah macet di "Menghubungkan ke Discord...", serta pratinjau lagu aktif sungguhan
+            • Gaya sampul album & subjudul notifikasi media (Kartu Membulat, Piringan Vinyl, Poster + Glow, Minimalis, Original) kini langsung diperbarui secara live di Android/Samsung One UI tanpa menjeda audio via ExoPlayer replaceMediaItem + EVENT_MEDIA_METADATA_CHANGED
+            • Memperbaiki tombol "Tutup" di notifikasi media yang sebelumnya memutus layanan audio permanen hingga aplikasi ditutup paksa
+            • Memperbaiki Listen Together (Jam) Guest Sync (kini berjalan di Main thread + WebSocket tanpa callTimeout), Auto-Updater APK (tanpa timeout 10d), stream Podcast/fallback (tanpa putus di 9d), dan unduhan offline (anti-korup HLS .m3u8 + chunked 512 KB + sampul lokal offline)
+            • Memperbaiki warna tema kustom/komunitas, kontras teks Mode Terang di Now Playing (Terkait/Antrean/Komentar), sinkronisasi lirik Video MV (videoOffsetMs), Crossfade terhadap Sleep Timer, seekbar drag-cancel, scroll dialog 10-Band EQ, dan izin notifikasi Android 13–15
+
             v0.4.1 — Lirik Terjemahan & Romanji Instan, Kenali Lagu & Login Discord
             • Lirik terjemahan & Romanji kini memakai cache disk 28 hari (0ms saat diputar ulang), romanisasi on-device instan (Korea, Kana, Sirilik, Arab, Thai), serta endpoint AndroidTranslate (client=at) paralel dengan Unison sehingga tetap lancar meski Google gtx terkena limit 429
             • Lirik & terjemahan muncul bertahap segera setelah penyedia tercepat merespons tanpa menunggu server lain selesai

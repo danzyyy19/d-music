@@ -136,6 +136,7 @@ class LyricsRepository(
             publish(found)
         }
         val j4 = launch {
+            if (track.localUri != null) return@launch
             val found = withTimeoutOrNull(4_500L) {
                 runCatching {
                     val plain = ytm.youtubePlainLyrics(track.id) ?: return@runCatching null

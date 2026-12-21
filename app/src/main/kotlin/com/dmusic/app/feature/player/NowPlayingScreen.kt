@@ -44,7 +44,9 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -491,6 +493,10 @@ fun NowPlayingScreen(
     var showPacePitchDialog by remember { mutableStateOf(false) }
     var showCastDialog by remember { mutableStateOf(false) }
 
+    androidx.activity.compose.BackHandler(enabled = fullscreenKaraoke) {
+        fullscreenKaraoke = false
+    }
+
     LaunchedEffect(activeTab, track.id) {
         when (activeTab) {
             NowPlayingTab.Related -> onLoadRelated()
@@ -674,7 +680,7 @@ fun NowPlayingScreen(
                     NowPlayingTab.Lyrics -> KaraokeLyricsView(
                         bundle = state.lyricsBundle,
                         selectedSourceIndex = state.selectedLyricIndex,
-                        positionMs = livePositionMs,
+                        positionMs = (livePositionMs - if (state.videoMode) state.videoOffsetMs else 0L).coerceAtLeast(0L),
                         isPlaying = state.isPlaying,
                         fullscreenMode = fullscreenKaraoke,
                         settings = settings,
@@ -848,8 +854,8 @@ private fun PlayerMainPane(
     val track = state.currentTrack ?: return
     val isLiked = track.id in state.likedIds
 
-    var scrubbing by remember { mutableStateOf(false) }
-    var scrubValue by remember { mutableFloatStateOf(0f) }
+    var scrubbing by remember(track.id) { mutableStateOf(false) }
+    var scrubValue by remember(track.id) { mutableFloatStateOf(0f) }
     var videoQualityMenuOpen by remember { mutableStateOf(false) }
     val duration = state.durationMs.coerceAtLeast(1L)
     val sliderPos = if (scrubbing) scrubValue else (positionMs.toFloat() / duration).coerceIn(0f, 1f)
@@ -1283,6 +1289,9 @@ private fun PlayerMainPane(
                     scrubbing = false
                     onSeekTo((it * duration).toLong())
                 },
+                onSeekCancel = {
+                    scrubbing = false
+                },
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1502,6 +1511,7 @@ fun EqualizerDialog(
             color = visuals.surface,
             modifier = Modifier
                 .fillMaxWidth(0.92f)
+                .heightIn(max = 640.dp)
                 .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(22.dp)),
         ) {
             Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
@@ -1575,7 +1585,9 @@ fun EqualizerDialog(
                 }
                 Spacer(Modifier.height(10.dp))
                 Column(
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(0.dp),
                 ) {
                     TenBandEqAudioProcessor.BAND_LABELS.forEachIndexed { idx, label ->
@@ -1988,6 +2000,13 @@ private fun QueuePane(
                         },
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp),
+                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            cursorColor = visuals.accent,
+                            focusedBorderColor = visuals.accent,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

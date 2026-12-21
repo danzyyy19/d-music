@@ -4,10 +4,13 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.FlagSet
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -124,6 +127,12 @@ class MusicPlaybackService : MediaSessionService() {
                 return latestStyledMeta ?: super.getMediaMetadata()
             }
 
+            override fun getCurrentMediaItem(): MediaItem? {
+                val base = super.getCurrentMediaItem() ?: return null
+                val styled = latestStyledMeta ?: return base
+                return base.buildUpon().setMediaMetadata(styled).build()
+            }
+
             override fun getAvailableCommands(): Player.Commands {
                 return super.getAvailableCommands().buildUpon()
                     .addAll(
@@ -238,14 +247,35 @@ class MusicPlaybackService : MediaSessionService() {
                 }
         }
 
-        // Observe styled notification metadata (album art style + subtitle mode) and refresh notification live!
+        // Observe styled notification metadata (album art style + subtitle mode) and refresh Android/One UI notification live!
         serviceScope.launch {
             controller.notificationMetadata.collect { meta ->
                 latestStyledMeta = meta
                 if (meta != null) {
-                    sessionListeners.forEach { listener ->
-                        runCatching { listener.onMediaMetadataChanged(meta) }
+                    // 1. Update ExoPlayer's live MediaItem metadata in-place (seamless, zero audio interruption)
+                    //    so Media3's MediaSessionLegacyStub & DefaultMediaNotificationProvider redraw artwork immediately!
+                    runCatching {
+                        val curItem = exo.currentMediaItem
+                        if (curItem != null && exo.mediaItemCount > 0 && !controller.state.value.videoMode) {
+                            val idx = exo.currentMediaItemIndex.coerceIn(0, exo.mediaItemCount - 1)
+                            exo.replaceMediaItem(idx, curItem.buildUpon().setMediaMetadata(meta).build())
+                        }
+                    }.onFailure {
+                        runCatching { Log.w("DMusicNotif", "replaceMediaItem skipped: ${it.message}") }
                     }
+
+                    // 2. Also fire BOTH onMediaMetadataChanged AND onEvents(EVENT_MEDIA_METADATA_CHANGED)
+                    //    (Media3 1.5/1.6 MediaSessionImpl listens to onEvents!) + request notification refresh.
+                    val events = Player.Events(
+                        FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build()
+                    )
+                    sessionListeners.forEach { listener ->
+                        runCatching {
+                            listener.onMediaMetadataChanged(meta)
+                            listener.onEvents(sessionPlayer, events)
+                        }
+                    }
+                    runCatching { onUpdateNotification(session, /* startInForegroundRequired = */ false) }
                 }
             }
         }

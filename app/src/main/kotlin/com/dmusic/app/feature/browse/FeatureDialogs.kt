@@ -209,7 +209,7 @@ fun SongRecognitionDialog(
                         }
                     }
                     is RecognizePhase.Failed -> {
-                        Text(phase.message, color = Color(0xFFFFB4AB), fontSize = 13.sp)
+                        Text(phase.message, color = if (visuals.isLight) Color(0xFFB3261E) else Color(0xFFFFB4AB), fontSize = 13.sp)
                         Button(
                             onClick = onStartAgain,
                             colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
@@ -296,7 +296,7 @@ fun SpotifyTransferDialog(
                 }
 
                 uiState.error?.let { err ->
-                    Text(err, color = Color(0xFFFFB4AB), fontSize = 12.sp)
+                    Text(err, color = if (visuals.isLight) Color(0xFFB3261E) else Color(0xFFFFB4AB), fontSize = 12.sp)
                 }
 
                 uiState.result?.let { res ->
@@ -493,7 +493,7 @@ fun ProxySettingsDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (urlInput.isNotBlank() && !validCustom) {
-                        Text("Format tidak valid. Contoh: http://host:8080 atau socks5://host:1080", color = Color(0xFFFFB4AB), fontSize = 11.sp)
+                        Text("Format tidak valid. Contoh: http://host:8080 atau socks5://host:1080", color = if (visuals.isLight) Color(0xFFB3261E) else Color(0xFFFFB4AB), fontSize = 11.sp)
                     }
                 }
 

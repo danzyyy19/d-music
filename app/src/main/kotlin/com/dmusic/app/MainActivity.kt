@@ -126,6 +126,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
 
     val settings by vm.settings.collectAsStateWithLifecycle()
     val playback by vm.playbackState.collectAsStateWithLifecycle()
+    val exoPlayer by vm.container.playerController.exoPlayerFlow.collectAsStateWithLifecycle()
     val session by vm.session.collectAsStateWithLifecycle()
     val authMessage by vm.authMessage.collectAsStateWithLifecycle()
     val channels by vm.channels.collectAsStateWithLifecycle()
@@ -208,6 +209,26 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
             vm.scanLocalMusic()
         } else {
             vm.showToast("Izin penyimpanan audio diperlukan untuk memindai musik lokal", isError = true)
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { /* Media3 playback notification appears automatically once granted */ }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                val prefs = context.getSharedPreferences("dmusic_runtime_perms", android.content.Context.MODE_PRIVATE)
+                if (!prefs.getBoolean("asked_post_notifications", false)) {
+                    prefs.edit().putBoolean("asked_post_notifications", true).apply()
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
         }
     }
 
@@ -520,6 +541,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                                 authMessage = authMessage,
                                 jamState = jam,
                                 discordState = discordState,
+                                currentTrack = playback.currentTrack,
                                 downloads = downloads,
                                 updateState = updateState,
                                 currentVersion = vm.container.updater.currentVersion,
@@ -610,7 +632,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                     state = playback,
                     positionMsFlow = vm.playbackPositionMs,
                     settings = settings,
-                    exoPlayer = vm.container.playerController.getExoPlayer(),
+                    exoPlayer = exoPlayer,
                     isDownloaded = curId != null && downloads.any { it.track.id == curId },
                     downloadTask = curId?.let { activeDownloads[it] },
                     relatedState = relatedState,

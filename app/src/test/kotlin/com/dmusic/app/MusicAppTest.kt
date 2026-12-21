@@ -831,6 +831,32 @@ class MusicAppTest {
         assertTrue(api.dispatcher !== bg.dispatcher)
         assertTrue(img.dispatcher !== bg.dispatcher)
         assertTrue(api.dns === img.dns && img.dns === bg.dns)
+
+        // 3. Custom/community theme JSON must preserve its own custom colors (never overwritten by default red!)
+        val customThemeJson = """
+            {
+              "id": "my-custom-ocean",
+              "name": "My Ocean",
+              "accent": "#12AB34",
+              "background": { "mode": "solid", "solid": "#051018" },
+              "app": { "menu_color": "#0A1E2C" }
+            }
+        """.trimIndent()
+        val parsedCustom = ThemeCatalog.parsePreset(Json.parseToJsonElement(customThemeJson).jsonObject)
+        assertEquals("my-custom-ocean", parsedCustom.id)
+        assertEquals("#12AB34", parsedCustom.accentSpec)
+        assertEquals(parseHexColor("#051018"), parsedCustom.bgSolid)
+        assertEquals(parseHexColor("#0A1E2C"), parsedCustom.menuColor)
+
+        // 4. Discord token sanitizer strips quotes, Bearer/Bot prefixes, and whitespace safely
+        assertEquals(
+            "MTIzNDU2Nzg5MDEyMzQ1Njc4.ABCDEF.xyz1234567890",
+            com.dmusic.app.core.integrations.DiscordRpcClient.sanitizeToken("  \"Bearer MTIzNDU2Nzg5MDEyMzQ1Njc4.ABCDEF.xyz1234567890\" \n"),
+        )
+        assertEquals(
+            "mfa.abcDEF12345678901234567890",
+            com.dmusic.app.core.integrations.DiscordRpcClient.sanitizeToken("Authorization: mfa.abcDEF12345678901234567890"),
+        )
     }
 
     @Test

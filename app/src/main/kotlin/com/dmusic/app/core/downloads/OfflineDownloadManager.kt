@@ -132,8 +132,13 @@ class OfflineDownloadManager(
                 val targets = if (onlyVideoId != null) {
                     _downloads.value.filter { it.track.id == onlyVideoId }
                 } else {
-                    _downloads.value
+                    _downloads.value.filter { !hasOfflineLyrics(it.track.id) }
                 }
+                if (targets.isEmpty()) {
+                    _events.tryEmit("Semua lagu offline sudah punya lirik tersimpan" to false)
+                    return@launch
+                }
+                var syncedCount = 0
                 for (item in targets) {
                     runCatching {
                         val durMs = (item.track.durationSec ?: 0) * 1000
@@ -152,10 +157,15 @@ class OfflineDownloadManager(
                             File(dir, "${item.track.id}.lrc").writeText(lrcText)
                         }
                         db.upsertDownload(item.copy(lyricsPath = jsonFile.absolutePath))
+                        syncedCount++
                     }
                 }
                 _downloads.value = db.listDownloads()
-                _events.tryEmit("Lirik offline disinkronkan (${targets.size} lagu)" to false)
+                if (syncedCount > 0) {
+                    _events.tryEmit("Lirik offline disinkronkan ($syncedCount/${targets.size} lagu)" to false)
+                } else {
+                    _events.tryEmit("Tidak ada lirik baru yang ditemukan saat ini" to true)
+                }
             } finally {
                 _syncingLyrics.value = false
             }
@@ -179,10 +189,19 @@ class OfflineDownloadManager(
         scope.launch {
             runCatching {
                 val want = if (preferOpus) StreamWant.Opus else StreamWant.Aac
-                val stream = ytm.resolveStream(track.id, highQualityPremium = true, want = want)
+                val stream = ytm.resolveStream(track.id, highQualityPremium = true, want = want, allowHls = false)
+                if (stream.isHls) error("Format HLS tidak didukung untuk unduhan offline")
                 val ext = if (stream.codec == AudioCodec.Opus) "opus" else "m4a"
                 val safeName = sanitizeFilename("${track.artistLine} - ${track.title}")
                 val audioFile = File(dir, "${track.id}.$ext")
+
+                // Remove any previous format file or prior export if re-downloading in a different format
+                db.getDownload(track.id)?.let { prev ->
+                    if (prev.audioPath != audioFile.absolutePath) {
+                        runCatching { File(prev.audioPath).delete() }
+                    }
+                    runCatching { deleteExportedPublicFile(prev, customFolderUri) }
+                }
 
                 downloadBinary(stream.url, stream.userAgent, audioFile, stream.sizeBytes) { frac ->
                     _activeTasks.update { map ->
@@ -219,12 +238,14 @@ class OfflineDownloadManager(
                 }.getOrNull()
 
                 var exportedUri: String? = null
+                var actualFolderLabel = folderLabel
                 if (exportToMusicFolder) {
                     if (customFolderUri.isNotBlank()) {
                         exportedUri = runCatching { exportToSafFolder(audioFile, customFolderUri, "$safeName.$ext", ext) }.getOrNull()
                     }
                     if (exportedUri == null) {
                         exportedUri = runCatching { exportToPublicMusic(audioFile, "$safeName.$ext", ext) }.getOrNull()
+                        if (exportedUri != null) actualFolderLabel = "Music/D'Music"
                     }
                 }
 
@@ -243,7 +264,7 @@ class OfflineDownloadManager(
                 db.upsertDownload(item)
                 _downloads.value = db.listDownloads()
                 _activeTasks.update { it - track.id }
-                _events.tryEmit("Berhasil mengunduh ${track.title} ($folderLabel)" to false)
+                _events.tryEmit("Berhasil mengunduh ${track.title} ($actualFolderLabel)" to false)
             }.onFailure { err ->
                 _activeTasks.update { map ->
                     map + (track.id to DownloadTaskState(track.id, track.title, 0f, failed = true, error = err.message))
@@ -379,22 +400,65 @@ class OfflineDownloadManager(
         expectedBytes: Long,
         onProgress: (Float) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(url).header("User-Agent", ua).get().build()
         val tmp = File(target.parentFile, "${target.name}.part")
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("HTTP ${resp.code} downloading file")
-            val body = resp.body ?: error("Empty download body")
-            val total = body.contentLength().takeIf { it > 0 } ?: expectedBytes
-            body.byteStream().use { input ->
-                FileOutputStream(tmp).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    var readTotal = 0L
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        readTotal += n
-                        if (total > 0) onProgress((readTotal.toFloat() / total).coerceIn(0f, 1f))
+        if (com.dmusic.app.core.player.ChunkedStreamDataSource.isChunkableGoogleVideo(url)) {
+            // Bounded 512 KB &range= chunks bypass YouTube's open-ended throttle & prevent 12s readTimeout cutoffs!
+            val cleanBase = com.dmusic.app.core.player.ChunkedStreamDataSource.stripRangeParam(url)
+            val total = com.dmusic.app.core.player.ChunkedStreamDataSource.extractContentLength(cleanBase)
+                ?: expectedBytes.takeIf { it > 0L }
+                ?: -1L
+            var activeUrl = cleanBase
+            var pos = 0L
+            FileOutputStream(tmp).use { output ->
+                while (true) {
+                    if (total > 0L && pos >= total) break
+                    val chunkSize = 512L * 1024L
+                    val end = if (total > 0L) minOf(pos + chunkSize - 1L, total - 1L) else pos + chunkSize - 1L
+                    var chunkBytes: ByteArray? = null
+                    for (attempt in 0 until 2) {
+                        val ranged = com.dmusic.app.core.player.ChunkedStreamDataSource.buildRangeUrl(activeUrl, pos, end)
+                        val req = Request.Builder().url(ranged).header("User-Agent", ua).get().build()
+                        val res = runCatching {
+                            http.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                                resp.body?.bytes() ?: ByteArray(0)
+                            }
+                        }
+                        if (res.isSuccess) {
+                            chunkBytes = res.getOrThrow()
+                            break
+                        }
+                        if (attempt == 0) {
+                            com.dmusic.app.core.player.ChunkedStreamDataSource.secondHost(activeUrl)?.let { activeUrl = it }
+                        } else {
+                            throw res.exceptionOrNull() ?: IllegalStateException("Gagal mengunduh segmen audio")
+                        }
+                    }
+                    val data = chunkBytes ?: ByteArray(0)
+                    if (data.isEmpty()) break
+                    output.write(data)
+                    pos += data.size
+                    if (total > 0L) onProgress((pos.toFloat() / total).coerceIn(0f, 1f))
+                    if (data.size < chunkSize && total <= 0L) break
+                }
+            }
+        } else {
+            val req = Request.Builder().url(url).header("User-Agent", ua).get().build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code} downloading file")
+                val body = resp.body ?: error("Empty download body")
+                val total = body.contentLength().takeIf { it > 0 } ?: expectedBytes
+                body.byteStream().use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        var readTotal = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            readTotal += n
+                            if (total > 0) onProgress((readTotal.toFloat() / total).coerceIn(0f, 1f))
+                        }
                     }
                 }
             }
@@ -431,11 +495,17 @@ class OfflineDownloadManager(
             }
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-            resolver.openOutputStream(uri)?.use { out -> source.inputStream().use { it.copyTo(out) } }
-            values.clear()
-            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            return uri.toString()
+            try {
+                resolver.openOutputStream(uri)?.use { out -> source.inputStream().use { it.copyTo(out) } }
+                    ?: error("OutputStream null")
+                values.clear()
+                values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                return uri.toString()
+            } catch (e: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
         } else {
             val pubDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "D'Music").apply { mkdirs() }
             val dest = File(pubDir, displayName)

@@ -9,6 +9,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
@@ -196,6 +197,7 @@ fun SettingsAndThemesScreen(
     authMessage: String?,
     jamState: JamUiState,
     discordState: DiscordRpcUiState = DiscordRpcUiState(),
+    currentTrack: com.dmusic.app.core.model.Track? = null,
     downloads: List<DownloadedTrack>,
     updateState: UpdateUiState,
     currentVersion: String,
@@ -442,7 +444,7 @@ fun SettingsAndThemesScreen(
                     GroupDivider()
                     SwitchRow("Aksen dinamis album", "Ambil warna utama dari sampul lagu", settings.dynamicAlbumAccent, onSetDynamicAccent)
                     GroupDivider()
-                    SwitchRow("Latar animasi Kawarp", "Efek latar bergerak di Now Playing", settings.animatedBackdrop, onSetAnimatedBackdrop)
+                    SwitchRow("Latar animasi dinamis", "Efek latar bergerak di Now Playing", settings.animatedBackdrop, onSetAnimatedBackdrop)
                 }
             }
         }
@@ -932,6 +934,7 @@ fun SettingsAndThemesScreen(
         ActiveSettingsPicker.DiscordRpc -> DiscordRpcSettingsDialog(
             state = discordState,
             settings = settings,
+            currentTrack = currentTrack,
             onSaveSettings = onSetDiscordRpc,
             onOpenDiscordLogin = { activePicker = ActiveSettingsPicker.DiscordLogin },
             onSaveToken = onSaveDiscordToken,
@@ -1129,6 +1132,7 @@ private fun SliderRow(
 private fun DiscordRpcSettingsDialog(
     state: DiscordRpcUiState,
     settings: UserSettings,
+    currentTrack: com.dmusic.app.core.model.Track? = null,
     onSaveSettings: (Boolean, String, Boolean, Boolean) -> Unit,
     onOpenDiscordLogin: () -> Unit,
     onSaveToken: (String) -> Unit,
@@ -1216,6 +1220,7 @@ private fun DiscordRpcSettingsDialog(
                             fontWeight = FontWeight.Bold,
                         )
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val thumbUrl = currentTrack?.bestThumbUrl(256)
                             Box(
                                 modifier = Modifier
                                     .size(46.dp)
@@ -1223,12 +1228,37 @@ private fun DiscordRpcSettingsDialog(
                                     .background(visuals.accent.copy(alpha = 0.25f)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.MusicNote, null, tint = visuals.accent, modifier = Modifier.size(24.dp))
+                                if (!thumbUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = thumbUrl,
+                                        contentDescription = currentTrack.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Icon(Icons.Rounded.MusicNote, null, tint = visuals.accent, modifier = Modifier.size(24.dp))
+                                }
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("Sesi Potret (feat. Ari Lesmana)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("eńau, Ari Lesmana", color = Color(0xFFB5BAC1), fontSize = 12.sp, maxLines = 1)
-                                Text("01:24 / 04:03", color = Color(0xFF949BA4), fontSize = 11.sp)
+                                Text(
+                                    text = currentTrack?.title ?: "Belum ada lagu diputar",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = currentTrack?.artistLine?.ifBlank { "D'Music" } ?: "Putar lagu untuk tampil di profil Discord",
+                                    color = Color(0xFFB5BAC1),
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val dur = currentTrack?.durationSec?.takeIf { it > 0 }?.let { sec ->
+                                    "00:00 / %02d:%02d".format(sec / 60, sec % 60)
+                                } ?: if (currentTrack != null) "Sedang diputar" else "Siap terhubung"
+                                Text(dur, color = Color(0xFF949BA4), fontSize = 11.sp)
                             }
                         }
                     }
@@ -1469,7 +1499,15 @@ private fun DiscordLoginWebViewDialog(
                 }
                 AndroidView(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
+                    onRelease = { wv ->
+                        webViewRef = null
+                        runCatching {
+                            wv.stopLoading()
+                            wv.destroy()
+                        }
+                    },
                     factory = { ctx ->
+                        runCatching { WebStorage.getInstance().deleteOrigin("https://discord.com") }
                         WebView(ctx).apply {
                             webViewRef = this
                             layoutParams = android.view.ViewGroup.LayoutParams(
@@ -1505,14 +1543,23 @@ private fun DiscordLoginWebViewDialog(
                                     request: WebResourceRequest?,
                                 ): WebResourceResponse? {
                                     val reqUrl = request?.url?.toString().orEmpty()
-                                    if (!captured && reqUrl.contains("discord.com/api/")) {
+                                    val isAuthedApiPath = reqUrl.contains("discord.com/api/") && (
+                                        reqUrl.contains("/users/@me") ||
+                                            reqUrl.contains("/guilds") ||
+                                            reqUrl.contains("/read-states") ||
+                                            reqUrl.contains("/settings") ||
+                                            reqUrl.contains("/relationships") ||
+                                            reqUrl.contains("/affinities")
+                                        )
+                                    if (!captured && isAuthedApiPath) {
                                         val auth = request?.requestHeaders?.entries
                                             ?.firstOrNull { it.key.equals("authorization", ignoreCase = true) }
                                             ?.value
                                             ?.trim()
                                         if (!auth.isNullOrBlank() && auth.length >= 25 &&
                                             !auth.equals("undefined", true) &&
-                                            !auth.startsWith("Bearer ", true)
+                                            !auth.startsWith("Bearer ", true) &&
+                                            !auth.startsWith("Basic ", true)
                                         ) {
                                             view?.post { tryCaptureRaw(auth) }
                                         }
@@ -1816,7 +1863,7 @@ private fun JamSettingsDialog(
                         Text("Keluar room", color = visuals.accent)
                     }
                 } else {
-                    Text("Dengarkan musik bareng teman secara real-time (kompatibel dengan Aeri desktop).", color = visuals.textDim, fontSize = 12.sp)
+                    Text("Dengarkan musik bareng teman secara real-time lewat kode room.", color = visuals.textDim, fontSize = 12.sp)
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nama tampilan") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
@@ -3019,6 +3066,12 @@ fun GoogleSignInDialog(
                 }
                 AndroidView(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
+                    onRelease = { wv ->
+                        runCatching {
+                            wv.stopLoading()
+                            wv.destroy()
+                        }
+                    },
                     factory = { ctx ->
                         WebView(ctx).apply {
                             val cm = CookieManager.getInstance()

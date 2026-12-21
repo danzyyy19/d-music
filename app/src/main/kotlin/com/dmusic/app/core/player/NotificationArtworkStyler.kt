@@ -19,10 +19,12 @@ import com.dmusic.app.core.vault.NotificationArtStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 /**
  * Renders customized album artwork bitmaps for the Android system Media Notification
  * according to the user's chosen [NotificationArtStyle].
+ * Encodes as compact 384x384 JPEG (~25 KB) for instant Binder IPC & Samsung One UI rendering.
  */
 object NotificationArtworkStyler {
     private const val SIZE = 384
@@ -34,9 +36,10 @@ object NotificationArtworkStyler {
     ): ByteArray? = withContext(Dispatchers.IO) {
         runCatching {
             val source: Bitmap? = if (!artworkUrl.isNullOrBlank() && style != NotificationArtStyle.MinimalBadge) {
+                val model: Any = if (artworkUrl.startsWith("/")) File(artworkUrl) else artworkUrl
                 val loader = SingletonImageLoader.get(context)
                 val req = ImageRequest.Builder(context)
-                    .data(artworkUrl)
+                    .data(model)
                     .size(SIZE, SIZE)
                     .allowHardware(false)
                     .build()
@@ -50,29 +53,30 @@ object NotificationArtworkStyler {
             val accentInt = source?.let {
                 val p = Palette.from(it).maximumColorCount(8).generate()
                 p.vibrantSwatch?.rgb ?: p.dominantSwatch?.rgb
-            } ?: Color.rgb(255, 48, 72)
+            } ?: Color.rgb(235, 51, 79)
 
             when (style) {
                 NotificationArtStyle.Original -> {
                     if (source != null) {
                         drawCenterCrop(canvas, source, RectF(0f, 0f, SIZE.toFloat(), SIZE.toFloat()), paint)
                     } else {
-                        drawMinimalDMusicBadge(canvas, accentInt)
+                        drawMinimalDMusicBadge(canvas)
                     }
                 }
                 NotificationArtStyle.RoundedCard -> {
+                    // Clearly visible inset card with crisp white border & album-tinted dark studio mat
                     paint.shader = LinearGradient(
                         0f, 0f, SIZE.toFloat(), SIZE.toFloat(),
-                        Color.rgb(18, 16, 24),
-                        blendDark(accentInt, 0.30f),
+                        blendDark(accentInt, 0.45f),
+                        Color.rgb(14, 13, 20),
                         Shader.TileMode.CLAMP,
                     )
                     canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), paint)
                     paint.shader = null
 
-                    val inset = SIZE * 0.11f
+                    val inset = SIZE * 0.16f
                     val rect = RectF(inset, inset, SIZE - inset, SIZE - inset)
-                    val radius = SIZE * 0.10f
+                    val radius = SIZE * 0.11f
                     if (source != null) {
                         val save = canvas.save()
                         val path = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
@@ -82,8 +86,8 @@ object NotificationArtworkStyler {
                     }
                     val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         this.style = Paint.Style.STROKE
-                        strokeWidth = 4f
-                        color = Color.argb(95, 255, 255, 255)
+                        strokeWidth = 6f
+                        color = Color.argb(190, 255, 255, 255)
                     }
                     canvas.drawRoundRect(rect, radius, radius, stroke)
                 }
@@ -92,18 +96,18 @@ object NotificationArtworkStyler {
                     val cy = SIZE / 2f
                     paint.shader = RadialGradient(
                         cx, cy, SIZE * 0.72f,
-                        blendDark(accentInt, 0.36f),
+                        blendDark(accentInt, 0.48f),
                         Color.rgb(10, 9, 13),
                         Shader.TileMode.CLAMP,
                     )
                     canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), paint)
                     paint.shader = null
 
-                    val discRadius = SIZE * 0.44f
+                    val discRadius = SIZE * 0.43f
                     val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         shader = RadialGradient(
                             cx, cy, discRadius,
-                            intArrayOf(Color.rgb(28, 28, 34), Color.rgb(10, 10, 14), Color.rgb(24, 24, 30), Color.rgb(8, 8, 10)),
+                            intArrayOf(Color.rgb(34, 34, 42), Color.rgb(10, 10, 14), Color.rgb(28, 28, 36), Color.rgb(8, 8, 10)),
                             floatArrayOf(0.45f, 0.68f, 0.84f, 1.0f),
                             Shader.TileMode.CLAMP,
                         )
@@ -112,8 +116,8 @@ object NotificationArtworkStyler {
 
                     val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         this.style = Paint.Style.STROKE
-                        strokeWidth = 2f
-                        color = Color.argb(38, 255, 255, 255)
+                        strokeWidth = 2.5f
+                        color = Color.argb(60, 255, 255, 255)
                     }
                     canvas.drawCircle(cx, cy, discRadius * 0.92f, groovePaint)
                     canvas.drawCircle(cx, cy, discRadius * 0.78f, groovePaint)
@@ -128,37 +132,35 @@ object NotificationArtworkStyler {
                     }
                     val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         this.style = Paint.Style.STROKE
-                        strokeWidth = 3.5f
+                        strokeWidth = 4.5f
                         color = accentInt
                     }
                     canvas.drawCircle(cx, cy, labelRadius, ringPaint)
 
-                    // Center spindle hole
                     val spindleFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(12, 12, 16) }
                     val spindleRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         this.style = Paint.Style.STROKE
-                        strokeWidth = 3.5f
-                        color = Color.argb(140, 255, 255, 255)
+                        strokeWidth = 4f
+                        color = Color.argb(180, 255, 255, 255)
                     }
-                    canvas.drawCircle(cx, cy, SIZE * 0.055f, spindleFill)
-                    canvas.drawCircle(cx, cy, SIZE * 0.055f, spindleRing)
+                    canvas.drawCircle(cx, cy, SIZE * 0.06f, spindleFill)
+                    canvas.drawCircle(cx, cy, SIZE * 0.06f, spindleRing)
                 }
                 NotificationArtStyle.BlurredGlow -> {
-                    // Ambient glowing backdrop + crisp elevated mini-poster
                     paint.shader = RadialGradient(
-                        SIZE * 0.5f, SIZE * 0.42f, SIZE * 0.75f,
+                        SIZE * 0.5f, SIZE * 0.44f, SIZE * 0.78f,
                         accentInt,
                         Color.rgb(12, 10, 16),
                         Shader.TileMode.CLAMP,
                     )
                     canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), paint)
                     paint.shader = null
-                    val scrim = Paint().apply { color = Color.argb(120, 8, 8, 12) }
+                    val scrim = Paint().apply { color = Color.argb(95, 8, 8, 12) }
                     canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), scrim)
 
-                    val inset = SIZE * 0.16f
+                    val inset = SIZE * 0.20f
                     val rect = RectF(inset, inset, SIZE - inset, SIZE - inset)
-                    val radius = SIZE * 0.08f
+                    val radius = SIZE * 0.09f
                     if (source != null) {
                         val save = canvas.save()
                         val path = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
@@ -168,24 +170,24 @@ object NotificationArtworkStyler {
                     }
                     val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         this.style = Paint.Style.STROKE
-                        strokeWidth = 3f
-                        color = Color.argb(120, 255, 255, 255)
+                        strokeWidth = 4.5f
+                        color = Color.argb(165, 255, 255, 255)
                     }
                     canvas.drawRoundRect(rect, radius, radius, border)
                 }
                 NotificationArtStyle.MinimalBadge -> {
-                    drawMinimalDMusicBadge(canvas, Color.rgb(255, 48, 72))
+                    drawMinimalDMusicBadge(canvas)
                 }
             }
 
             val baos = ByteArrayOutputStream()
-            out.compress(Bitmap.CompressFormat.PNG, 92, baos)
+            out.compress(Bitmap.CompressFormat.JPEG, 92, baos)
             out.recycle()
             baos.toByteArray()
         }.getOrNull()
     }
 
-    private fun drawMinimalDMusicBadge(canvas: Canvas, accentInt: Int) {
+    private fun drawMinimalDMusicBadge(canvas: Canvas) {
         val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, 0f, SIZE.toFloat(), SIZE.toFloat(),
@@ -196,7 +198,6 @@ object NotificationArtworkStyler {
         }
         canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), bg)
 
-        // Original D'Music 3 harmonic bars + D-arc monogram
         val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = SIZE * 0.07f

@@ -1495,7 +1495,7 @@ fun LibraryScreen(
                             Text("Upload YouTube Music (${uiState.uploads.size})", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    itemsIndexed(uiState.uploads.take(25), key = { idx, t -> "up_${idx}_${t.id}" }) { _, track ->
+                    itemsIndexed(uiState.uploads, key = { idx, t -> "up_${idx}_${t.id}" }) { _, track ->
                         TrackRowItem(
                             track = track,
                             isPlaying = track.id == currentTrackId,
@@ -1537,7 +1537,7 @@ fun LibraryScreen(
                 )
             }
         } else {
-            itemsIndexed(uiState.localTracks.take(40), key = { idx, t -> "loc_${idx}_${t.id}" }) { _, track ->
+            itemsIndexed(uiState.localTracks, key = { idx, t -> "loc_${idx}_${t.id}" }) { _, track ->
                 TrackRowItem(
                     track = track,
                     isPlaying = track.id == currentTrackId,

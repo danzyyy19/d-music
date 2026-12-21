@@ -35,7 +35,8 @@ class ThemeMarketplaceClient(
     private val client = http.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(false)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
         .build()
 
     private val customThemesDir: File
@@ -65,20 +66,33 @@ class ThemeMarketplaceClient(
             if (!resp.isSuccessful) error("Gagal mengunduh tema (HTTP ${resp.code})")
             resp.body?.string().orEmpty()
         }
-        installThemeJson(raw, fallbackId = slug)
+        installThemeJson(raw, fallbackId = slug, preferFallbackId = true)
     }
 
     suspend fun importFromUri(uri: Uri): ThemePreset = withContext(Dispatchers.IO) {
-        val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            ?: error("Gagal membaca berkas tema")
-        require(raw.length <= MAX_THEME_BYTES) { "Ukuran berkas tema terlalu besar" }
-        installThemeJson(raw, fallbackId = "custom-${System.currentTimeMillis()}")
+        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(MAX_THEME_BYTES + 1)
+            var total = 0
+            while (total < buf.size) {
+                val n = input.read(buf, total, buf.size - total)
+                if (n <= 0) break
+                total += n
+            }
+            require(total <= MAX_THEME_BYTES) { "Ukuran berkas tema terlalu besar (maks 512 KB)" }
+            buf.copyOf(total)
+        } ?: error("Gagal membaca berkas tema")
+        installThemeJson(String(bytes, Charsets.UTF_8), fallbackId = "custom-${System.currentTimeMillis()}")
     }
 
-    fun installThemeJson(rawJson: String, fallbackId: String): ThemePreset {
+    fun installThemeJson(rawJson: String, fallbackId: String, preferFallbackId: Boolean = false): ThemePreset {
         val obj = json.parseToJsonElement(rawJson).jsonObject
         val parsed = ThemeCatalog.parsePreset(obj)
-        val safeId = parsed.id.takeIf(::isValidThemeId) ?: fallbackId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+        val safeFallback = fallbackId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+        val safeId = if (preferFallbackId && isValidThemeId(safeFallback)) {
+            safeFallback
+        } else {
+            parsed.id.takeIf(::isValidThemeId) ?: safeFallback
+        }
         val finalPreset = parsed.copy(id = safeId)
         val outFile = File(customThemesDir, "$safeId.json")
         outFile.writeText(rawJson)

@@ -1520,21 +1520,26 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         container.playerController.previewEq(enabled, bands)
     }
     fun setEqBands(preset: String, bands: List<Float>) = viewModelScope.launch {
-        container.playerController.previewEq(true, bands)
+        val activeEnabled = if (preset == "Flat") settings.value.eqEnabled else true
+        container.playerController.previewEq(activeEnabled, bands)
         container.preferences.setEqBands(preset, bands)
     }
     fun setDiscordRpc(enabled: Boolean, appName: String, showWhenPaused: Boolean, showButtons: Boolean) = viewModelScope.launch {
         container.preferences.setDiscordRpc(enabled, appName, showWhenPaused, showButtons)
     }
     fun saveDiscordToken(token: String) {
-        container.discordRpc.saveToken(token)
+        val saved = container.discordRpc.saveToken(token)
+        if (!saved) {
+            showToast("Token Discord tidak valid (minimal 20 karakter)", isError = true)
+            return
+        }
         if (!settings.value.discordRpcEnabled) {
             val s = settings.value
             viewModelScope.launch {
                 container.preferences.setDiscordRpc(true, s.discordAppName, s.discordShowWhenPaused, s.discordShowButtons)
             }
         }
-        showToast("Akun Discord terhubung")
+        showToast("Token Discord tersimpan, menghubungkan...")
     }
     fun clearDiscordToken() {
         container.discordRpc.clearToken()
@@ -1551,8 +1556,14 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     fun setCrossfadeSec(sec: Int) = viewModelScope.launch { container.preferences.setCrossfadeSec(sec) }
     fun setDownloadOpus(on: Boolean) = viewModelScope.launch { container.preferences.setDownloadOpus(on) }
     fun saveJamServerUrl(url: String) = viewModelScope.launch { container.preferences.setJamServerUrl(url) }
-    fun saveListenBrainz(token: String, server: String) = viewModelScope.launch { container.preferences.setListenBrainz(token, server) }
-    fun saveLastFm(key: String, secret: String, sk: String) = viewModelScope.launch { container.preferences.setLastFm(key, secret, sk) }
+    fun saveListenBrainz(token: String, server: String) = viewModelScope.launch {
+        container.preferences.setListenBrainz(token, server)
+        showToast(if (token.isNotBlank()) "ListenBrainz disimpan" else "ListenBrainz dinonaktifkan")
+    }
+    fun saveLastFm(key: String, secret: String, sk: String) = viewModelScope.launch {
+        container.preferences.setLastFm(key, secret, sk)
+        showToast(if (sk.isNotBlank()) "Last.fm disimpan" else "Last.fm dinonaktifkan")
+    }
 
     private fun friendlyNetworkError(e: Throwable, fallback: String): String {
         val msg = e.message.orEmpty()

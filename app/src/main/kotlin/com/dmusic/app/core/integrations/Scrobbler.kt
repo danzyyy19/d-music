@@ -58,7 +58,9 @@ class Scrobbler(private val http: OkHttpClient) {
                         put("additional_info", buildJsonObject {
                             put("media_player", "D'Music")
                             put("submission_client", "D'Music Android")
-                            put("origin_url", "https://music.youtube.com/watch?v=${track.id}")
+                            if (track.localUri == null && track.id.length == 11) {
+                                put("origin_url", "https://music.youtube.com/watch?v=${track.id}")
+                            }
                             track.durationSec?.let { put("duration_ms", it * 1000) }
                         })
                     })

@@ -6,6 +6,7 @@ import android.util.Log
 import com.dmusic.app.core.model.Track
 import com.dmusic.app.core.network.executeCancellable
 import com.dmusic.app.core.vault.UserSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +39,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class DiscordRpcUiState(
     val hasToken: Boolean = false,
@@ -57,12 +59,12 @@ data class DiscordPresenceSnapshot(
 )
 
 /**
- * Native Android Discord Rich Presence client over Discord Gateway v10 WebSocket
- * (`wss://gateway.discord.gg/?v=10&encoding=json`):
- * - Displays "Listening to <D'Music>" with live track title, artist, album cover art
- *   (resolved via Discord external-assets proxy), and live playback progress bar!
- * - Coalesces rapid track skips and automatically reconnects with heartbeat keepalive.
- * - Stores the user's Discord token strictly in app-private storage (never logged or exported).
+ * Native Android Discord Rich Presence client over Discord Gateway v10 WebSocket:
+ * - Validates token quickly via `/api/v9/users/@me` before opening the Gateway socket
+ * - Uses dedicated zero-callTimeout WebSocket OkHttpClient (`readTimeout=0`, `callTimeout=0`, `pingInterval=25s`)
+ * - Tracks connection generation (`AtomicLong`) and overrides `onClosing` + 15s handshake watchdog so UI can NEVER hang on "Menghubungkan..."
+ * - Safely parses large multi-MB `READY` frames without choking DOM memory
+ * - Resolves album art via Discord external-assets proxy and coalesces rapid skips.
  */
 class DiscordRpcClient(
     context: Context,
@@ -72,16 +74,29 @@ class DiscordRpcClient(
     private val json = Json { ignoreUnknownKeys = true }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    // REST client with bounded timeouts for `/users/@me` and `/external-assets`
     private val apiHttp = http.newBuilder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
+        .build()
+
+    // Dedicated long-lived WebSocket client: MUST have callTimeout=0 and readTimeout=0!
+    private val wsHttp = http.newBuilder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(25, TimeUnit.SECONDS)
         .build()
 
     private val externalAssetCache = ConcurrentHashMap<String, String>()
+    private val connGen = AtomicLong(0L)
 
     @Volatile private var ws: WebSocket? = null
     @Volatile private var sequenceNum: Long? = null
+    @Volatile private var connectJob: Job? = null
+    @Volatile private var handshakeTimeoutJob: Job? = null
     @Volatile private var heartbeatJob: Job? = null
     @Volatile private var reconnectJob: Job? = null
     @Volatile private var pushJob: Job? = null
@@ -89,6 +104,7 @@ class DiscordRpcClient(
     @Volatile private var latestPresence: DiscordPresenceSnapshot? = null
     @Volatile private var manualDisconnect: Boolean = false
     @Volatile private var reconnectAttempts: Int = 0
+    @Volatile private var verifiedUsername: String? = null
 
     private val _state = MutableStateFlow(
         DiscordRpcUiState(
@@ -105,19 +121,22 @@ class DiscordRpcClient(
         }.getOrNull()
     }
 
-    fun saveToken(rawToken: String) {
+    fun saveToken(rawToken: String): Boolean {
         val clean = sanitizeToken(rawToken)
-        if (clean.length < 20) return
+        if (clean.length < 20) return false
         val encoded = Base64.encodeToString(clean.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         prefs.edit().putString(KEY_TOKEN, encoded).commit()
-        _state.update { it.copy(hasToken = true, statusMessage = "Token tersimpan, menghubungkan...") }
+        verifiedUsername = null
+        _state.update { it.copy(hasToken = true, statusMessage = "Token tersimpan, memverifikasi...") }
         if (latestSettings.discordRpcEnabled) {
             reconnectNow()
         }
+        return true
     }
 
     fun clearToken() {
         prefs.edit().remove(KEY_TOKEN).commit()
+        verifiedUsername = null
         disconnect(clearStatus = "Keluar dari Discord")
         _state.update { it.copy(hasToken = false, username = null) }
     }
@@ -127,22 +146,31 @@ class DiscordRpcClient(
         latestSettings = settings
         _state.update { it.copy(enabled = settings.discordRpcEnabled) }
 
-        if (!settings.discordRpcEnabled) {
+        if (!settings.discordRpcEnabled || settings.offlineMode) {
             if (_state.value.connected || _state.value.connecting) {
                 clearActivityNow()
-                disconnect(clearStatus = "Discord Rich Presence nonaktif")
+                disconnect(
+                    clearStatus = if (settings.offlineMode) "Dijeda (Mode Offline)" else "Discord Rich Presence nonaktif"
+                )
             }
             return
         }
 
         val token = loadToken()
         if (token.isNullOrBlank()) {
-            _state.update { it.copy(hasToken = false, connected = false, connecting = false, statusMessage = "Masuk Discord terlebih dahulu") }
+            _state.update {
+                it.copy(
+                    hasToken = false,
+                    connected = false,
+                    connecting = false,
+                    statusMessage = "Masuk Discord terlebih dahulu",
+                )
+            }
             return
         }
 
         if (!_state.value.connected && !_state.value.connecting) {
-            connect(token)
+            startConnectFlow(token)
         } else if (
             prev.discordAppName != settings.discordAppName ||
             prev.discordShowWhenPaused != settings.discordShowWhenPaused ||
@@ -154,10 +182,10 @@ class DiscordRpcClient(
 
     fun updatePresence(snapshot: DiscordPresenceSnapshot?) {
         latestPresence = snapshot
-        if (!latestSettings.discordRpcEnabled) return
+        if (!latestSettings.discordRpcEnabled || latestSettings.offlineMode) return
         val token = loadToken() ?: return
         if (!_state.value.connected && !_state.value.connecting) {
-            connect(token)
+            startConnectFlow(token)
             return
         }
         schedulePresencePush()
@@ -165,12 +193,20 @@ class DiscordRpcClient(
 
     fun reconnectNow() {
         val token = loadToken() ?: return
+        if (!latestSettings.discordRpcEnabled || latestSettings.offlineMode) {
+            _state.update { it.copy(statusMessage = "Aktifkan sakelar Discord RPC terlebih dahulu") }
+            return
+        }
+        reconnectAttempts = 0
         disconnect(clearStatus = "Menghubungkan ulang...")
-        connect(token)
+        startConnectFlow(token)
     }
 
     fun disconnect(clearStatus: String = "Terputus") {
         manualDisconnect = true
+        connGen.incrementAndGet()
+        connectJob?.cancel()
+        handshakeTimeoutJob?.cancel()
         reconnectJob?.cancel()
         heartbeatJob?.cancel()
         pushJob?.cancel()
@@ -186,62 +222,205 @@ class DiscordRpcClient(
         }
     }
 
-    private fun connect(token: String) {
+    private fun startConnectFlow(token: String) {
         manualDisconnect = false
+        val gen = connGen.incrementAndGet()
+        connectJob?.cancel()
+        handshakeTimeoutJob?.cancel()
         reconnectJob?.cancel()
         heartbeatJob?.cancel()
         runCatching { ws?.close(1000, "reconnect") }
         ws = null
         sequenceNum = null
 
-        _state.update { it.copy(connecting = true, connected = false, statusMessage = "Menghubungkan ke Discord...") }
+        _state.update { it.copy(connecting = true, connected = false, statusMessage = "Memverifikasi akun Discord...") }
+
+        connectJob = scope.launch {
+            // 1. Validate token fast (~300ms) via Discord REST `/users/@me` so invalid/expired tokens fail immediately!
+            val validation = validateTokenRest(token)
+            if (connGen.get() != gen || manualDisconnect) return@launch
+            when (validation) {
+                is TokenCheck.Invalid -> {
+                    _state.update {
+                        it.copy(
+                            connected = false,
+                            connecting = false,
+                            username = null,
+                            statusMessage = "Token Discord tidak valid/kedaluwarsa (${validation.code}). Putuskan akun lalu masuk ulang.",
+                        )
+                    }
+                    return@launch
+                }
+                is TokenCheck.Valid -> {
+                    verifiedUsername = validation.username
+                    _state.update {
+                        it.copy(
+                            username = validation.username ?: it.username,
+                            statusMessage = "Menghubungkan Gateway Discord...",
+                        )
+                    }
+                }
+                is TokenCheck.NetworkError -> {
+                    // Transient error or blocked REST — still attempt Gateway directly
+                    _state.update { it.copy(statusMessage = "Menghubungkan ke Discord...") }
+                }
+            }
+
+            openGatewaySocket(gen, token)
+        }
+    }
+
+    private sealed interface TokenCheck {
+        data class Valid(val username: String?) : TokenCheck
+        data class Invalid(val code: Int) : TokenCheck
+        data class NetworkError(val reason: String) : TokenCheck
+    }
+
+    private suspend fun validateTokenRest(token: String): TokenCheck {
+        val req = Request.Builder()
+            .url("https://discord.com/api/v9/users/@me")
+            .header("Authorization", token)
+            .header("User-Agent", DISCORD_UA)
+            .get()
+            .build()
+        return try {
+            apiHttp.executeCancellable(req).use { resp ->
+                when (resp.code) {
+                    in 200..299 -> {
+                        val raw = resp.body?.string().orEmpty()
+                        val uname = runCatching {
+                            val o = json.parseToJsonElement(raw).jsonObject
+                            o["global_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                                ?: o["username"]?.jsonPrimitive?.contentOrNull
+                        }.getOrNull()
+                        TokenCheck.Valid(uname)
+                    }
+                    401, 403 -> TokenCheck.Invalid(resp.code)
+                    else -> TokenCheck.NetworkError("HTTP ${resp.code}")
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            TokenCheck.NetworkError(e.message ?: "network")
+        }
+    }
+
+    private fun openGatewaySocket(gen: Long, token: String) {
+        if (connGen.get() != gen || manualDisconnect) return
+
+        // 15-second handshake watchdog guarantees UI NEVER hangs permanently on "Menghubungkan..."
+        handshakeTimeoutJob?.cancel()
+        handshakeTimeoutJob = scope.launch {
+            delay(15_000L)
+            if (connGen.get() == gen && !_state.value.connected && !manualDisconnect) {
+                runCatching { Log.w(TAG, "Discord Gateway handshake timed out (gen=$gen)") }
+                runCatching { ws?.close(1000, "handshake timeout") }
+                ws = null
+                _state.update {
+                    it.copy(
+                        connected = false,
+                        connecting = false,
+                        statusMessage = "Gateway Discord timeout. Mencoba ulang...",
+                    )
+                }
+                if (latestSettings.discordRpcEnabled && !latestSettings.offlineMode) {
+                    scheduleReconnect()
+                }
+            }
+        }
+
         val req = Request.Builder()
             .url(GATEWAY_URL)
             .header("User-Agent", DISCORD_UA)
             .build()
 
-        ws = apiHttp.newWebSocket(req, object : WebSocketListener() {
+        val socket = wsHttp.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (connGen.get() != gen) {
+                    webSocket.close(1000, "stale")
+                    return
+                }
+                runCatching { Log.d(TAG, "Discord Gateway socket opened (gen=$gen)") }
+            }
+
             override fun onMessage(webSocket: WebSocket, text: String) {
-                runCatching { handleGatewayPacket(webSocket, token, text) }
+                if (connGen.get() != gen) return
+                runCatching { handleGatewayPacket(gen, webSocket, token, text) }
+                    .onFailure { err ->
+                        runCatching { Log.w(TAG, "Discord packet error (len=${text.length}): ${err.message}") }
+                    }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (connGen.get() != gen) return
+                runCatching { Log.w(TAG, "Discord Gateway closing code=$code reason=$reason") }
+                runCatching { webSocket.close(code, reason) }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (ws !== webSocket) return
+                if (connGen.get() != gen) return
+                handshakeTimeoutJob?.cancel()
                 heartbeatJob?.cancel()
                 ws = null
                 val code = response?.code
-                val msg = if (code == 401 || code == 403) {
-                    "Token Discord tidak valid atau kedaluwarsa"
+                val invalidAuth = code == 401 || code == 403
+                val msg = if (invalidAuth) {
+                    "Token Discord ditolak (HTTP $code). Putuskan akun lalu masuk ulang."
                 } else {
-                    "Terputus dari Discord (${t.message?.take(40) ?: "jaringan"})"
+                    "Terputus dari Discord (${t.message?.take(45) ?: "jaringan"})"
                 }
+                runCatching { Log.w(TAG, "Discord Gateway failure code=$code err=${t.message}") }
                 _state.update { it.copy(connected = false, connecting = false, statusMessage = msg) }
-                if (!manualDisconnect && latestSettings.discordRpcEnabled && code != 401) {
+                if (!manualDisconnect && latestSettings.discordRpcEnabled && !latestSettings.offlineMode && !invalidAuth) {
                     scheduleReconnect()
                 }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (ws !== webSocket) return
+                if (connGen.get() != gen) return
+                handshakeTimeoutJob?.cancel()
                 heartbeatJob?.cancel()
                 ws = null
                 val invalidAuth = code == 4004
-                val status = if (invalidAuth) {
-                    "Token Discord ditolak (4004). Masuk ulang."
-                } else if (manualDisconnect) {
-                    _state.value.statusMessage
-                } else {
-                    "Koneksi Discord ditutup ($code)"
+                val status = when {
+                    invalidAuth -> "Token Discord ditolak (4004). Putuskan akun lalu masuk ulang."
+                    manualDisconnect -> _state.value.statusMessage
+                    else -> "Koneksi Discord ditutup ($code)"
                 }
+                runCatching { Log.w(TAG, "Discord Gateway closed code=$code reason=$reason") }
                 _state.update { it.copy(connected = false, connecting = false, statusMessage = status) }
-                if (!manualDisconnect && !invalidAuth && latestSettings.discordRpcEnabled) {
+                if (!manualDisconnect && !invalidAuth && latestSettings.discordRpcEnabled && !latestSettings.offlineMode) {
                     scheduleReconnect()
                 }
             }
         })
+        if (connGen.get() == gen) {
+            ws = socket
+        } else {
+            socket.close(1000, "superseded")
+        }
     }
 
-    private fun handleGatewayPacket(webSocket: WebSocket, token: String, raw: String) {
+    private fun handleGatewayPacket(gen: Long, webSocket: WebSocket, token: String, raw: String) {
+        // Fast-path for potentially multi-MB READY dispatches so we never OOM or lag parsing 100+ guild JSON trees!
+        if (raw.length > 64_000 && raw.contains("\"t\":\"READY\"")) {
+            val seq = Regex(""""s"\s*:\s*(\d+)""").find(raw)?.groupValues?.get(1)?.toLongOrNull()
+            if (seq != null) sequenceNum = seq
+            val uname = verifiedUsername
+                ?: Regex(""""global_name"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.get(1)
+                ?: Regex(""""username"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.get(1)
+            onGatewayReady(uname)
+            return
+        }
+
+        // Ignore huge non-READY dispatches (e.g. GUILD_CREATE, READY_SUPPLEMENTAL) without full DOM parse
+        if (raw.length > 64_000 && raw.contains("\"op\":0")) {
+            val seq = Regex(""""s"\s*:\s*(\d+)""").find(raw)?.groupValues?.get(1)?.toLongOrNull()
+            if (seq != null) sequenceNum = seq
+            return
+        }
+
         val obj = json.parseToJsonElement(raw).jsonObject
         obj["s"]?.jsonPrimitive?.longOrNull?.let { sequenceNum = it }
         val op = obj["op"]?.jsonPrimitive?.intOrNull ?: return
@@ -250,43 +429,50 @@ class DiscordRpcClient(
         when (op) {
             10 -> { // HELLO
                 val intervalMs = obj["d"]?.jsonObject?.get("heartbeat_interval")?.jsonPrimitive?.longOrNull ?: 41_250L
-                startHeartbeat(webSocket, intervalMs)
+                runCatching { Log.d(TAG, "Discord HELLO received interval=${intervalMs}ms") }
+                startHeartbeat(gen, webSocket, intervalMs)
                 sendIdentify(webSocket, token)
             }
             0 -> { // DISPATCH
                 if (eventName == "READY") {
-                    reconnectAttempts = 0
                     val userObj = obj["d"]?.jsonObject?.get("user")?.jsonObject
                     val uname = userObj?.get("global_name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                         ?: userObj?.get("username")?.jsonPrimitive?.contentOrNull
-                    _state.update {
-                        it.copy(
-                            connected = true,
-                            connecting = false,
-                            username = uname,
-                            statusMessage = if (uname != null) "Terhubung sebagai $uname" else "Terhubung ke Discord",
-                        )
-                    }
-                    schedulePresencePush(delayMs = 200L)
+                        ?: verifiedUsername
+                    onGatewayReady(uname)
                 }
             }
             1 -> { // Heartbeat request
                 sendHeartbeat(webSocket)
             }
-            7, 9 -> { // Reconnect / Invalid session
+            7, 9 -> { // Reconnect / Invalid session -> close cleanly, onClosed triggers single reconnect
+                runCatching { Log.w(TAG, "Discord Gateway requested reconnect (op=$op)") }
                 runCatching { webSocket.close(1000, "reconnecting") }
-                if (!manualDisconnect && latestSettings.discordRpcEnabled) {
-                    scheduleReconnect()
-                }
             }
         }
     }
 
-    private fun startHeartbeat(webSocket: WebSocket, intervalMs: Long) {
+    private fun onGatewayReady(username: String?) {
+        handshakeTimeoutJob?.cancel()
+        reconnectAttempts = 0
+        val display = username ?: verifiedUsername
+        runCatching { Log.d(TAG, "Discord READY! user=$display") }
+        _state.update {
+            it.copy(
+                connected = true,
+                connecting = false,
+                username = display,
+                statusMessage = if (!display.isNullOrBlank()) "Terhubung sebagai $display" else "Terhubung ke Discord",
+            )
+        }
+        schedulePresencePush(delayMs = 250L)
+    }
+
+    private fun startHeartbeat(gen: Long, webSocket: WebSocket, intervalMs: Long) {
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
             delay((intervalMs / 2L).coerceIn(2_000L, 15_000L))
-            while (isActive && ws === webSocket) {
+            while (isActive && connGen.get() == gen) {
                 sendHeartbeat(webSocket)
                 delay(intervalMs.coerceAtLeast(10_000L))
             }
@@ -307,7 +493,8 @@ class DiscordRpcClient(
             put("op", 2)
             put("d", buildJsonObject {
                 put("token", token)
-                put("capabilities", 65)
+                put("capabilities", 16381)
+                put("large_threshold", 50)
                 put("properties", buildJsonObject {
                     put("os", "Android")
                     put("browser", "Discord Android")
@@ -332,8 +519,8 @@ class DiscordRpcClient(
             reconnectAttempts++
             delay(backoff)
             val token = loadToken() ?: return@launch
-            if (!manualDisconnect && latestSettings.discordRpcEnabled) {
-                connect(token)
+            if (!manualDisconnect && latestSettings.discordRpcEnabled && !latestSettings.offlineMode) {
+                startConnectFlow(token)
             }
         }
     }
@@ -342,7 +529,6 @@ class DiscordRpcClient(
         pushJob?.cancel()
         pushJob = scope.launch {
             delay(delayMs)
-            val activeWs = ws ?: return@launch
             if (!_state.value.connected) return@launch
 
             val snap = latestPresence
@@ -354,9 +540,13 @@ class DiscordRpcClient(
 
             val token = loadToken() ?: return@launch
             val coverUrl = snap.track.bestThumbUrl(544)
-            val resolvedAsset = if (!coverUrl.isNullOrBlank()) {
+            val resolvedAsset = if (!coverUrl.isNullOrBlank() && coverUrl.startsWith("http")) {
                 resolveExternalAsset(token, coverUrl)
             } else null
+
+            // Re-read current live WebSocket AFTER suspending external-assets resolution!
+            val liveWs = ws ?: return@launch
+            if (!_state.value.connected) return@launch
 
             val packet = buildPresencePayload(
                 snapshot = snap,
@@ -364,7 +554,7 @@ class DiscordRpcClient(
                 showButtons = settings.discordShowButtons,
                 resolvedLargeImage = resolvedAsset,
             )
-            activeWs.send(packet.toString())
+            liveWs.send(packet.toString())
         }
     }
 
@@ -414,11 +604,21 @@ class DiscordRpcClient(
         private const val KEY_TOKEN = "discord_token_b64_v1"
         const val APPLICATION_ID = "1521756469433991299"
         private const val GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
-        private const val DISCORD_UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/134.0 Mobile Safari/537.36"
+        private const val DISCORD_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.6998.135 Mobile Safari/537.36"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
-        internal fun sanitizeToken(raw: String): String =
-            raw.trim().trim('"', '\'', ' ')
+        internal fun sanitizeToken(raw: String): String {
+            var s = raw.replace("\\\"", "").trim().trim('"', '\'', ' ', '\n', '\r', '\t')
+            if (s.startsWith("authorization:", ignoreCase = true)) {
+                s = s.substring("authorization:".length).trim().trim('"', '\'', ' ')
+            }
+            if (s.startsWith("bearer ", ignoreCase = true)) {
+                s = s.substring("bearer ".length).trim().trim('"', '\'', ' ')
+            } else if (s.startsWith("bot ", ignoreCase = true)) {
+                s = s.substring("bot ".length).trim().trim('"', '\'', ' ')
+            }
+            return s.trim('"', '\'', ' ', '\n', '\r', '\t')
+        }
 
         /** Discord rejects activity strings shorter than 2 or longer than 128 characters. */
         internal fun normalizeDiscordField(text: String): String {

@@ -100,6 +100,11 @@ class AppContainer(context: Context) {
     }
 
     init {
+        proxyController.registerOnChanged {
+            httpClient.connectionPool.evictAll()
+            imageHttpClient.connectionPool.evictAll()
+            backgroundHttpClient.connectionPool.evictAll()
+        }
         playerController.attachJamHostBridge(
             onStateChange = { queue, idx, vid, posMs, playing ->
                 jamClient.sendHostState(queue, idx, vid, posMs, playing)
