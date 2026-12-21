@@ -186,36 +186,37 @@ object NotificationArtworkStyler {
     }
 
     private fun drawMinimalDMusicBadge(canvas: Canvas, accentInt: Int) {
-        val cx = SIZE / 2f
-        val cy = SIZE / 2f
         val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, 0f, SIZE.toFloat(), SIZE.toFloat(),
-                blendDark(accentInt, 0.52f),
-                Color.rgb(14, 12, 18),
+                Color.rgb(99, 102, 241),
+                Color.rgb(236, 72, 153),
                 Shader.TileMode.CLAMP,
             )
         }
         canvas.drawRect(0f, 0f, SIZE.toFloat(), SIZE.toFloat(), bg)
 
-        val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // Original D'Music 3 harmonic bars + D-arc monogram
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 14f
+            strokeWidth = SIZE * 0.07f
+            strokeCap = Paint.Cap.ROUND
             color = Color.WHITE
         }
-        canvas.drawCircle(cx, cy, SIZE * 0.28f, ring)
+        val cy = SIZE / 2f
+        canvas.drawLine(SIZE * 0.27f, cy - SIZE * 0.11f, SIZE * 0.27f, cy + SIZE * 0.11f, barPaint)
+        canvas.drawLine(SIZE * 0.39f, cy - SIZE * 0.21f, SIZE * 0.39f, cy + SIZE * 0.21f, barPaint)
+        canvas.drawLine(SIZE * 0.51f, cy - SIZE * 0.14f, SIZE * 0.51f, cy + SIZE * 0.14f, barPaint)
 
-        val play = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = Color.WHITE
+        val arc = Path().apply {
+            moveTo(SIZE * 0.60f, cy - SIZE * 0.21f)
+            cubicTo(
+                SIZE * 0.82f, cy - SIZE * 0.21f,
+                SIZE * 0.84f, cy + SIZE * 0.21f,
+                SIZE * 0.60f, cy + SIZE * 0.21f,
+            )
         }
-        val path = Path().apply {
-            moveTo(cx - SIZE * 0.08f, cy - SIZE * 0.13f)
-            lineTo(cx + SIZE * 0.14f, cy)
-            lineTo(cx - SIZE * 0.08f, cy + SIZE * 0.13f)
-            close()
-        }
-        canvas.drawPath(path, play)
+        canvas.drawPath(arc, barPaint)
     }
 
     private fun drawCenterCrop(canvas: Canvas, src: Bitmap, dest: RectF, paint: Paint) {

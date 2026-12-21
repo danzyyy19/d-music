@@ -489,6 +489,11 @@ class AppUpdater(
         const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
         val BUNDLED_CHANGELOG: String = """
+            v0.3.2-beta — Identitas Logo Orisinal D'Music & Kepatuhan Merek Dagang
+            • Mengganti ikon aplikasi (launcher), ikon README, dan badge notifikasi dengan emblem orisinal D'Music (3 bar gelombang harmonik + lengkung D bergradien Indigo-Violet-Rose) yang 100% bebas kemiripan merek dagang pihak ketiga
+            • Mengganti pilihan gaya logo menjadi 3 desain orisinal D'Music: D'Music Wave, D'Music Vinyl, dan D'Music Minimal
+            • Menambahkan disclaimer independen resmi di dalam aplikasi & README, serta dokumen PRIVACY.md dan NOTICE.md untuk kepatuhan penuh GPL-3.0
+
             v0.3.1-beta — Scroll 60/120fps, Hapus File Offline & Backup Histori Otomatis
             • Menghilangkan recomposition 30x/detik di seluruh layar saat musik diputar (scroll Setelan, Beranda, Jelajah, Cari, Koleksi super mulus)
             • Optimasi latar belakang Kawarp dengan drawWithCache + contentType & cache asset tema di Setelan

@@ -694,8 +694,8 @@ fun SettingsAndThemesScreen(
             }
         }
 
-        // 10. Clean Copyright Footer
-        item(key = "copyright_footer") {
+        // 10. Clean Copyright & Legal Disclaimer Footer
+        item(key = "copyright_footer", contentType = "footer") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -704,15 +704,22 @@ fun SettingsAndThemesScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "D'Music v$currentVersion",
+                    text = "D'Music v$currentVersion · GPL-3.0",
                     color = visuals.textDim,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
-                    text = "Copyright © 2026 danzyyy · All rights reserved",
+                    text = "Copyright © 2026 danzyyy",
                     color = visuals.textFaint,
                     fontSize = 11.sp,
+                )
+                Text(
+                    text = "Klien open-source independen. Tidak berafiliasi dengan Google LLC atau YouTube.",
+                    color = visuals.textFaint.copy(alpha = 0.8f),
+                    fontSize = 10.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 24.dp),
                 )
                 Text(
                     text = "github.com/danzyyy19/d-music",

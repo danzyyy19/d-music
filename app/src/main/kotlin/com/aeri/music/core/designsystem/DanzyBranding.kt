@@ -66,8 +66,8 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Custom vector brand mark supporting both the signature Danzy Wave emblem
- * and the iconic YouTube Music-style circular play ring.
+ * 100% original D'Music vector brand marks (D'Music Wave, D'Music Vinyl, D'Music Minimal) —
+ * completely distinct from any third-party trademarked music service logo.
  */
 @Composable
 fun DanzyBrandLogo(
@@ -82,56 +82,72 @@ fun DanzyBrandLogo(
         val r = minOf(w, h) / 2f
         val center = Offset(w / 2f, h / 2f)
 
+        fun drawDWaveMark(strokeColor: Color) {
+            val barW = w * 0.088f
+            val bars = listOf(0.26f to 0.24f, 0.40f to 0.48f, 0.54f to 0.34f)
+            bars.forEach { (xFrac, hFrac) ->
+                val bh = h * hFrac
+                drawRoundRect(
+                    color = strokeColor,
+                    topLeft = Offset(w * xFrac - barW / 2f, center.y - bh / 2f),
+                    size = Size(barW, bh),
+                    cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                )
+            }
+            val arc = Path().apply {
+                moveTo(w * 0.63f, center.y - h * 0.23f)
+                cubicTo(
+                    w * 0.84f, center.y - h * 0.23f,
+                    w * 0.86f, center.y + h * 0.23f,
+                    w * 0.63f, center.y + h * 0.23f,
+                )
+            }
+            drawPath(
+                path = arc,
+                color = strokeColor,
+                style = Stroke(width = w * 0.095f, cap = StrokeCap.Round),
+            )
+        }
+
         when (style) {
-            LogoStyle.YouTubeMusic -> {
-                // Iconic red disc + crisp white inner ring + play triangle
+            LogoStyle.Danzy -> {
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        listOf(Color(0xFF6366F1), Color(0xFF8B5CF6), Color(0xFFEC4899))
+                    ),
+                    cornerRadius = CornerRadius(r * 0.56f, r * 0.56f),
+                )
+                drawDWaveMark(Color.White)
+            }
+            LogoStyle.VinylEmblem -> {
                 drawCircle(
-                    brush = Brush.linearGradient(listOf(Color(0xFFFF0033), Color(0xFFD9002B))),
+                    brush = Brush.radialGradient(
+                        listOf(Color(0xFF1F1C2E), Color(0xFF0E0C16)),
+                        center = center,
+                        radius = r,
+                    ),
                     radius = r,
                     center = center,
                 )
                 drawCircle(
-                    color = Color.White,
-                    radius = r * 0.68f,
+                    brush = Brush.sweepGradient(listOf(Color(0xFF6366F1), Color(0xFFEC4899), accent, Color(0xFF6366F1))),
+                    radius = r * 0.88f,
                     center = center,
-                    style = Stroke(width = r * 0.11f),
+                    style = Stroke(width = r * 0.10f),
                 )
-                val tri = Path().apply {
-                    moveTo(center.x - r * 0.19f, center.y - r * 0.30f)
-                    lineTo(center.x + r * 0.34f, center.y)
-                    lineTo(center.x - r * 0.19f, center.y + r * 0.30f)
-                    close()
-                }
-                drawPath(tri, color = Color.White)
+                drawDWaveMark(Color.White)
             }
-            LogoStyle.Danzy -> {
-                // Rounded vibrant Danzy gradient emblem with stylized wave + play icon
+            LogoStyle.MinimalMono -> {
                 drawRoundRect(
-                    brush = Brush.linearGradient(
-                        listOf(accent, Color(0xFFE6194B), Color(0xFF7C3AED))
-                    ),
+                    color = accent.copy(alpha = 0.16f),
                     cornerRadius = CornerRadius(r * 0.56f, r * 0.56f),
                 )
-                // 3 sleek sound wave bars on left + play triangle on right
-                val barW = w * 0.085f
-                val heights = listOf(0.28f, 0.48f, 0.34f)
-                heights.forEachIndexed { idx, frac ->
-                    val bx = w * (0.22f + idx * 0.13f)
-                    val bh = h * frac
-                    drawRoundRect(
-                        color = Color.White.copy(alpha = 0.94f),
-                        topLeft = Offset(bx, center.y - bh / 2f),
-                        size = Size(barW, bh),
-                        cornerRadius = CornerRadius(barW / 2f, barW / 2f),
-                    )
-                }
-                val tri = Path().apply {
-                    moveTo(w * 0.62f, center.y - h * 0.21f)
-                    lineTo(w * 0.84f, center.y)
-                    lineTo(w * 0.62f, center.y + h * 0.21f)
-                    close()
-                }
-                drawPath(tri, color = Color.White)
+                drawRoundRect(
+                    color = accent.copy(alpha = 0.85f),
+                    cornerRadius = CornerRadius(r * 0.56f, r * 0.56f),
+                    style = Stroke(width = r * 0.09f),
+                )
+                drawDWaveMark(accent)
             }
         }
     }

@@ -20,6 +20,7 @@
     <a href="#usage">Usage</a> ·
     <a href="#building-from-source">Build from source</a> ·
     <a href="CHANGELOG.md">Changelog</a> ·
+    <a href="PRIVACY.md">Privacy</a> ·
     <a href="https://saweria.co/danzyyy19">Saweria</a>
   </p>
 </div>
@@ -107,7 +108,7 @@ Most unofficial YouTube Music clients on mobile wrap the web player inside a hea
 ### 30 Themes & Deep Customization
 - **Visual Theme Gallery (30 themes):** Browse all 30 built-in presets with real preview cards, search, and category filters (`Semua`, `Animasi`, `Vinyl`, `Minimal`, `Cover`) — including `D'Music`, `Apple Music`, `Apple Music Refine`, `Material 3`, `Spicy`, `Spinning Record`, `reCover`, `Expressive`, and more.
 - **4 Appearance Modes:** **Follow System**, **Dark**, **Light**, and **Match Song** (dynamic ambient palette extracted live from the current album cover).
-- **Typography & Look:** 10 selectable fonts configurable **separately for App/System UI and Lyrics**, lyric weight & alignment, Logo style (`D'Music Wave` or `YT Music Ring`), custom Home Banner (Dynamic Album, curated gradients, or Gallery photo), **4 Wave Seekbar styles**, and **5 Live Music Visualizer styles**.
+- **Typography & Look:** 10 selectable fonts configurable **separately for App/System UI and Lyrics**, lyric weight & alignment, **3 original D'Music emblem styles** (`D'Music Wave`, `D'Music Vinyl`, `D'Music Minimal`), custom Home Banner (Dynamic Album, curated gradients, or Gallery photo), **4 Wave Seekbar styles**, and **5 Live Music Visualizer styles**.
 
 ### Complete Offline Music Manager
 - **True offline audio + karaoke lyrics:** Download any song, album, or playlist in original `.m4a` (AAC) or `.opus` alongside local album artwork and complete `.lyrics.json` / `.lrc` files containing word timings, **Romanji**, and your **selected Translation language**.
@@ -256,13 +257,14 @@ Tagged releases (`v*`) automatically build and publish release APKs with full re
   D'Music intentionally validates `MUSIC_VIDEO_TYPE_OMV`, artist identity, title variants, and duration so it will not substitute an unofficial fan upload, cover, or 1-minute short promo trailer when switching from an official song to Video mode.
 - **Does Google Sign-In stay logged in after updating the APK?**
   Yes. Credentials are stored persistently in app-private encrypted storage (`SessionVault`) and survive in-place APK upgrades.
-- **Disclaimer:** D'Music is an independent unofficial YouTube Music client. Upstream changes to YouTube Music or third-party lyrics APIs may affect playback or lyrics availability.
+- **Privacy & Telemetry:** D'Music collects zero analytics or telemetry — see [PRIVACY.md](PRIVACY.md) for every service it connects to.
+- **Legal & Trademark Disclaimer:** D'Music is an independent, non-commercial, open-source project licensed under GPL-3.0. It is **not affiliated with, endorsed by, or sponsored by Google LLC, YouTube, Apple Inc., or Spotify AB**. All trademarks, music recordings, and artwork belong to their respective owners. See [NOTICE.md](NOTICE.md) for complete third-party open-source attributions.
 
 ---
 
 ## Support Developer
 
-Jika kamu suka dengan **D'Music** dan ingin mendukung pengembangan fitur baru serta pemeliharaan aplikasi ini, kamu bisa traktir kopi melalui Saweria:
+Jika kamu suka dengan **D'Music** dan ingin mendukung pengembangan fitur baru serta pemeliharaan aplikasi ini (donasi sukarela — aplikasi ini 100% gratis, bebas iklan, dan open-source):
 
 <p align="left">
   <a href="https://saweria.co/danzyyy19">

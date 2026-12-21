@@ -4,6 +4,15 @@ Semua perubahan penting pada **D'Music** dicatat di sini. Setiap rilis di halama
 
 ---
 
+## [v0.3.2-beta] - 2026-12-21
+
+### Identitas Visual & Kepatuhan Open-Source
+- Mengganti seluruh ikon launcher, badge notifikasi minimalis, dan ikon README dengan emblem orisinal **D'Music** (gelombang harmonik + lengkung huruf D, gradien Indigo–Violet–Rose) agar 100% bebas kemiripan merek dagang pihak ketiga.
+- Mengganti pilihan `LogoStyle` menjadi 3 gaya orisinal: **D'Music Wave**, **D'Music Vinyl**, dan **D'Music Minimal**.
+- Menambahkan disclaimer non-afiliasi resmi di aplikasi & README, `PRIVACY.md`, dan `NOTICE.md`.
+
+---
+
 ## [v0.3.1-beta] - 2026-12-21
 
 ### Optimasi Performa

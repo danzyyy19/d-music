@@ -35,7 +35,8 @@ enum class AppLanguage(val code: String, val label: String, val gl: String) {
 
 enum class LogoStyle(val label: String) {
     Danzy("D'Music Wave"),
-    YouTubeMusic("YT Music Ring"),
+    VinylEmblem("D'Music Vinyl"),
+    MinimalMono("D'Music Minimal"),
 }
 
 enum class AppFontChoice(val label: String, val fontKey: String) {
