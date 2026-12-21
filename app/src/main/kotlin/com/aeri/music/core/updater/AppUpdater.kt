@@ -437,7 +437,7 @@ class AppUpdater(
 
     private fun fetchLatestRelease(): ReleaseInfo? {
         val req = Request.Builder()
-            .url("https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=5")
+            .url("https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=10")
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "DMusicAndroid/$currentVersion")
             .get()
@@ -446,18 +446,25 @@ class AppUpdater(
             if (resp.code == 404) return null
             if (!resp.isSuccessful) error("GitHub API HTTP ${resp.code}")
             val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonArray
-            val firstNonDraft = arr.firstOrNull { el ->
-                el.jsonObject["draft"]?.jsonPrimitive?.booleanOrNull != true
-            }?.jsonObject ?: return null
+            val candidates = arr.mapNotNull { el ->
+                val obj = el.jsonObject
+                if (obj["draft"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
+                val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                tag to obj
+            }
+            // Always pick the highest semantic version among all non-draft releases (never rely solely on API order!)
+            val (_, bestObj) = candidates.reduceOrNull { best, cur ->
+                if (isNewerVersion(cur.first, best.first)) cur else best
+            } ?: return null
 
-            val tag = firstNonDraft["tag_name"]?.jsonPrimitive?.contentOrNull ?: return null
-            val name = firstNonDraft["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: tag
-            val body = firstNonDraft["body"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-            val htmlUrl = firstNonDraft["html_url"]?.jsonPrimitive?.contentOrNull ?: RELEASES_PAGE
-            val published = firstNonDraft["published_at"]?.jsonPrimitive?.contentOrNull.orEmpty().take(10)
-            val prerelease = firstNonDraft["prerelease"]?.jsonPrimitive?.booleanOrNull ?: false
+            val tag = bestObj["tag_name"]?.jsonPrimitive?.contentOrNull ?: return null
+            val name = bestObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: tag
+            val body = bestObj["body"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+            val htmlUrl = bestObj["html_url"]?.jsonPrimitive?.contentOrNull ?: RELEASES_PAGE
+            val published = bestObj["published_at"]?.jsonPrimitive?.contentOrNull.orEmpty().take(10)
+            val prerelease = bestObj["prerelease"]?.jsonPrimitive?.booleanOrNull ?: false
 
-            val apkAsset = firstNonDraft["assets"]?.jsonArray
+            val apkAsset = bestObj["assets"]?.jsonArray
                 ?.mapNotNull { it.jsonObject }
                 ?.firstOrNull { a ->
                     a["name"]?.jsonPrimitive?.contentOrNull?.endsWith(".apk", ignoreCase = true) == true
