@@ -252,6 +252,7 @@ private fun AeriMusicRoot(vm: AeriAppViewModel) {
                         if (playback.currentTrack != null && !nowPlayingOpen) {
                             FloatingMiniPlayer(
                                 state = playback,
+                                positionMsFlow = vm.playbackPositionMs,
                                 onOpenNowPlaying = { nowPlayingOpen = true },
                                 onTogglePlayPause = vm.container.playerController::togglePlayPause,
                                 onSkipNext = vm.container.playerController::skipNext,
@@ -468,6 +469,7 @@ private fun AeriMusicRoot(vm: AeriAppViewModel) {
                 val curId = playback.currentTrack?.id
                 NowPlayingScreen(
                     state = playback,
+                    positionMsFlow = vm.playbackPositionMs,
                     settings = settings,
                     exoPlayer = vm.container.playerController.getExoPlayer(),
                     isDownloaded = curId != null && downloads.any { it.track.id == curId },

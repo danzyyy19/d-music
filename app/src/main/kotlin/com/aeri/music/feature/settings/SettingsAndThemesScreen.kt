@@ -249,6 +249,7 @@ fun SettingsAndThemesScreen(
     }
 
     val totalMb = remember(downloads) { downloads.sumOf { it.sizeBytes } / (1024f * 1024f) }
+    val previewThemes = remember(themes) { themes.take(10) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -256,7 +257,7 @@ fun SettingsAndThemesScreen(
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Header
-        item(key = "header") {
+        item(key = "header", contentType = "header") {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -280,7 +281,7 @@ fun SettingsAndThemesScreen(
         }
 
         // 1. Account
-        item(key = "account") {
+        item(key = "account", contentType = "group") {
             SettingsGroup(title = "Akun") {
                 Row(
                     modifier = Modifier
@@ -341,7 +342,7 @@ fun SettingsAndThemesScreen(
         }
 
         // 2. Theme Carousel + Appearance Group
-        item(key = "appearance") {
+        item(key = "appearance", contentType = "appearance") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -362,7 +363,7 @@ fun SettingsAndThemesScreen(
                 }
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(themes.take(10), key = { it.id }) { theme ->
+                    items(previewThemes, key = { it.id }, contentType = { "theme_card" }) { theme ->
                         ThemePresetCard(
                             preset = theme,
                             selected = theme.id == settings.themeId,
@@ -406,7 +407,7 @@ fun SettingsAndThemesScreen(
         }
 
         // 3. Language
-        item(key = "language") {
+        item(key = "language", contentType = "group") {
             SettingsGroup(title = "Bahasa & wilayah") {
                 NavRow(Icons.Rounded.Language, "Bahasa aplikasi", settings.appLanguage.label) {
                     activePicker = ActiveSettingsPicker.AppLanguage
@@ -415,7 +416,7 @@ fun SettingsAndThemesScreen(
         }
 
         // 4. Lyrics & Translation
-        item(key = "lyrics") {
+        item(key = "lyrics", contentType = "group") {
             SettingsGroup(title = "Lirik & karaoke") {
                 NavRow(Icons.Rounded.Lyrics, "Model tampilan lirik", settings.lyricDisplayMode.label) {
                     activePicker = ActiveSettingsPicker.LyricMode
@@ -488,7 +489,7 @@ fun SettingsAndThemesScreen(
         }
 
         // 5. Audio & Equalizer
-        item(key = "audio") {
+        item(key = "audio", contentType = "group") {
             SettingsGroup(title = "Audio & equalizer") {
                 NavRow(
                     icon = Icons.Rounded.Equalizer,
@@ -523,7 +524,7 @@ fun SettingsAndThemesScreen(
         }
 
         // 6. Playback & Media Notification
-        item(key = "playback") {
+        item(key = "playback", contentType = "group") {
             SettingsGroup(title = "Pemutaran & notifikasi") {
                 NavRow(
                     icon = Icons.Rounded.Notifications,
@@ -546,7 +547,7 @@ fun SettingsAndThemesScreen(
         }
 
         // 7. Offline & Storage
-        item(key = "offline") {
+        item(key = "offline", contentType = "group") {
             SettingsGroup(title = "Offline & penyimpanan") {
                 SwitchRow("Mode offline", "Putar lagu & lirik lokal tanpa internet", settings.offlineMode, onSetOfflineMode)
                 GroupDivider()
@@ -608,7 +609,7 @@ fun SettingsAndThemesScreen(
         }
 
         // 8. Connections (Jam & Scrobbling)
-        item(key = "connections") {
+        item(key = "connections", contentType = "group") {
             SettingsGroup(title = "Koneksi & sosial") {
                 NavRow(
                     icon = Icons.Rounded.Groups,
@@ -629,7 +630,7 @@ fun SettingsAndThemesScreen(
         }
 
         // 9. About & GitHub Auto-Updates
-        item(key = "about_updates") {
+        item(key = "about_updates", contentType = "group") {
             SettingsGroup(title = "Tentang & pembaruan") {
                 SwitchRow(
                     "Periksa pembaruan otomatis",
@@ -1956,16 +1957,19 @@ fun TranslationLanguagePickerDialog(
 
 // ------------------------------------------------------------------ Unslopped Theme Gallery
 
+@Volatile
+private var cachedThemeCoverAssetIds: Set<String>? = null
+
 @Composable
 private fun rememberAvailableThemeCovers(): Set<String> {
     val ctx = LocalContext.current
     return remember {
-        runCatching {
+        cachedThemeCoverAssetIds ?: runCatching {
             ctx.assets.list("themes/covers")
                 ?.map { it.substringBeforeLast('.') }
                 ?.toSet()
                 .orEmpty()
-        }.getOrDefault(emptySet())
+        }.getOrDefault(emptySet()).also { cachedThemeCoverAssetIds = it }
     }
 }
 

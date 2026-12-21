@@ -368,5 +368,9 @@ class YtmParityTest {
         assertEquals(45_000_000L, YtmParser.parsePlaysCount("45M plays"))
         assertEquals(12_000_000L, YtmParser.parsePlaysCount("12 jt kali diputar"))
         assertEquals(850_000L, YtmParser.parsePlaysCount("850K views"))
+
+        assertTrue(com.aeri.music.core.updater.AppUpdater.isNewerVersion("v0.3.1-beta", "0.3-beta"))
+        assertTrue(com.aeri.music.core.updater.AppUpdater.isNewerVersion("v0.3-beta", "0.2-beta"))
+        assertFalse(com.aeri.music.core.updater.AppUpdater.isNewerVersion("v0.3.1-beta", "0.3.1-beta"))
     }
 }

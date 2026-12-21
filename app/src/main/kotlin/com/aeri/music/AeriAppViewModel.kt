@@ -96,6 +96,7 @@ class AeriAppViewModel(val container: AppContainer) : ViewModel() {
         UserSettings(),
     )
     val playbackState = container.playerController.state
+    val playbackPositionMs = container.playerController.positionMs
     val session = container.ytmApi.session
     val jamState = container.jamClient.state
     val downloads = container.downloadManager.downloads

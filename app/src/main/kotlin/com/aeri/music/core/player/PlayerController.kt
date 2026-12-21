@@ -129,6 +129,13 @@ class PlayerController(
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
+    /**
+     * High-frequency 30Hz playback position stream decoupled from [state] so scrolling Settings/Home/Browse
+     * never triggers 30fps root recompositions while music is playing!
+     */
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+
     private val _notificationMetadata = MutableStateFlow<MediaMetadata?>(null)
     val notificationMetadata: StateFlow<MediaMetadata?> = _notificationMetadata.asStateFlow()
     private var notifMetaJob: Job? = null
@@ -379,7 +386,7 @@ class PlayerController(
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceIn(0L, _state.value.durationMs.coerceAtLeast(0L))
         exoPlayer?.seekTo(clamped)
-        _state.update { it.copy(positionMs = clamped) }
+        _positionMs.value = clamped
     }
 
     fun skipNext() {
@@ -638,6 +645,7 @@ class PlayerController(
         scrobbledCurrent = false
         crossfadeTriggered = false
 
+        _positionMs.value = startAtMs
         _state.update {
             it.copy(
                 currentIndex = index,
@@ -970,7 +978,10 @@ class PlayerController(
                     }
 
                     p.volume = (baseGain * volumeMul).coerceIn(0.02f, 1.0f)
-                    _state.update { it.copy(positionMs = pos, durationMs = dur, sleepRemainingSec = sleepRemSec) }
+                    _positionMs.value = pos
+                    if (dur != st.durationMs || sleepRemSec != st.sleepRemainingSec) {
+                        _state.update { it.copy(durationMs = dur, sleepRemainingSec = sleepRemSec) }
+                    }
                 }
                 delay(if (exoPlayer?.isPlaying == true) 33L else 250L)
             }

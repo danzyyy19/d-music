@@ -4,6 +4,15 @@ Semua perubahan penting pada **D'Music** dicatat di sini. Setiap rilis di halama
 
 ---
 
+## [v0.3.1-beta] - 2026-12-21
+
+### Optimasi Performa
+- Memisahkan aliran `positionMs` (30Hz) dari `PlaybackUiState` global sehingga halaman **Setelan**, **Beranda**, **Jelajah**, **Cari**, dan **Koleksi** tidak lagi mengalami recomposition 30x/detik saat musik diputar.
+- Mengoptimalkan `AeriAnimatedBackdrop` dengan `Modifier.drawWithCache` & caching `ShaderBrush` (zero-allocation saat scroll).
+- Menambahkan `contentType` pada seluruh item `LazyColumn`/`LazyRow` Setelan serta cache pemindaian cover tema.
+
+---
+
 ## [v0.3-beta] - 2026-12-21
 
 ### Fitur Baru

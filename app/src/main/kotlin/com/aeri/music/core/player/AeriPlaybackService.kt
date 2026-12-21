@@ -169,8 +169,8 @@ class AeriPlaybackService : MediaSessionService() {
                     CMD_LIKE -> controller.toggleLikeCurrent()
                     CMD_SHUFFLE -> controller.toggleShuffle()
                     CMD_REPEAT -> controller.cycleRepeatMode()
-                    CMD_REWIND_10 -> controller.seekTo((controller.state.value.positionMs - 10_000L).coerceAtLeast(0L))
-                    CMD_FORWARD_10 -> controller.seekTo(controller.state.value.positionMs + 10_000L)
+                    CMD_REWIND_10 -> controller.seekTo((controller.positionMs.value - 10_000L).coerceAtLeast(0L))
+                    CMD_FORWARD_10 -> controller.seekTo(controller.positionMs.value + 10_000L)
                     CMD_STOP_CLOSE -> {
                         exo.pause()
                         exo.stop()

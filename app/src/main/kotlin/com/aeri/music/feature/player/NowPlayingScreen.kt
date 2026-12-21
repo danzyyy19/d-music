@@ -101,10 +101,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.flow.StateFlow
 import com.aeri.music.core.designsystem.AeriAnimatedBackdrop
 import com.aeri.music.core.designsystem.CoverFrameStyle
 import com.aeri.music.core.designsystem.CoverShape
@@ -131,6 +133,7 @@ enum class NowPlayingTab(val label: String) {
 @Composable
 fun FloatingMiniPlayer(
     state: PlaybackUiState,
+    positionMsFlow: StateFlow<Long>,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -139,7 +142,6 @@ fun FloatingMiniPlayer(
     val track = state.currentTrack ?: return
     val visuals = LocalAeriVisuals.current
     val radius = visuals.preset.panelRadiusDp.coerceIn(12f, 22f).dp
-    val progress = if (state.durationMs > 0L) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
 
     Surface(
         modifier = modifier
@@ -202,10 +204,10 @@ fun FloatingMiniPlayer(
                     Icon(Icons.Rounded.SkipNext, "Next", tint = visuals.text.copy(alpha = 0.88f), modifier = Modifier.size(26.dp))
                 }
             }
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth().height(2.5.dp),
-                color = visuals.accent,
+            MiniPlayerProgressBar(
+                positionMsFlow = positionMsFlow,
+                durationMs = state.durationMs,
+                accent = visuals.accent,
                 trackColor = visuals.text.copy(alpha = 0.12f),
             )
         }
@@ -213,8 +215,26 @@ fun FloatingMiniPlayer(
 }
 
 @Composable
+private fun MiniPlayerProgressBar(
+    positionMsFlow: StateFlow<Long>,
+    durationMs: Long,
+    accent: Color,
+    trackColor: Color,
+) {
+    val posMs by positionMsFlow.collectAsStateWithLifecycle()
+    val progress = if (durationMs > 0L) (posMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+    LinearProgressIndicator(
+        progress = { progress },
+        modifier = Modifier.fillMaxWidth().height(2.5.dp),
+        color = accent,
+        trackColor = trackColor,
+    )
+}
+
+@Composable
 fun NowPlayingScreen(
     state: PlaybackUiState,
+    positionMsFlow: StateFlow<Long>,
     settings: UserSettings,
     exoPlayer: ExoPlayer?,
     isDownloaded: Boolean,
@@ -253,6 +273,7 @@ fun NowPlayingScreen(
 ) {
     val visuals = LocalAeriVisuals.current
     val track = state.currentTrack ?: return
+    val livePositionMs by positionMsFlow.collectAsStateWithLifecycle()
     var activeTab by remember { mutableStateOf(NowPlayingTab.Player) }
     var fullscreenKaraoke by remember { mutableStateOf(false) }
     var showEqDialog by remember { mutableStateOf(false) }
@@ -331,7 +352,7 @@ fun NowPlayingScreen(
             }
 
             if (activeTab != NowPlayingTab.Player && !(activeTab == NowPlayingTab.Lyrics && fullscreenKaraoke)) {
-                val miniProgress = if (state.durationMs > 0L) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
+                val miniProgress = if (state.durationMs > 0L) (livePositionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -354,7 +375,7 @@ fun NowPlayingScreen(
                             Text(track.artistLine, color = Color.White.copy(alpha = 0.68f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Text(
-                            text = "${formatMs(state.positionMs)} / ${formatMs(state.durationMs)}",
+                            text = "${formatMs(livePositionMs)} / ${formatMs(state.durationMs)}",
                             color = Color.White.copy(alpha = 0.52f),
                             fontSize = 11.sp,
                         )
@@ -398,6 +419,7 @@ fun NowPlayingScreen(
                 when (tab) {
                     NowPlayingTab.Player -> PlayerMainPane(
                         state = state,
+                        positionMs = livePositionMs,
                         settings = settings,
                         exoPlayer = exoPlayer,
                         isDownloaded = isDownloaded,
@@ -423,7 +445,7 @@ fun NowPlayingScreen(
                     NowPlayingTab.Lyrics -> KaraokeLyricsView(
                         bundle = state.lyricsBundle,
                         selectedSourceIndex = state.selectedLyricIndex,
-                        positionMs = state.positionMs,
+                        positionMs = livePositionMs,
                         isPlaying = state.isPlaying,
                         fullscreenMode = fullscreenKaraoke,
                         settings = settings,
@@ -504,6 +526,7 @@ fun NowPlayingScreen(
 @Composable
 private fun PlayerMainPane(
     state: PlaybackUiState,
+    positionMs: Long,
     settings: UserSettings,
     exoPlayer: ExoPlayer?,
     isDownloaded: Boolean,
@@ -534,7 +557,7 @@ private fun PlayerMainPane(
     var scrubbing by remember { mutableStateOf(false) }
     var scrubValue by remember { mutableFloatStateOf(0f) }
     val duration = state.durationMs.coerceAtLeast(1L)
-    val sliderPos = if (scrubbing) scrubValue else (state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
+    val sliderPos = if (scrubbing) scrubValue else (positionMs.toFloat() / duration).coerceIn(0f, 1f)
 
     // Apple Music / Aeri style gentle scale down when paused
     val artScale by animateFloatAsState(
@@ -888,7 +911,7 @@ private fun PlayerMainPane(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val shownMs = if (scrubbing) (scrubValue * duration).toLong() else state.positionMs
+                val shownMs = if (scrubbing) (scrubValue * duration).toLong() else positionMs
                 Text(formatMs(shownMs), color = Color.White.copy(alpha = 0.68f), fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 if (state.loopAMs != null) {
                     val abLabel = if (state.loopBMs != null) {

@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -209,16 +210,49 @@ fun AeriAnimatedBackdrop(
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && mode == BackdropMode.Kawarp) {
                     val shader = remember { RuntimeShader(KAWARP_AGSL) }
-                    Canvas(Modifier.fillMaxSize()) {
-                        shader.setFloatUniform("uRes", size.width, size.height)
-                        shader.setFloatUniform("uTime", phase * 3.0f)
-                        shader.setFloatUniform("uColor1", c1.red, c1.green, c1.blue, 1f)
-                        shader.setFloatUniform("uColor2", c2.red, c2.green, c2.blue, 1f)
-                        shader.setFloatUniform("uColor3", c3.red, c3.green, c3.blue, 1f)
-                        shader.setFloatUniform("uBase", preset.bgSolid.red, preset.bgSolid.green, preset.bgSolid.blue, 1f)
-                        shader.setFloatUniform("uDim", dim)
-                        drawRect(ShaderBrush(shader))
-                    }
+                    val shaderBrush = remember(shader) { ShaderBrush(shader) }
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .drawWithCache {
+                                shader.setFloatUniform("uRes", size.width, size.height)
+                                onDrawBehind {
+                                    shader.setFloatUniform("uTime", phase * 3.0f)
+                                    shader.setFloatUniform("uColor1", c1.red, c1.green, c1.blue, 1f)
+                                    shader.setFloatUniform("uColor2", c2.red, c2.green, c2.blue, 1f)
+                                    shader.setFloatUniform("uColor3", c3.red, c3.green, c3.blue, 1f)
+                                    shader.setFloatUniform("uBase", preset.bgSolid.red, preset.bgSolid.green, preset.bgSolid.blue, 1f)
+                                    shader.setFloatUniform("uDim", dim)
+                                    drawRect(shaderBrush)
+                                }
+                            },
+                    )
+                } else if (!animate || mode != BackdropMode.Kawarp) {
+                    // Zero-allocation cached static gradient backdrop for buttery 120fps scrolling on Settings/Home/Browse!
+                    val scrimAlpha = if (isNowPlaying) preset.bgScrim.coerceIn(0.18f, 0.52f) else 0.34f
+                    val alphaScale = if (isNowPlaying) 0.56f else 0.30f
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .drawWithCache {
+                                val w = size.width
+                                val h = size.height
+                                val p1 = Offset(w * 0.43f, h * 0.35f)
+                                val p2 = Offset(w * 0.87f, h * 0.83f)
+                                val p3 = Offset(w * 0.70f, h * 0.62f)
+                                val b1 = Brush.radialGradient(listOf(c1.copy(alpha = alphaScale), Color.Transparent), center = p1, radius = (w * 0.95f).coerceAtLeast(1f))
+                                val b2 = Brush.radialGradient(listOf(c2.copy(alpha = alphaScale * 0.95f), Color.Transparent), center = p2, radius = (w * 1.05f).coerceAtLeast(1f))
+                                val b3 = Brush.radialGradient(listOf(c3.copy(alpha = alphaScale * 0.75f), Color.Transparent), center = p3, radius = (w * 0.85f).coerceAtLeast(1f))
+                                val scrimColor = Color.Black.copy(alpha = scrimAlpha)
+                                onDrawBehind {
+                                    drawRect(preset.bgSolid)
+                                    drawCircle(brush = b1, radius = w * 0.95f, center = p1)
+                                    drawCircle(brush = b2, radius = w * 1.05f, center = p2)
+                                    drawCircle(brush = b3, radius = w * 0.85f, center = p3)
+                                    drawRect(scrimColor)
+                                }
+                            },
+                    )
                 } else {
                     Canvas(Modifier.fillMaxSize()) {
                         drawRect(preset.bgSolid)

@@ -489,6 +489,12 @@ class AppUpdater(
         const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
         val BUNDLED_CHANGELOG: String = """
+            v0.3.1-beta — Optimasi Kelancaran Scroll 60/120fps & Uji Auto-Update
+            • Menghilangkan recomposition 30x/detik di seluruh layar saat musik sedang diputar dengan memisahkan aliran posisi lagu (positionMs) khusus ke progress bar & Now Playing
+            • Optimasi latar belakang Kawarp dengan drawWithCache (nol alokasi objek per frame saat scroll Setelan, Beranda, Jelajah, Cari, dan Koleksi)
+            • Menambahkan contentType dan cache daftar asset tema di halaman Setelan agar pergerakan scroll jauh lebih mulus dan responsif
+            • Verifikasi pembaruan otomatis langsung dari v0.3-beta ke v0.3.1-beta tanpa uninstall & tanpa logout Google
+
             v0.3-beta — Podcast, Pencarian Pintar, Folder Unduhan & Toast Bersih
             • Notifikasi toast mengambang yang simpel & elegan untuk setiap aksi (Download, Favorit, Antrean, Tema, Folder, Riwayat)
             • Pemilih folder hasil unduhan kustom di Setelan (file langsung terlihat di File Manager HP)
