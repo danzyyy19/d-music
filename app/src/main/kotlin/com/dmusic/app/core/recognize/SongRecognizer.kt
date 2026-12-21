@@ -4,15 +4,21 @@ import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
-import android.util.Base64
+import android.os.Build
+import android.util.Log
 import com.dmusic.app.core.model.Track
 import com.dmusic.app.core.network.MusicRepository
+import com.dmusic.app.core.network.executeCancellable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -26,8 +32,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
 import kotlin.math.PI
 import kotlin.math.abs
@@ -35,6 +43,7 @@ import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -54,11 +63,12 @@ sealed interface RecognizePhase {
 }
 
 /**
- * Pure Kotlin port of ytm-rs's `src/recognize/signature.rs` & `shazam.rs` (based on SongRec):
- * - Captures 16 kHz mono PCM from device microphone (`AudioRecord`)
- * - Computes 2048-point radix-2 FFT with Hanning window, frequency & time peak spreading
- * - Encodes Shazam 4-band peak fingerprint binary with CRC32 & Base64 URI
- * - Queries Shazam match endpoint at 4s, 8s, and 12s, stopping on first match and resolving on YouTube Music.
+ * Pure Kotlin Shazam acoustic recognizer (16 kHz mono PCM -> 4-band spectral peaks -> Shazam discovery API):
+ * - Prefers UNPROCESSED / VOICE_RECOGNITION audio source so Samsung/OEM voice noise cancellation never erases music
+ * - Supports both native 16 kHz and 48 kHz (3:1 downsampled) hardware audio capture
+ * - Runs fingerprinting & Shazam HTTP checks asynchronously so AudioRecord NEVER overflows or drops samples
+ * - Auto-normalizes quiet room-volume audio before peak extraction so peaks are reliably detected
+ * - Resolves matches directly on YouTube Music and surfaces clear error diagnostics instead of failing silently.
  */
 class SongRecognizer(
     private val http: OkHttpClient,
@@ -68,6 +78,7 @@ class SongRecognizer(
     private val shazamHttp = http.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
         .build()
 
     private val _phase = MutableStateFlow<RecognizePhase>(RecognizePhase.Idle)
@@ -86,99 +97,180 @@ class SongRecognizer(
         _phase.value = RecognizePhase.Idle
     }
 
+    private data class OpenedRecorder(
+        val recorder: AudioRecord,
+        val hardwareRate: Int,
+        val downsampleRatio: Int,
+    )
+
+    @SuppressLint("MissingPermission")
+    private fun openBestRecorder(excludeSources: Set<Int> = emptySet()): OpenedRecorder? {
+        val sources = buildList {
+            // VOICE_RECOGNITION disables voice-call noise cancellation/AGC on Samsung & Pixel while keeping full mic gain
+            add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            add(MediaRecorder.AudioSource.MIC)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                add(MediaRecorder.AudioSource.UNPROCESSED)
+            }
+        }.filterNot { it in excludeSources }
+        val configs = listOf(
+            SAMPLE_RATE to 1,
+            48_000 to 3,
+        )
+        for ((rate, ratio) in configs) {
+            val minBuf = AudioRecord.getMinBufferSize(
+                rate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            if (minBuf <= 0) continue
+            // 2 full seconds of 16-bit PCM hardware buffer so reads never overrun!
+            val bufBytes = max(minBuf * 4, rate * 2 * 2)
+            for (src in sources) {
+                val rec = runCatching {
+                    AudioRecord(
+                        src,
+                        rate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufBytes,
+                    )
+                }.getOrNull()
+                if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                    runCatching { Log.d(TAG, "Opened AudioRecord src=$src rate=${rate}Hz ratio=$ratio buf=${bufBytes}B") }
+                    return OpenedRecorder(rec, rate, ratio)
+                }
+                rec?.release()
+            }
+        }
+        return null
+    }
+
     @SuppressLint("MissingPermission")
     suspend fun startListening(): RecognizePhase = withContext(Dispatchers.IO) {
         cancelled = false
-        val minBuf = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        )
-        if (minBuf <= 0) {
-            val fail = RecognizePhase.Failed("Mikrofon tidak tersedia di perangkat ini")
+        val opened = openBestRecorder()
+        if (opened == null) {
+            val fail = RecognizePhase.Failed("Gagal membuka mikrofon. Pastikan izin mikrofon diberikan dan tidak sedang dipakai aplikasi lain.")
             _phase.value = fail
             return@withContext fail
         }
 
-        val recorder = runCatching {
-            AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                max(minBuf * 2, SAMPLE_RATE),
-            )
-        }.getOrNull()
-
-        if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recorder?.release()
-            val fail = RecognizePhase.Failed("Gagal membuka mikrofon. Pastikan izin mikrofon diberikan.")
-            _phase.value = fail
-            return@withContext fail
-        }
-
-        val captured = ShortArray(SAMPLE_RATE * 13)
+        val recorder = opened.recorder
+        val ratio = opened.downsampleRatio
+        val captured = ShortArray(SAMPLE_RATE * 14)
         var capturedLen = 0
-        val readBuf = ShortArray(1024)
-        val askAtSamples = listOf(SAMPLE_RATE * 4, SAMPLE_RATE * 8, SAMPLE_RATE * 12)
+        val readBuf = ShortArray(1024 * ratio)
+        val askAtSamples = listOf(
+            (SAMPLE_RATE * 3.5).toInt(),
+            (SAMPLE_RATE * 6.5).toInt(),
+            (SAMPLE_RATE * 9.5).toInt(),
+            (SAMPLE_RATE * 12.5).toInt(),
+        )
         var nextAskIdx = 0
         var heardAnySound = false
+        val foundSignal = CompletableDeferred<HeardSong>()
+        val lastNetError = AtomicReference<String?>(null)
 
         try {
             recorder.startRecording()
             _phase.value = RecognizePhase.Listening(0, false, List(12) { 0.08f })
 
-            while (!cancelled && currentCoroutineContext().isActive && nextAskIdx < askAtSamples.size) {
-                val n = recorder.read(readBuf, 0, readBuf.size)
-                if (n <= 0) continue
+            val matchedHeard: HeardSong? = coroutineScope {
+                val probeJobs = mutableListOf<kotlinx.coroutines.Job>()
 
-                val copyLen = min(n, captured.size - capturedLen)
-                if (copyLen > 0) {
-                    System.arraycopy(readBuf, 0, captured, capturedLen, copyLen)
-                    capturedLen += copyLen
-                }
-
-                // Compute 12 responsive visual meter bars
-                var peakAbs = 0
-                val bars = List(12) { b ->
-                    val segStart = (b * n) / 12
-                    val segEnd = (((b + 1) * n) / 12).coerceAtLeast(segStart + 1).coerceAtMost(n)
-                    var sumSq = 0.0
-                    for (i in segStart until segEnd) {
-                        val s = readBuf[i].toInt()
-                        val a = abs(s)
-                        if (a > peakAbs) peakAbs = a
-                        sumSq += s.toDouble() * s.toDouble()
+                while (!cancelled && currentCoroutineContext().isActive && !foundSignal.isCompleted && nextAskIdx < askAtSamples.size) {
+                    val n = recorder.read(readBuf, 0, readBuf.size)
+                    if (n <= 0) {
+                        if (n < 0) {
+                            runCatching { Log.w(TAG, "AudioRecord.read error code=$n") }
+                            break
+                        }
+                        continue
                     }
-                    val rms = sqrt(sumSq / (segEnd - segStart).coerceAtLeast(1)) / 32768.0
-                    (rms * 5.5).toFloat().coerceIn(0.08f, 1f)
-                }
-                if (peakAbs > 320) heardAnySound = true
-                val elapsedSec = capturedLen / SAMPLE_RATE
-                _phase.value = RecognizePhase.Listening(elapsedSec, heardAnySound, bars)
 
-                if (capturedLen >= askAtSamples[nextAskIdx]) {
-                    nextAskIdx++
-                    if (heardAnySound && capturedLen >= SAMPLE_RATE * 2) {
-                        val slice = captured.copyOf(capturedLen)
-                        val sig = ShazamSignature.fromSamples(slice)
-                        if (sig.peakCount > 0) {
-                            val matchResult = runCatching { identifyWithShazam(sig) }
-                            val heard = matchResult.getOrNull()
-                            if (heard != null) {
-                                _phase.value = RecognizePhase.Identifying
-                                val resolved = resolveOnYouTubeMusic(heard)
-                                val finalPhase = if (resolved != null) {
-                                    RecognizePhase.Found(resolved, heard)
-                                } else {
-                                    RecognizePhase.Unsure(heard)
+                    // Convert hardware sample rate -> 16 kHz mono PCM (exact 1:1 or 3:1 box filter)
+                    val outCount = if (ratio == 1) n else n / ratio
+                    var peakAbs = 0
+                    val copyLen = min(outCount, captured.size - capturedLen)
+                    if (ratio == 1) {
+                        for (i in 0 until copyLen) {
+                            val s = readBuf[i]
+                            captured[capturedLen + i] = s
+                            val a = abs(s.toInt())
+                            if (a > peakAbs) peakAbs = a
+                        }
+                    } else {
+                        for (i in 0 until copyLen) {
+                            var acc = 0
+                            val base = i * ratio
+                            for (r in 0 until ratio) acc += readBuf[base + r].toInt()
+                            val avg = (acc / ratio).toShort()
+                            captured[capturedLen + i] = avg
+                            val a = abs(avg.toInt())
+                            if (a > peakAbs) peakAbs = a
+                        }
+                    }
+                    capturedLen += copyLen
+
+                    // Compute 12 responsive visual meter bars
+                    val barSrcLen = copyLen.coerceAtLeast(1)
+                    val barBase = (capturedLen - copyLen).coerceAtLeast(0)
+                    val bars = List(12) { b ->
+                        val segStart = barBase + (b * barSrcLen) / 12
+                        val segEnd = (barBase + ((b + 1) * barSrcLen) / 12).coerceAtLeast(segStart + 1).coerceAtMost(capturedLen)
+                        var sumSq = 0.0
+                        for (i in segStart until segEnd) {
+                            val s = captured[i].toDouble()
+                            sumSq += s * s
+                        }
+                        val rms = sqrt(sumSq / (segEnd - segStart).coerceAtLeast(1)) / 32768.0
+                        (rms * 8.5).toFloat().coerceIn(0.08f, 1f)
+                    }
+                    if (peakAbs > 120) heardAnySound = true
+                    val elapsedSec = capturedLen / SAMPLE_RATE
+                    if (!foundSignal.isCompleted) {
+                        _phase.value = RecognizePhase.Listening(elapsedSec, heardAnySound, bars)
+                    }
+
+                    // Fire Shazam probe asynchronously so AudioRecord NEVER pauses or overflows!
+                    if (capturedLen >= askAtSamples[nextAskIdx]) {
+                        val attempt = nextAskIdx + 1
+                        nextAskIdx++
+                        if (heardAnySound && capturedLen >= SAMPLE_RATE * 2) {
+                            val slice = captured.copyOf(capturedLen)
+                            val job = launch(Dispatchers.Default) {
+                                try {
+                                    val heard = identifyPcm16(slice, attempt)
+                                    if (heard != null) {
+                                        foundSignal.complete(heard)
+                                    }
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (e: ShazamError) {
+                                    lastNetError.set(e.userMessage)
+                                    runCatching { Log.w(TAG, "Shazam attempt $attempt error: ${e.userMessage}") }
+                                } catch (e: Throwable) {
+                                    lastNetError.set("Gangguan koneksi ke server pengenal lagu")
+                                    runCatching { Log.w(TAG, "Shazam attempt $attempt exception: ${e.message}") }
                                 }
-                                _phase.value = finalPhase
-                                return@withContext finalPhase
                             }
+                            probeJobs.add(job)
                         }
                     }
                 }
+
+                // Stop mic cleanly while waiting for final in-flight Shazam probe if not already matched
+                runCatching { recorder.stop() }
+                if (!cancelled && !foundSignal.isCompleted && probeJobs.isNotEmpty()) {
+                    _phase.value = RecognizePhase.Identifying
+                    for (j in probeJobs) {
+                        if (foundSignal.isCompleted || cancelled) break
+                        j.join()
+                    }
+                }
+                probeJobs.forEach { it.cancel() }
+                if (foundSignal.isCompleted) foundSignal.await() else null
             }
 
             if (cancelled) {
@@ -186,13 +278,29 @@ class SongRecognizer(
                 return@withContext RecognizePhase.Idle
             }
 
-            val finalPhase = if (!heardAnySound) {
-                RecognizePhase.Failed("Tidak ada suara yang terdengar. Dekatkan mikrofon ke sumber musik.")
-            } else {
-                RecognizePhase.NoMatch
+            if (matchedHeard != null) {
+                _phase.value = RecognizePhase.Identifying
+                val resolved = resolveOnYouTubeMusic(matchedHeard)
+                val finalPhase = if (resolved != null) {
+                    RecognizePhase.Found(resolved, matchedHeard)
+                } else {
+                    RecognizePhase.Unsure(matchedHeard)
+                }
+                _phase.value = finalPhase
+                return@withContext finalPhase
+            }
+
+            val err = lastNetError.get()
+            val finalPhase = when {
+                !heardAnySound -> RecognizePhase.Failed("Tidak ada suara yang terdengar. Pastikan musik cukup terdengar dan dekatkan ke mikrofon.")
+                err != null -> RecognizePhase.Failed(err)
+                else -> RecognizePhase.NoMatch
             }
             _phase.value = finalPhase
             finalPhase
+        } catch (ce: CancellationException) {
+            _phase.value = RecognizePhase.Idle
+            throw ce
         } catch (e: Throwable) {
             val fail = RecognizePhase.Failed("Gagal mengenali lagu: ${e.message ?: "kesalahan audio"}")
             _phase.value = fail
@@ -203,7 +311,20 @@ class SongRecognizer(
         }
     }
 
-    private fun identifyWithShazam(sig: ShazamSignature): HeardSong? {
+    /**
+     * Public testable entry point: normalizes 16 kHz mono PCM, extracts Shazam peaks, and queries Shazam API.
+     */
+    suspend fun identifyPcm16(rawSamples: ShortArray, attemptIndex: Int = 1): HeardSong? {
+        val normalized = normalizeAudio(rawSamples)
+        val sig = ShazamSignature.fromSamples(normalized)
+        runCatching { Log.d(TAG, "Attempt #$attemptIndex: samples=${rawSamples.size} dur=${sig.durationMs}ms peaks=${sig.peakCount}") }
+        if (sig.peakCount == 0) return null
+        return identifyWithShazam(sig)
+    }
+
+    private class ShazamError(val userMessage: String) : Exception(userMessage)
+
+    private suspend fun identifyWithShazam(sig: ShazamSignature): HeardSong? {
         val nowMs = System.currentTimeMillis()
         val body = buildJsonObject {
             put("geolocation", buildJsonObject {
@@ -217,7 +338,7 @@ class SongRecognizer(
                 put("uri", sig.toUri())
             })
             put("timestamp", nowMs)
-            put("timezone", "Asia/Jakarta")
+            put("timezone", "Europe/Paris")
         }
         val url = "https://amp.shazam.com/discovery/v5/en/US/android/-/tag/" +
             "${UUID.randomUUID().toString().uppercase()}/${UUID.randomUUID()}" +
@@ -228,9 +349,16 @@ class SongRecognizer(
             .header("Content-Language", "en_US")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
-        shazamHttp.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+        shazamHttp.executeCancellable(req).use { resp ->
+            val rawText = resp.body?.string().orEmpty()
+            runCatching { Log.d(TAG, "Shazam HTTP ${resp.code} bodyLen=${rawText.length}") }
+            if (resp.code == 429) {
+                throw ShazamError("Server pengenal lagu sedang sibuk (limit). Coba lagi dalam 1 menit.")
+            }
+            if (!resp.isSuccessful) {
+                throw ShazamError("Server pengenal lagu merespons HTTP ${resp.code}.")
+            }
+            val root = json.parseToJsonElement(rawText).jsonObject
             val trackObj = root["track"]?.jsonObject ?: return null
             val title = trackObj["title"]?.jsonPrimitive?.contentOrNull?.trim() ?: return null
             val artist = trackObj["subtitle"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -246,7 +374,31 @@ class SongRecognizer(
 
     companion object {
         const val SAMPLE_RATE = 16_000
+        private const val TAG = "DMusicRecognize"
         private const val SHAZAM_UA = "Dalvik/2.1.0 (Linux; U; Android 6.0.1; SM-G920F Build/MMB29K)"
+
+        /**
+         * Removes DC offset and gently normalizes quiet room-volume recordings up to target peak (~80% FS)
+         * capped at 12x gain so pure silence is not turned into white noise.
+         */
+        internal fun normalizeAudio(samples: ShortArray): ShortArray {
+            if (samples.isEmpty()) return samples
+            var sum = 0L
+            for (s in samples) sum += s.toLong()
+            val mean = (sum / samples.size).toInt()
+            var peak = 0
+            for (s in samples) {
+                val a = abs(s.toInt() - mean)
+                if (a > peak) peak = a
+            }
+            if (peak < 80) return samples
+            val targetPeak = 26_000.0
+            val gain = (targetPeak / peak.toDouble()).coerceIn(1.0, 12.0)
+            if (gain <= 1.05 && abs(mean) < 64) return samples
+            return ShortArray(samples.size) { i ->
+                ((samples[i].toInt() - mean) * gain).roundToInt().coerceIn(-32768, 32767).toShort()
+            }
+        }
     }
 }
 
@@ -320,7 +472,7 @@ class ShazamSignature(
     }
 
     fun toUri(): String =
-        "data:audio/vnd.shazam.sig;base64,${Base64.encodeToString(toBinary(), Base64.NO_WRAP)}"
+        "data:audio/vnd.shazam.sig;base64,${Base64.getEncoder().encodeToString(toBinary())}"
 
     companion object {
         const val SAMPLE_RATE = 16_000

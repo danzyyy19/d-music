@@ -1588,14 +1588,44 @@ class PlayerController(
 
     private fun fetchLyricsFor(track: Track, durationMs: Int) {
         lyricsJob?.cancel()
+        lyricsExtrasJob?.cancel()
         lyricsJob = scope.launch {
-            val bundle = lyricsRepo.fetchAll(track, durationMs)
+            var lastTopProvider: com.dmusic.app.core.model.LyricProvider? = null
+            val bundle = lyricsRepo.fetchAll(
+                track = track,
+                durationMs = durationMs,
+                onPartialBundle = { partial ->
+                    if (_state.value.currentTrack?.id != track.id) return@fetchAll
+                    val topProv = partial.sources.firstOrNull()?.provider
+                    _state.update { it.copy(lyricsBundle = partial, selectedLyricIndex = 0) }
+                    if (topProv != null && topProv != lastTopProvider) {
+                        lastTopProvider = topProv
+                        refreshLyricsExtras()
+                    }
+                },
+            )
             if (_state.value.currentTrack?.id != track.id) return@launch
-            _state.update { it.copy(lyricsBundle = bundle, selectedLyricIndex = 0) }
+            val finalTop = bundle.sources.firstOrNull()?.provider
+            _state.update { st ->
+                val keepCurrent = finalTop != null && finalTop == lastTopProvider &&
+                    st.lyricsBundle.sources.firstOrNull()?.lines?.any { !it.romanization.isNullOrBlank() || !it.translation.isNullOrBlank() } == true
+                if (keepCurrent) {
+                    // Merge enriched top source so we never flicker or wipe already-arrived Romanji/Translation!
+                    val existingTop = st.lyricsBundle.sources.first()
+                    val merged = bundle.sources.mapIndexed { i, src ->
+                        if (i == 0 && src.provider == existingTop.provider) existingTop else src
+                    }
+                    st.copy(lyricsBundle = bundle.copy(sources = merged), selectedLyricIndex = 0)
+                } else {
+                    st.copy(lyricsBundle = bundle, selectedLyricIndex = 0)
+                }
+            }
             if (downloadManager.isDownloaded(track.id)) {
                 bundle.sources.firstOrNull()?.let { downloadManager.saveOfflineLyrics(track.id, it) }
             }
-            refreshLyricsExtras()
+            if (finalTop != lastTopProvider || lyricsExtrasJob?.isActive != true) {
+                refreshLyricsExtras()
+            }
         }
     }
 
@@ -1607,20 +1637,27 @@ class PlayerController(
 
         lyricsExtrasJob?.cancel()
         lyricsExtrasJob = scope.launch {
+            fun applyUpdated(updatedLyrics: com.dmusic.app.core.model.LyricsData) {
+                _state.update { st ->
+                    if (st.currentTrack?.id != trackId) return@update st
+                    val updatedList = st.lyricsBundle.sources.toMutableList()
+                    val targetIdx = updatedList.indexOfFirst { it.provider == updatedLyrics.provider }
+                        .takeIf { it >= 0 } ?: idx
+                    if (targetIdx in updatedList.indices) {
+                        updatedList[targetIdx] = updatedLyrics
+                    }
+                    st.copy(lyricsBundle = st.lyricsBundle.copy(sources = updatedList))
+                }
+            }
+
             val enriched = lyricsRepo.enrichWithExtras(
                 lyrics = active,
                 wantRomanization = settings.showRomanization,
                 wantTranslation = settings.showTranslation,
                 targetLang = settings.translationTargetLang,
+                onPartialUpdate = { partial -> applyUpdated(partial) },
             )
-            _state.update { st ->
-                if (st.currentTrack?.id != trackId) return@update st
-                val updatedList = st.lyricsBundle.sources.toMutableList()
-                if (idx in updatedList.indices) {
-                    updatedList[idx] = enriched
-                }
-                st.copy(lyricsBundle = st.lyricsBundle.copy(sources = updatedList))
-            }
+            applyUpdated(enriched)
             if (downloadManager.isDownloaded(trackId)) {
                 downloadManager.saveOfflineLyrics(trackId, enriched)
             }

@@ -50,7 +50,11 @@ class AppContainer(context: Context) {
     val playerClient: StreamResolverClient = StreamResolverClient(httpClient)
     val cipherSolver: EjsCipherSolver = EjsCipherSolver(appContext, backgroundHttpClient)
     val musicRepository: MusicRepository = MusicRepository(musicApi, playerClient, cipherSolver, httpClient)
-    val lyricsRepository: LyricsRepository = LyricsRepository(backgroundHttpClient, musicRepository)
+    val lyricsRepository: LyricsRepository = LyricsRepository(
+        http = backgroundHttpClient,
+        ytm = musicRepository,
+        diskCacheDir = java.io.File(appContext.cacheDir, "lyrics_extras_v2"),
+    )
     val downloadManager: OfflineDownloadManager = OfflineDownloadManager(appContext, httpClient, musicRepository, lyricsRepository, database)
     val scrobbler: Scrobbler = Scrobbler(backgroundHttpClient)
     val discordRpc: DiscordRpcClient = DiscordRpcClient(appContext, backgroundHttpClient)

@@ -1,13 +1,14 @@
 package com.dmusic.app.core.lyrics
 
+import android.os.Build
 import android.util.Log
-import com.dmusic.app.core.network.MusicRepository
-import com.dmusic.app.core.network.executeCancellable
 import com.dmusic.app.core.model.LyricProvider
 import com.dmusic.app.core.model.LyricsBundle
 import com.dmusic.app.core.model.LyricsData
 import com.dmusic.app.core.model.Track
 import com.dmusic.app.core.model.UnisonCredit
+import com.dmusic.app.core.network.MusicRepository
+import com.dmusic.app.core.network.executeCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -16,6 +17,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -35,20 +39,25 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
- * Fast, resilient multi-provider synced karaoke lyrics + 1-to-1 aligned romanization & translation client:
- * - Streams Better Lyrics SSE incrementally (never hangs waiting for EOF!)
- * - Queries Better Lyrics, Unison, LRCLib (with ASCII-folded + relaxed-duration fallback), and YouTube Music in parallel
- * - Uses Form POST for Google Translate / Romanization (eliminates URL truncation & 400 errors!) with concurrent chunking
+ * Fast, progressive multi-provider synced karaoke lyrics + 1-to-1 aligned romanization & translation client:
+ * - Emits synced lyrics progressively as soon as the fastest provider replies (zero waiting for slowest timeout)
+ * - Caches translations & romanization persistently on disk (28-day LRU, 0ms instant on revisit)
+ * - Instant on-device romanization for Hangul, Kana, Cyrillic, Greek, Arabic & Thai (0ms, zero rate limits)
+ * - Uses AndroidTranslate (`client=at`) combined translation+romanization (works even when `gtx` returns 429!)
+ *   running concurrently with Unison `/translate`, updating the UI immediately as each arrives.
  */
 class LyricsRepository(
     private val http: OkHttpClient,
     private val ytm: MusicRepository,
+    private val diskCacheDir: File? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val client = http.newBuilder()
@@ -60,57 +69,87 @@ class LyricsRepository(
     private val romanCache = ConcurrentHashMap<String, String>()
     private val transCache = ConcurrentHashMap<String, String>()
 
-    // Circuit-breakers so down/rate-limited translation APIs (e.g. Unison 503 or Google 429)
-    // NEVER pile up zombie requests or stall the app during long listening sessions!
+    // Independent per-endpoint circuit breakers so one rate-limited host NEVER blocks working ones!
+    private val endpointBackoff = ConcurrentHashMap<String, Long>()
     @Volatile private var unisonBackoffUntilMs: Long = 0L
-    @Volatile private var googleBackoffUntilMs: Long = 0L
     @Volatile private var myMemoryBackoffUntilMs: Long = 0L
+
+    private fun isEndpointBackedOff(key: String): Boolean =
+        System.currentTimeMillis() < (endpointBackoff[key] ?: 0L)
+
+    private fun backOffEndpoint(key: String, durationMs: Long) {
+        endpointBackoff[key] = System.currentTimeMillis() + durationMs
+    }
 
     private fun trimCachesIfNeeded() {
         if (memCache.size > 60) memCache.clear()
-        if (romanCache.size > 1500) romanCache.clear()
-        if (transCache.size > 1500) transCache.clear()
+        if (romanCache.size > 2000) romanCache.clear()
+        if (transCache.size > 2000) transCache.clear()
     }
 
-    suspend fun fetchAll(track: Track, durationMs: Int): LyricsBundle = coroutineScope {
+    /**
+     * Fetches lyrics from all 4 providers in parallel and optionally calls [onPartialBundle]
+     * as soon as the first usable source arrives so the user doesn't wait 5 seconds for slower servers.
+     */
+    suspend fun fetchAll(
+        track: Track,
+        durationMs: Int,
+        onPartialBundle: (suspend (LyricsBundle) -> Unit)? = null,
+    ): LyricsBundle = coroutineScope {
         memCache[track.id]?.let { cached ->
             return@coroutineScope LyricsBundle(sources = cached, loading = false)
         }
         val durSec = (durationMs / 1000).takeIf { it > 0 } ?: track.durationSec ?: 0
         val effectiveMs = if (durationMs > 0) durationMs else durSec * 1000
 
-        // Bounded per-provider timeouts so one slow server NEVER stalls lyrics!
-        val betterDeferred = async {
-            withTimeoutOrNull(5_500L) {
+        val mergeMutex = Mutex()
+        val acc = mutableListOf<LyricsData>()
+
+        suspend fun publish(items: List<LyricsData>) {
+            if (items.isEmpty()) return
+            val snapshot = mergeMutex.withLock {
+                for (item in items) {
+                    acc.removeAll { it.provider == item.provider }
+                    acc.add(item)
+                }
+                acc.sortedBy { it.provider.ordinal }
+            }
+            onPartialBundle?.invoke(LyricsBundle(sources = snapshot, loading = false))
+        }
+
+        val j1 = launch {
+            val found = withTimeoutOrNull(4_800L) {
                 runCatching { fetchBetterLyricsProxy(track, durSec, effectiveMs) }.getOrDefault(emptyList())
             }.orEmpty()
+            publish(found)
         }
-        val unisonDeferred = async {
-            withTimeoutOrNull(4_500L) {
+        val j2 = launch {
+            val found = withTimeoutOrNull(4_000L) {
                 runCatching { fetchUnison(track, durSec, effectiveMs) }.getOrDefault(emptyList())
             }.orEmpty()
+            publish(found)
         }
-        val lrclibDeferred = async {
-            withTimeoutOrNull(5_500L) {
+        val j3 = launch {
+            val found = withTimeoutOrNull(4_500L) {
                 runCatching { fetchLrclib(track, durSec, effectiveMs) }.getOrDefault(emptyList())
             }.orEmpty()
+            publish(found)
         }
-        val ytmDeferred = async {
-            withTimeoutOrNull(5_000L) {
+        val j4 = launch {
+            val found = withTimeoutOrNull(4_500L) {
                 runCatching {
                     val plain = ytm.youtubePlainLyrics(track.id) ?: return@runCatching null
                     LyricsParser.buildLyricsData(LyricProvider.YoutubePlain, LyricsParser.parsePlain(plain))
                 }.getOrNull()
             }
+            if (found != null) publish(listOf(found))
         }
 
-        val combined = buildList {
-            addAll(betterDeferred.await())
-            addAll(unisonDeferred.await())
-            addAll(lrclibDeferred.await())
-            ytmDeferred.await()?.let(::add)
-        }.distinctBy { it.provider }.sortedBy { it.provider.ordinal }
+        j1.join(); j2.join(); j3.join(); j4.join()
 
+        val combined = mergeMutex.withLock {
+            acc.distinctBy { it.provider }.sortedBy { it.provider.ordinal }
+        }
         if (combined.isNotEmpty()) {
             trimCachesIfNeeded()
             memCache[track.id] = combined
@@ -118,11 +157,21 @@ class LyricsRepository(
         LyricsBundle(sources = combined, loading = false)
     }
 
+    /**
+     * Enriches lyrics with romanization and translation using:
+     * 1. RAM + Disk LRU cache (0ms on cache hit)
+     * 2. Instant on-device romanization for Hangul / pure Kana / Cyrillic / Greek / Arabic / Thai (0ms)
+     * 3. Concurrent Unison `/translate` (~500ms) + AndroidTranslate `client=at` combined batch
+     *    (delivers both Japanese/CJK contextual Romaji AND target translation in a single round-trip,
+     *    immune to `client=gtx` 429 blocks)
+     * Calls [onPartialUpdate] immediately whenever new romanization or translation data arrives.
+     */
     suspend fun enrichWithExtras(
         lyrics: LyricsData,
         wantRomanization: Boolean,
         wantTranslation: Boolean,
         targetLang: String,
+        onPartialUpdate: (suspend (LyricsData) -> Unit)? = null,
     ): LyricsData = withContext(Dispatchers.IO) {
         if (!wantRomanization && !wantTranslation) {
             return@withContext lyrics.copy(lines = lyrics.lines.map { it.copy(romanization = null, translation = null) })
@@ -133,204 +182,362 @@ class LyricsRepository(
             .distinct()
         if (sungTexts.isEmpty()) return@withContext lyrics
 
-        val romanMap = HashMap<String, String>()
-        val transMap = HashMap<String, String>()
+        val romanMap = ConcurrentHashMap<String, String>()
+        val transMap = ConcurrentHashMap<String, String>()
 
-        // Populate from memory cache first
+        fun buildSnapshot(): LyricsData {
+            val updated = lyrics.lines.map { line ->
+                val key = line.text.trim()
+                if (line.isInstrumental || key.isEmpty()) line
+                else line.copy(
+                    romanization = if (wantRomanization && hasNonLatin(key)) romanMap[key] else null,
+                    translation = if (wantTranslation) transMap[key] else null,
+                )
+            }
+            return lyrics.copy(lines = updated)
+        }
+
+        // 0. Load RAM + Disk cache first
+        loadDiskExtras(sungTexts, targetLang, wantRomanization, wantTranslation, romanMap, transMap)
         for (line in sungTexts) {
-            if (wantRomanization && hasNonLatin(line)) {
+            if (wantRomanization && hasNonLatin(line) && !romanMap.containsKey(line)) {
                 romanCache[line]?.let { romanMap[line] = it }
             }
-            if (wantTranslation) {
+            if (wantTranslation && !transMap.containsKey(line)) {
                 transCache["${targetLang}_$line"]?.let { transMap[line] = it }
             }
         }
 
-        // 1. Try Unison /translate FIRST using exact ytm-rs schema (`lines`, `to`, optional `from`)!
-        //    Skip temporarily for 45s if Unison just returned 502/503 so we never spam a down server.
-        val needUnison = sungTexts.any { (wantRomanization && hasNonLatin(it) && it !in romanMap) || (wantTranslation && it !in transMap) }
-        val nowMs = System.currentTimeMillis()
-        if (needUnison && nowMs >= unisonBackoffUntilMs) {
-            try {
-                currentCoroutineContext().ensureActive()
-                val payload = buildJsonObject {
-                    put("lines", buildJsonArray { sungTexts.forEach { add(JsonPrimitive(it)) } })
-                    put("to", targetLang)
-                    lyrics.language?.takeIf { it.isNotBlank() }?.let { put("from", it) }
+        val alreadyTargetLang = sameLanguage(lyrics.language, targetLang) ||
+            (lyrics.language.isNullOrBlank() && sameLanguage(detectDominantLanguage(sungTexts), targetLang))
+
+        // 1. Instant on-device romanization (<2ms, offline, zero rate-limit!)
+        //    For Hangul, pure Hiragana/Katakana, Cyrillic, Greek, Arabic & Thai -> exact immediately!
+        //    (Skip lines with CJK Hanzi/Kanji here so Japanese Kanji gets proper Japanese reading from network first.)
+        var addedInstant = false
+        if (wantRomanization) {
+            for (line in sungTexts) {
+                if (hasNonLatin(line) && !romanMap.containsKey(line) && !hasCjkIdeograph(line)) {
+                    val localRom = LocalRomanizer.romanizeExactNonCjk(line)
+                    if (!localRom.isNullOrBlank() && !localRom.equals(line, true)) {
+                        romanMap[line] = localRom
+                        romanCache[line] = localRom
+                        addedInstant = true
+                    }
                 }
-                val req = Request.Builder()
-                    .url("https://unison.betterlyrics.org/translate")
-                    .header("User-Agent", USER_AGENT)
-                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                    .build()
-                client.executeCancellable(req).use { resp ->
-                    if (resp.isSuccessful) {
-                        val arr = json.parseToJsonElement(resp.body?.string().orEmpty())
-                            .jsonObject["lines"]?.jsonArray ?: JsonArray(emptyList())
-                        if (arr.size == sungTexts.size) {
-                            arr.forEachIndexed { i, elem ->
-                                val src = sungTexts[i]
-                                val o = elem.jsonObject
-                                val needsTrans = o["needsTranslation"]?.jsonPrimitive?.contentOrNull != "false"
-                                if (wantTranslation && needsTrans) {
-                                    val t = o["translation"]?.jsonPrimitive?.contentOrNull?.trim()
-                                    if (!t.isNullOrBlank() && !t.equals(src, true)) {
-                                        transMap[src] = t
-                                        transCache["${targetLang}_$src"] = t
-                                    }
+            }
+        }
+
+        val initialMissingRoman = if (wantRomanization) sungTexts.filter { hasNonLatin(it) && !romanMap.containsKey(it) } else emptyList()
+        val initialMissingTrans = if (wantTranslation && !alreadyTargetLang) sungTexts.filter { !transMap.containsKey(it) } else emptyList()
+
+        // If everything is already satisfied from RAM/disk/local romanizer, return instantly!
+        if (initialMissingRoman.isEmpty() && initialMissingTrans.isEmpty()) {
+            return@withContext buildSnapshot()
+        }
+
+        // Emit whatever we already have (e.g. instant Korean/Cyrillic/Kana romanization or cached translation)
+        if (addedInstant || romanMap.isNotEmpty() || transMap.isNotEmpty()) {
+            onPartialUpdate?.invoke(buildSnapshot())
+        }
+
+        val detectedSrcLang = detectRomanizationLang(lyrics.language, sungTexts)
+        val publishMutex = Mutex()
+        suspend fun emitPartial() {
+            if (onPartialUpdate == null) return
+            val snap = publishMutex.withLock { buildSnapshot() }
+            onPartialUpdate.invoke(snap)
+        }
+
+        // 2. Run Unison `/translate` AND combined `client=at` IN PARALLEL so whichever finishes first paints immediately!
+        coroutineScope {
+            val unisonJob = if (initialMissingTrans.isNotEmpty() && System.currentTimeMillis() >= unisonBackoffUntilMs) {
+                launch {
+                    val uRes = withTimeoutOrNull(4_500L) {
+                        fetchUnisonTranslate(sungTexts, targetLang, lyrics.language)
+                    }
+                    if (uRes != null) {
+                        var changed = false
+                        uRes.trans.forEach { (src, tr) ->
+                            if (transMap.putIfAbsent(src, tr) == null) {
+                                transCache["${targetLang}_$src"] = tr
+                                changed = true
+                            }
+                        }
+                        if (wantRomanization) {
+                            uRes.roman.forEach { (src, rm) ->
+                                if (romanMap.putIfAbsent(src, rm) == null) {
+                                    romanCache[src] = rm
+                                    changed = true
                                 }
-                                if (wantRomanization && hasNonLatin(src)) {
-                                    val r = o["romanization"]?.jsonPrimitive?.contentOrNull?.trim()
-                                    if (!r.isNullOrBlank() && !r.equals(src, true)) {
-                                        romanMap[src] = r
-                                        romanCache[src] = r
+                            }
+                        }
+                        if (changed) emitPartial()
+                    }
+                }
+            } else null
+
+            // Single-call AndroidTranslate `client=at` fetches BOTH CJK Romaji + Translation at once!
+            val combinedJob = if (initialMissingRoman.isNotEmpty() || initialMissingTrans.isNotEmpty()) {
+                launch {
+                    val linesForAt = if (initialMissingTrans.isNotEmpty()) {
+                        (initialMissingRoman + initialMissingTrans).distinct()
+                    } else {
+                        initialMissingRoman
+                    }
+                    val wantRom = initialMissingRoman.isNotEmpty()
+                    val wantTr = initialMissingTrans.isNotEmpty()
+                    val res = withTimeoutOrNull(7_000L) {
+                        batchCombinedTranslateAndRomanize(
+                            lines = linesForAt,
+                            sourceLang = detectedSrcLang,
+                            targetLang = targetLang,
+                            wantRoman = wantRom,
+                            wantTrans = wantTr,
+                        )
+                    }
+                    if (res != null) {
+                        var changed = false
+                        if (wantRom) {
+                            res.roman.forEach { (src, rm) ->
+                                if (hasNonLatin(src) && !rm.equals(src, true)) {
+                                    romanMap[src] = rm
+                                    romanCache[src] = rm
+                                    changed = true
+                                }
+                            }
+                        }
+                        if (wantTr) {
+                            res.trans.forEach { (src, tr) ->
+                                if (!tr.equals(src, true)) {
+                                    if (transMap.putIfAbsent(src, tr) == null) {
+                                        transCache["${targetLang}_$src"] = tr
+                                        changed = true
                                     }
                                 }
                             }
                         }
-                    } else {
-                        if (resp.code >= 500 || resp.code == 429) {
-                            unisonBackoffUntilMs = System.currentTimeMillis() + 45_000L
-                        }
-                        runCatching { Log.w("DMusicLyrics", "Unison /translate HTTP ${resp.code}") }
+                        if (changed) emitPartial()
                     }
                 }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Throwable) {
-                unisonBackoffUntilMs = System.currentTimeMillis() + 30_000L
-                runCatching { Log.w("DMusicLyrics", "Unison /translate failed: ${e.message}") }
-            }
+            } else null
+
+            unisonJob?.join()
+            combinedJob?.join()
         }
 
-        // 2. Missing Romanization: single-batch numeric separator (`0000`) with hard 6s cap
-        val missingRoman = if (wantRomanization) sungTexts.filter { hasNonLatin(it) && it !in romanMap } else emptyList()
-        if (missingRoman.isNotEmpty() && System.currentTimeMillis() >= googleBackoffUntilMs) {
-            currentCoroutineContext().ensureActive()
-            val langHint = detectRomanizationLang(lyrics.language, missingRoman)
-            val resolved = withTimeoutOrNull(6_000L) {
-                batchGoogleRomanize(missingRoman, langHint)
-            }.orEmpty()
-            resolved.forEach { (src, rom) ->
-                if (rom.isNotBlank() && !rom.equals(src, true)) {
-                    romanMap[src] = rom
-                    romanCache[src] = rom
-                }
-            }
-        }
-
-        // 3. Missing Translation: skip if lyrics are already in target language; bounded 7s total budget!
-        val alreadyTargetLang = sameLanguage(lyrics.language, targetLang) ||
-            (lyrics.language.isNullOrBlank() && sameLanguage(detectDominantLanguage(sungTexts), targetLang))
-        val missingTrans = if (wantTranslation && !alreadyTargetLang) {
-            sungTexts.filter { it !in transMap }
+        // 3. Fallback for any remaining untranslated lines (compact batched MyMemory, max 5 batches)
+        val stillMissingTrans = if (wantTranslation && !alreadyTargetLang) {
+            sungTexts.filter { !transMap.containsKey(it) }
         } else emptyList()
-        if (missingTrans.isNotEmpty()) {
+        if (stillMissingTrans.isNotEmpty() && System.currentTimeMillis() >= myMemoryBackoffUntilMs) {
             currentCoroutineContext().ensureActive()
-            val resolved = withTimeoutOrNull(7_000L) {
-                batchGoogleTranslate(missingTrans, targetLang, lyrics.language)
+            val srcHint = lyrics.language?.takeIf { it.isNotBlank() } ?: detectDominantLanguage(stillMissingTrans)
+            val fallbackTrans = withTimeoutOrNull(5_500L) {
+                batchMyMemoryTranslate(stillMissingTrans, srcHint, targetLang)
             }.orEmpty()
-            resolved.forEach { (src, tr) ->
-                if (tr.isNotBlank() && !tr.equals(src, true)) {
-                    transMap[src] = tr
+            var changed = false
+            fallbackTrans.forEach { (src, tr) ->
+                if (!tr.equals(src, true) && transMap.putIfAbsent(src, tr) == null) {
                     transCache["${targetLang}_$src"] = tr
+                    changed = true
+                }
+            }
+            if (changed) emitPartial()
+        }
+
+        // 4. Last-resort on-device transliteration for any CJK lines still missing romanization
+        //    (guarantees romanization NEVER stays blank even when 100% offline or all servers fail!)
+        if (wantRomanization) {
+            for (line in sungTexts) {
+                if (hasNonLatin(line) && !romanMap.containsKey(line)) {
+                    val fallbackRom = LocalRomanizer.romanizeFallbackAny(line)
+                    if (!fallbackRom.isNullOrBlank() && !fallbackRom.equals(line, true)) {
+                        romanMap[line] = fallbackRom
+                    }
                 }
             }
         }
-        trimCachesIfNeeded()
 
-        val updated = lyrics.lines.map { line ->
-            val key = line.text.trim()
-            if (line.isInstrumental || key.isEmpty()) line
-            else line.copy(
-                romanization = if (wantRomanization && hasNonLatin(key)) romanMap[key] else null,
-                translation = if (wantTranslation) transMap[key] else null,
-            )
+        trimCachesIfNeeded()
+        // Persist to disk cache when we got meaningful remote results
+        if (romanMap.isNotEmpty() || transMap.isNotEmpty()) {
+            saveDiskExtras(sungTexts, targetLang, romanMap, transMap)
         }
-        lyrics.copy(lines = updated)
+        buildSnapshot()
     }
 
-    private suspend fun batchGoogleRomanize(lines: List<String>, sourceLang: String): Map<String, String> = withContext(Dispatchers.IO) {
-        val out = HashMap<String, String>()
+    private data class ExtrasPair(
+        val trans: Map<String, String> = emptyMap(),
+        val roman: Map<String, String> = emptyMap(),
+    )
+
+    private suspend fun fetchUnisonTranslate(
+        sungTexts: List<String>,
+        targetLang: String,
+        sourceLang: String?,
+    ): ExtrasPair? = withContext(Dispatchers.IO) {
+        try {
+            currentCoroutineContext().ensureActive()
+            val payload = buildJsonObject {
+                put("lines", buildJsonArray { sungTexts.forEach { add(JsonPrimitive(it)) } })
+                put("to", targetLang)
+                sourceLang?.takeIf { it.isNotBlank() }?.let { put("from", it) }
+            }
+            val req = Request.Builder()
+                .url("https://unison.betterlyrics.org/translate")
+                .header("User-Agent", USER_AGENT)
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            client.executeCancellable(req).use { resp ->
+                if (!resp.isSuccessful) {
+                    if (resp.code >= 500 || resp.code == 429) {
+                        unisonBackoffUntilMs = System.currentTimeMillis() + 30_000L
+                    }
+                    runCatching { Log.w("DMusicLyrics", "Unison /translate HTTP ${resp.code}") }
+                    return@withContext null
+                }
+                val arr = json.parseToJsonElement(resp.body?.string().orEmpty())
+                    .jsonObject["lines"]?.jsonArray ?: return@withContext null
+                if (arr.size != sungTexts.size) return@withContext null
+                val trMap = HashMap<String, String>()
+                val rmMap = HashMap<String, String>()
+                arr.forEachIndexed { i, elem ->
+                    val src = sungTexts[i]
+                    val o = elem.jsonObject
+                    val needsTrans = o["needsTranslation"]?.jsonPrimitive?.contentOrNull != "false"
+                    if (needsTrans) {
+                        val t = o["translation"]?.jsonPrimitive?.contentOrNull?.trim()
+                        if (!t.isNullOrBlank() && !t.equals(src, true)) trMap[src] = t
+                    }
+                    if (hasNonLatin(src)) {
+                        val r = o["romanization"]?.jsonPrimitive?.contentOrNull?.trim()
+                        if (!r.isNullOrBlank() && !r.equals(src, true)) rmMap[src] = r
+                    }
+                }
+                ExtrasPair(trans = trMap, roman = rmMap)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            unisonBackoffUntilMs = System.currentTimeMillis() + 25_000L
+            runCatching { Log.w("DMusicLyrics", "Unison /translate failed: ${e.message}") }
+            null
+        }
+    }
+
+    /**
+     * Combines translation + romanization into concurrent chunked requests using `\n0000\n` separator
+     * via AndroidTranslate (`client=at`) first, with automatic fallback to `gtx` and `dict-chrome-ex`.
+     */
+    private suspend fun batchCombinedTranslateAndRomanize(
+        lines: List<String>,
+        sourceLang: String,
+        targetLang: String,
+        wantRoman: Boolean,
+        wantTrans: Boolean,
+    ): ExtrasPair = coroutineScope {
         var sep = "0000"
         while (lines.any { sep in it }) sep += "0"
-        val targetLatn = if (sourceLang == "auto") "en" else "$sourceLang-Latn"
-        for (chunk in lines.chunked(24)) {
-            currentCoroutineContext().ensureActive()
-            if (System.currentTimeMillis() < googleBackoffUntilMs) break
-            val joined = chunk.joinToString(" $sep ")
-            val res = callGoogleTranslateRaw(joined, sourceLang, targetLang = targetLatn, wantRoman = true)
-            val raw = res?.roman?.takeIf { it.isNotBlank() }
-            val parts = raw?.split(sep)?.map { it.trim() }
-            if (parts != null && parts.size == chunk.size) {
-                chunk.forEachIndexed { idx, src ->
-                    parts[idx].takeIf { it.isNotEmpty() }?.let { out[src] = it }
+        val sepRegex = Regex("""\s*${Regex.escape(sep)}\s*-?\s*""")
+        val effectiveTarget = if (wantTrans) targetLang else if (sourceLang == "auto") "en" else "$sourceLang-Latn"
+        val chunks = lines.chunked(24)
+
+        val results = chunks.map { chunk ->
+            async(Dispatchers.IO) {
+                currentCoroutineContext().ensureActive()
+                val joined = chunk.joinToString("\n$sep\n")
+                val raw = callGoogleTranslateRaw(
+                    text = joined,
+                    sourceLang = sourceLang,
+                    targetLang = effectiveTarget,
+                    wantRoman = wantRoman,
+                ) ?: return@async ExtrasPair()
+
+                val trMap = HashMap<String, String>()
+                val rmMap = HashMap<String, String>()
+
+                if (wantTrans && raw.translation.isNotBlank() &&
+                    !(sameLanguage(raw.detectedLang, targetLang) && chunk.none { hasNonLatin(it) })
+                ) {
+                    val splitBySep = raw.translation.split(sepRegex).map { it.replace('\n', ' ').trim() }.filter { it.isNotEmpty() }
+                    val parts = if (splitBySep.size == chunk.size) {
+                        splitBySep
+                    } else {
+                        val byLine = raw.translation.lineSequence()
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() && it != sep }
+                            .toList()
+                        if (byLine.size == chunk.size) byLine else splitBatchResult(raw.translation)
+                    }
+                    if (parts.size == chunk.size) {
+                        chunk.forEachIndexed { idx, src ->
+                            parts[idx].takeIf { it.isNotEmpty() && !it.equals(src, true) }?.let { trMap[src] = it }
+                        }
+                    }
                 }
+
+                if (wantRoman && raw.roman.isNotBlank()) {
+                    val splitBySep = raw.roman.split(sepRegex)
+                        .map { it.trim().trimStart('-').trim() }
+                        .filter { it.isNotEmpty() }
+                    val parts = if (splitBySep.size == chunk.size) {
+                        splitBySep
+                    } else {
+                        val byLine = raw.roman.lineSequence()
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() && it != sep }
+                            .toList()
+                        if (byLine.size == chunk.size) byLine else emptyList()
+                    }
+                    if (parts.size == chunk.size) {
+                        chunk.forEachIndexed { idx, src ->
+                            if (hasNonLatin(src)) {
+                                parts[idx].takeIf { it.isNotEmpty() && !it.equals(src, true) }?.let { rmMap[src] = it }
+                            }
+                        }
+                    }
+                }
+
+                ExtrasPair(trans = trMap, roman = rmMap)
             }
+        }.awaitAll()
+
+        val mergedTrans = HashMap<String, String>()
+        val mergedRoman = HashMap<String, String>()
+        results.forEach {
+            mergedTrans.putAll(it.trans)
+            mergedRoman.putAll(it.roman)
         }
-        out
+        ExtrasPair(trans = mergedTrans, roman = mergedRoman)
     }
 
-    private suspend fun batchGoogleTranslate(
+    private suspend fun batchMyMemoryTranslate(
         lines: List<String>,
+        sourceLang: String,
         targetLang: String,
-        sourceLangHint: String? = null,
     ): Map<String, String> = withContext(Dispatchers.IO) {
         val out = HashMap<String, String>()
-        var googleBlocked = System.currentTimeMillis() < googleBackoffUntilMs
-        val detectedFallbackLang = sourceLangHint?.takeIf { it.isNotBlank() } ?: detectDominantLanguage(lines)
-
-        // 1. Try Google Translate in 20-line batches first (when not rate-limited)
-        if (!googleBlocked) {
-            for (chunk in lines.chunked(20)) {
-                currentCoroutineContext().ensureActive()
-                val joined = chunk.joinToString(BATCH_SEPARATOR)
-                val res = callGoogleTranslateRaw(joined, sourceLang = "auto", targetLang = targetLang, wantRoman = false)
-                if (res == null) {
-                    googleBlocked = true
-                    break
-                }
-                if (sameLanguage(res.detectedLang, targetLang) && chunk.none { hasNonLatin(it) }) {
-                    continue
-                }
-                val parts = splitBatchResult(res.translation)
-                if (parts.size == chunk.size) {
-                    chunk.forEachIndexed { idx, src ->
-                        parts[idx].trim().takeIf { it.isNotEmpty() }?.let { out[src] = it }
-                    }
-                    continue
-                }
-                val byLine = res.translation.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && it != ";" }.toList()
-                if (byLine.size == chunk.size) {
-                    chunk.forEachIndexed { idx, src -> out[src] = byLine[idx] }
-                }
+        if (sameLanguage(sourceLang, targetLang)) return@withContext out
+        val charBatches = mutableListOf<List<String>>()
+        var currentBatch = mutableListOf<String>()
+        var currentLen = 0
+        for (line in lines) {
+            val addLen = line.length + 3
+            if (currentBatch.isNotEmpty() && (currentLen + addLen > 420 || currentBatch.size >= 8)) {
+                charBatches.add(currentBatch)
+                currentBatch = mutableListOf()
+                currentLen = 0
             }
+            currentBatch.add(line)
+            currentLen += addLen
         }
+        if (currentBatch.isNotEmpty()) charBatches.add(currentBatch)
 
-        // 2. Compact batched MyMemory fallback (MAX 5 requests of <=420 chars each instead of 60 per-line requests!)
-        val remaining = lines.filter { it !in out }
-        if (remaining.isNotEmpty() && !sameLanguage(detectedFallbackLang, targetLang) && System.currentTimeMillis() >= myMemoryBackoffUntilMs) {
-            val charBatches = mutableListOf<List<String>>()
-            var currentBatch = mutableListOf<String>()
-            var currentLen = 0
-            for (line in remaining) {
-                val addLen = line.length + 3
-                if (currentBatch.isNotEmpty() && (currentLen + addLen > 420 || currentBatch.size >= 8)) {
-                    charBatches.add(currentBatch)
-                    currentBatch = mutableListOf()
-                    currentLen = 0
-                }
-                currentBatch.add(line)
-                currentLen += addLen
-            }
-            if (currentBatch.isNotEmpty()) charBatches.add(currentBatch)
-
-            for (batch in charBatches.take(5)) {
-                currentCoroutineContext().ensureActive()
-                if (System.currentTimeMillis() < myMemoryBackoffUntilMs) break
-                val translatedBatch = callMyMemoryBatch(batch, detectedFallbackLang, targetLang)
-                out.putAll(translatedBatch)
-            }
+        for (batch in charBatches.take(5)) {
+            currentCoroutineContext().ensureActive()
+            if (System.currentTimeMillis() < myMemoryBackoffUntilMs) break
+            out.putAll(callMyMemoryBatch(batch, sourceLang, targetLang))
         }
         out
     }
@@ -390,6 +597,8 @@ class LyricsRepository(
 
     private data class GoogleTransResult(val translation: String, val roman: String, val detectedLang: String?)
 
+    private data class TranslateEndpoint(val key: String, val baseUrl: String, val clientId: String, val userAgent: String)
+
     private suspend fun callGoogleTranslateRaw(
         text: String,
         sourceLang: String,
@@ -398,25 +607,53 @@ class LyricsRepository(
     ): GoogleTransResult? {
         val dtParams = if (wantRoman) "dt=t&dt=rm" else "dt=t"
         val endpoints = listOf(
-            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sourceLang&tl=$targetLang&$dtParams",
-            "https://clients5.google.com/translate_a/single?client=dict-chrome-ex&sl=$sourceLang&tl=$targetLang&$dtParams",
+            TranslateEndpoint(
+                key = "at_googleapis",
+                baseUrl = "https://translate.googleapis.com/translate_a/single",
+                clientId = "at",
+                userAgent = ANDROID_TRANSLATE_UA,
+            ),
+            TranslateEndpoint(
+                key = "at_google",
+                baseUrl = "https://translate.google.com/translate_a/single",
+                clientId = "at",
+                userAgent = ANDROID_TRANSLATE_UA,
+            ),
+            TranslateEndpoint(
+                key = "gtx_googleapis",
+                baseUrl = "https://translate.googleapis.com/translate_a/single",
+                clientId = "gtx",
+                userAgent = MOBILE_CHROME_UA,
+            ),
+            TranslateEndpoint(
+                key = "dict_clients5",
+                baseUrl = "https://clients5.google.com/translate_a/single",
+                clientId = "dict-chrome-ex",
+                userAgent = MOBILE_CHROME_UA,
+            ),
         )
-        var hitRateLimit = false
-        for (url in endpoints) {
+
+        for (ep in endpoints) {
             currentCoroutineContext().ensureActive()
+            if (isEndpointBackedOff(ep.key)) continue
+            val url = "${ep.baseUrl}?client=${ep.clientId}&sl=$sourceLang&tl=$targetLang&$dtParams"
             val formBody = FormBody.Builder().add("q", text).build()
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/134.0 Mobile Safari/537.36")
+                .header("User-Agent", ep.userAgent)
                 .post(formBody)
                 .build()
             val res = try {
                 client.executeCancellable(req).use { resp ->
                     if (resp.code == 429) {
-                        hitRateLimit = true
+                        backOffEndpoint(ep.key, 60_000L)
+                        runCatching { Log.w("DMusicLyrics", "Translate ${ep.key} HTTP 429 (backed off 60s)") }
                         return@use null
                     }
-                    if (!resp.isSuccessful) return@use null
+                    if (!resp.isSuccessful) {
+                        if (resp.code >= 500 || resp.code == 403) backOffEndpoint(ep.key, 30_000L)
+                        return@use null
+                    }
                     val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonArray
                     val sentences = arr.getOrNull(0)?.jsonArray ?: return@use null
                     val detected = arr.getOrNull(2)?.jsonPrimitive?.contentOrNull
@@ -439,11 +676,94 @@ class LyricsRepository(
                 return res
             }
         }
-        if (hitRateLimit) {
-            googleBackoffUntilMs = System.currentTimeMillis() + 90_000L
-        }
         return null
     }
+
+    // ------------------------------------------------------------------ Disk Cache (28-day LRU)
+
+    private fun diskCacheFile(sungTexts: List<String>, targetLang: String): File? {
+        val dir = diskCacheDir ?: return null
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(targetLang.lowercase().toByteArray())
+        digest.update(0)
+        sungTexts.forEach {
+            digest.update(it.toByteArray())
+            digest.update(10)
+        }
+        val hex = digest.digest().take(12).joinToString("") { "%02x".format(it) }
+        return File(dir, "$hex.json")
+    }
+
+    private fun loadDiskExtras(
+        sungTexts: List<String>,
+        targetLang: String,
+        wantRoman: Boolean,
+        wantTrans: Boolean,
+        romanOut: ConcurrentHashMap<String, String>,
+        transOut: ConcurrentHashMap<String, String>,
+    ) {
+        val file = diskCacheFile(sungTexts, targetLang) ?: return
+        if (!file.exists()) return
+        val ageMs = System.currentTimeMillis() - file.lastModified()
+        if (ageMs > DISK_CACHE_TTL_MS) {
+            runCatching { file.delete() }
+            return
+        }
+        runCatching {
+            val root = json.parseToJsonElement(file.readText()).jsonObject
+            if (wantRoman) {
+                root["r"]?.jsonObject?.forEach { (k, v) ->
+                    v.jsonPrimitive.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                        romanOut[k] = it
+                        romanCache[k] = it
+                    }
+                }
+            }
+            if (wantTrans) {
+                root["t"]?.jsonObject?.forEach { (k, v) ->
+                    v.jsonPrimitive.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                        transOut[k] = it
+                        transCache["${targetLang}_$k"] = it
+                    }
+                }
+            }
+            file.setLastModified(System.currentTimeMillis())
+        }
+    }
+
+    private fun saveDiskExtras(
+        sungTexts: List<String>,
+        targetLang: String,
+        romanMap: Map<String, String>,
+        transMap: Map<String, String>,
+    ) {
+        val dir = diskCacheDir ?: return
+        val file = diskCacheFile(sungTexts, targetLang) ?: return
+        runCatching {
+            if (!dir.exists()) dir.mkdirs()
+            val payload = buildJsonObject {
+                put("r", buildJsonObject {
+                    romanMap.forEach { (k, v) -> put(k, v) }
+                })
+                put("t", buildJsonObject {
+                    transMap.forEach { (k, v) -> put(k, v) }
+                })
+            }
+            val tmp = File(dir, "${file.name}.tmp")
+            tmp.writeText(payload.toString())
+            if (!tmp.renameTo(file)) {
+                file.writeText(payload.toString())
+                tmp.delete()
+            }
+            // Opportunistic lightweight LRU trim (>200 cached songs)
+            val all = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+            if (all != null && all.size > 220) {
+                all.sortedBy { it.lastModified() }.take(all.size - 180).forEach { it.delete() }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Lyrics Providers
 
     /**
      * Streams Better Lyrics SSE incrementally with a hard 4.5s read budget so already-arrived
@@ -586,7 +906,6 @@ class LyricsRepository(
                         .mapNotNull { it.jsonObject }
                     if (allHits.isEmpty()) return@use emptyList<LyricsData>()
 
-                    // Strict <= 8s duration match first, then relaxed <= 22s match (handles intro/outro differences!)
                     val strictHits = if (durSec <= 0) allHits else allHits.filter { hit ->
                         val d = hit["duration"]?.jsonPrimitive?.doubleOrNull ?: return@filter false
                         abs(d - durSec) <= 8.0
@@ -642,8 +961,10 @@ class LyricsRepository(
     }
 
     companion object {
-        private const val USER_AGENT = "DMusicAndroid/0.4.0"
-        private const val BATCH_SEPARATOR = "\n\n;\n\n"
+        private const val USER_AGENT = "DMusicAndroid/0.4.1"
+        private const val ANDROID_TRANSLATE_UA = "AndroidTranslate/5.3.0.RC02.130475354-53000263 5.1 phone TRANSLATE_OPM5_TEST_1"
+        private const val MOBILE_CHROME_UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/134.0 Mobile Safari/537.36"
+        private const val DISK_CACHE_TTL_MS = 28L * 24L * 60L * 60L * 1000L
         private val sseJson = Json { ignoreUnknownKeys = true }
 
         internal fun parseBetterLyricsSse(body: String, initialDurMs: Int): List<LyricsData> {
@@ -730,6 +1051,9 @@ class LyricsRepository(
             return baseA == baseB || (baseA == "in" && baseB == "id") || (baseA == "id" && baseB == "in")
         }
 
+        internal fun hasCjkIdeograph(text: String): Boolean =
+            text.any { ch -> Character.UnicodeBlock.of(ch) == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS }
+
         internal fun hasNonLatin(text: String): Boolean =
             text.any { ch ->
                 val block = Character.UnicodeBlock.of(ch)
@@ -788,5 +1112,142 @@ class LyricsRepository(
                 else -> "auto"
             }
         }
+    }
+}
+
+/**
+ * Zero-latency on-device romanizer:
+ * - Pure-Kotlin exact Revised Romanization for Korean Hangul, Hepburn for Japanese Kana, and Cyrillic.
+ * - Uses Android ICU `Transliterator` (API 29+) for Greek, Arabic, Thai, Devanagari, and offline CJK fallback.
+ */
+internal object LocalRomanizer {
+    private val HANGUL_INITIALS = arrayOf(
+        "g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"
+    )
+    private val HANGUL_MEDIALS = arrayOf(
+        "a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i"
+    )
+    private val HANGUL_FINALS = arrayOf(
+        "", "k", "k", "k", "n", "n", "n", "t", "l", "l", "l", "l", "l", "l", "l", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t"
+    )
+
+    private val CYRILLIC = mapOf(
+        'а' to "a", 'б' to "b", 'в' to "v", 'г' to "g", 'д' to "d", 'е' to "e", 'ё' to "yo",
+        'ж' to "zh", 'з' to "z", 'и' to "i", 'й' to "y", 'к' to "k", 'л' to "l", 'м' to "m",
+        'н' to "n", 'о' to "o", 'п' to "p", 'р' to "r", 'с' to "s", 'т' to "t", 'у' to "u",
+        'ф' to "f", 'х' to "kh", 'ц' to "ts", 'ч' to "ch", 'ш' to "sh", 'щ' to "shch",
+        'ъ' to "", 'ы' to "y", 'ь' to "", 'э' to "e", 'ю' to "yu", 'я' to "ya",
+    )
+
+    private val KANA_DIGRAPHS = mapOf(
+        "きゃ" to "kya", "きゅ" to "kyu", "きょ" to "kyo", "しゃ" to "sha", "しゅ" to "shu", "しょ" to "sho",
+        "ちゃ" to "cha", "ちゅ" to "chu", "ちょ" to "cho", "にゃ" to "nya", "にゅ" to "nyu", "にょ" to "nyo",
+        "ひゃ" to "hya", "ひゅ" to "hyu", "ひょ" to "hyo", "みゃ" to "mya", "みゅ" to "myu", "みょ" to "myo",
+        "りゃ" to "rya", "りゅ" to "ryu", "りょ" to "ryo", "ぎゃ" to "gya", "ぎゅ" to "gyu", "ぎょ" to "gyo",
+        "じゃ" to "ja", "じゅ" to "ju", "じょ" to "jo", "びゃ" to "bya", "びゅ" to "byu", "びょ" to "byo",
+        "ぴゃ" to "pya", "ぴゅ" to "pyu", "ぴょ" to "pyo", "ふぁ" to "fa", "ふぃ" to "fi", "ふぇ" to "fe", "ふぉ" to "fo",
+        "てぃ" to "ti", "でぃ" to "di", "ゔぁ" to "va", "ゔぃ" to "vi", "ゔぇ" to "ve", "ゔぉ" to "vo",
+    )
+
+    private val KANA_SINGLE = mapOf(
+        'あ' to "a", 'い' to "i", 'う' to "u", 'え' to "e", 'お' to "o",
+        'か' to "ka", 'き' to "ki", 'く' to "ku", 'け' to "ke", 'こ' to "ko",
+        'さ' to "sa", 'し' to "shi", 'す' to "su", 'せ' to "se", 'そ' to "so",
+        'た' to "ta", 'ち' to "chi", 'つ' to "tsu", 'て' to "te", 'と' to "to",
+        'な' to "na", 'に' to "ni", 'ぬ' to "nu", 'ね' to "ne", 'の' to "no",
+        'は' to "ha", 'ひ' to "hi", 'ふ' to "fu", 'へ' to "he", 'ほ' to "ho",
+        'ま' to "ma", 'み' to "mi", 'む' to "mu", 'め' to "me", 'も' to "mo",
+        'や' to "ya", 'ゆ' to "yu", 'よ' to "yo",
+        'ら' to "ra", 'り' to "ri", 'る' to "ru", 'れ' to "re", 'ろ' to "ro",
+        'わ' to "wa", 'を' to "o", 'ん' to "n",
+        'が' to "ga", 'ぎ' to "gi", 'ぐ' to "gu", 'げ' to "ge", 'ご' to "go",
+        'ざ' to "za", 'じ' to "ji", 'ず' to "zu", 'ぜ' to "ze", 'ぞ' to "zo",
+        'だ' to "da", 'ぢ' to "ji", 'づ' to "zu", 'で' to "de", 'ど' to "do",
+        'ば' to "ba", 'び' to "bi", 'ぶ' to "bu", 'べ' to "be", 'ぼ' to "bo",
+        'ぱ' to "pa", 'ぴ' to "pi", 'ぷ' to "pu", 'ぺ' to "pe", 'ぽ' to "po",
+        'ぁ' to "a", 'ぃ' to "i", 'ぅ' to "u", 'ぇ' to "e", 'ぉ' to "o",
+        'ゃ' to "ya", 'ゅ' to "yu", 'ょ' to "yo", 'ゔ' to "vu",
+    )
+
+    private fun toHiragana(ch: Char): Char =
+        if (ch in '\u30A1'..'\u30F6') (ch.code - 0x60).toChar() else ch
+
+    fun romanizeExactNonCjk(input: String): String? {
+        val sb = StringBuilder(input.length * 2)
+        var i = 0
+        var transformed = false
+        while (i < input.length) {
+            val ch = input[i]
+            val code = ch.code
+            when {
+                code in 0xAC00..0xD7A3 -> {
+                    val idx = code - 0xAC00
+                    sb.append(HANGUL_INITIALS[idx / 588])
+                    sb.append(HANGUL_MEDIALS[(idx % 588) / 28])
+                    sb.append(HANGUL_FINALS[idx % 28])
+                    transformed = true
+                    i++
+                }
+                ch == 'っ' || ch == 'ッ' -> {
+                    if (i + 1 < input.length) {
+                        val nextH = toHiragana(input[i + 1])
+                        val nextRom = KANA_SINGLE[nextH]
+                        if (!nextRom.isNullOrEmpty()) sb.append(nextRom[0])
+                    }
+                    transformed = true
+                    i++
+                }
+                ch == 'ー' -> {
+                    val prev = sb.lastOrNull()
+                    if (prev != null && prev in "aeiou") sb.append(prev)
+                    transformed = true
+                    i++
+                }
+                toHiragana(ch) in '\u3041'..'\u3096' -> {
+                    val h1 = toHiragana(ch)
+                    val pair = if (i + 1 < input.length) "$h1${toHiragana(input[i + 1])}" else ""
+                    val di = KANA_DIGRAPHS[pair]
+                    if (di != null) {
+                        sb.append(di)
+                        i += 2
+                    } else {
+                        sb.append(KANA_SINGLE[h1] ?: ch)
+                        i++
+                    }
+                    transformed = true
+                }
+                CYRILLIC.containsKey(ch.lowercaseChar()) -> {
+                    val mapped = CYRILLIC[ch.lowercaseChar()].orEmpty()
+                    if (ch.isUpperCase() && mapped.isNotEmpty()) {
+                        sb.append(mapped.replaceFirstChar { it.uppercase() })
+                    } else {
+                        sb.append(mapped)
+                    }
+                    transformed = true
+                    i++
+                }
+                else -> {
+                    sb.append(ch)
+                    i++
+                }
+            }
+        }
+        val candidate = sb.toString().trim()
+        if (transformed && !LyricsRepository.hasNonLatin(candidate)) {
+            return candidate
+        }
+        // Try Android ICU Transliterator for Arabic, Thai, Greek, Devanagari, etc.
+        return tryIcuTransliterate(input)
+    }
+
+    fun romanizeFallbackAny(input: String): String? =
+        romanizeExactNonCjk(input) ?: tryIcuTransliterate(input)
+
+    private fun tryIcuTransliterate(input: String): String? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        return runCatching {
+            val tr = android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII")
+            tr.transliterate(input)?.trim()?.takeIf { it.isNotBlank() && !it.equals(input, true) }
+        }.getOrNull()
     }
 }

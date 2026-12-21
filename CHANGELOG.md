@@ -2,6 +2,13 @@
 
 Catatan perubahan untuk setiap rilis **D'Music**. Ringkasan versi terbaru juga tampil langsung di dialog pembaruan dalam aplikasi dan di [GitHub Releases](https://github.com/danzyyy19/d-music/releases).
 
+## [v0.4.1] - 2026-12-21
+
+### Perbaikan bug & performa
+- **Romanji & terjemahan cepat tanpa kena limit 429:** Menambahkan endpoint `AndroidTranslate (client=at)` yang mengambil terjemahan sekaligus Romanji dalam 1 permintaan paralel dengan `Unison /translate`, pembaruan UI bertahap (muncul begitu hasil tercepat masuk), romanisasi lokal instan (Hangul, Kana, Sirilik, Arab, Thai), dan cache disk LRU 28 hari (`0 ms` saat lagu diputar ulang).
+- **Kenali Lagu (Shazam) berfungsi penuh:** Memindahkan proses FFT & HTTP Shazam ke coroutine terpisah agar perekaman `AudioRecord` tidak lagi overflow/memotong audio di detik ke-4 & ke-8, memakai sumber mikrofon `VOICE_RECOGNITION` (fallback `MIC`/`UNPROCESSED`) dengan dukungan fallback `48 kHz -> 16 kHz`, normalisasi gain otomatis untuk musik ruangan, serta diagnostik error yang jelas.
+- **Menu login Discord terbuka mulus:** Memindahkan layar login Discord WebView keluar dari dialog pengaturan (menghilangkan bug dialog bersarang di Android), menambahkan `CookieManager`, `WebChromeClient` dengan bilah progres, pencegahan redirect `discord://`, dan penangkapan sesi otomatis dari header `Authorization` maupun `localStorage`.
+
 ## [v0.4.0] - 2026-12-21
 
 ### Fitur baru

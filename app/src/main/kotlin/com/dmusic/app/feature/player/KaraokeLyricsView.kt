@@ -171,7 +171,7 @@ fun KaraokeLyricsView(
                 contentAlignment = Alignment.Center,
             ) {
                 when {
-                    bundle.loading -> {
+                    bundle.loading && (lyrics == null || lyrics.lines.isEmpty()) -> {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(color = visuals.accent, strokeWidth = 2.5.dp)
                             Spacer(Modifier.height(12.dp))

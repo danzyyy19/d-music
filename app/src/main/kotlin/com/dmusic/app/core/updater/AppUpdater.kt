@@ -489,6 +489,12 @@ class AppUpdater(
         const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
         val BUNDLED_CHANGELOG: String = """
+            v0.4.1 — Lirik Terjemahan & Romanji Instan, Kenali Lagu & Login Discord
+            • Lirik terjemahan & Romanji kini memakai cache disk 28 hari (0ms saat diputar ulang), romanisasi on-device instan (Korea, Kana, Sirilik, Arab, Thai), serta endpoint AndroidTranslate (client=at) paralel dengan Unison sehingga tetap lancar meski Google gtx terkena limit 429
+            • Lirik & terjemahan muncul bertahap segera setelah penyedia tercepat merespons tanpa menunggu server lain selesai
+            • Perbaikan Kenali Lagu (Shazam): proses sidik jari & permintaan server kini berjalan asinkron agar buffer mikrofon tidak pernah terpotong, memakai sumber audio VOICE_RECOGNITION/MIC dengan fallback 48kHz->16kHz, normalisasi volume otomatis untuk musik ruangan, dan pesan error yang jelas
+            • Perbaikan menu login Discord: memindahkan DiscordLoginWebViewDialog ke dialog top-level (bebas bug dialog bersarang), menambahkan CookieManager, indikator muat, blokir redirect discord://, dan penyadapan otomatis header Authorization saat login selesai
+
             v0.4.0 — Stabilitas Jaringan, Equalizer Nyata, Discord RPC & Fitur Lengkap
             • Isolasi 3 jalur jaringan terpisah (Streaming/Cari, Cover Album Coil, Lirik/Terjemahan) + pembatalan HTTP instan agar performa tetap kencang walau memutar musik berjam-jam
             • Perbaikan total sampul album saat auto-next: preloading lagu berikutnya, cache bersama 544px, HTTP/2 keep-alive anti-putus, dan auto-retry dengan fallback YouTube

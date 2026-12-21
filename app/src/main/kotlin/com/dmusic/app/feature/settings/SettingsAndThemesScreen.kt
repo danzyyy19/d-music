@@ -4,6 +4,11 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
@@ -98,6 +103,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -171,6 +177,7 @@ private enum class ActiveSettingsPicker {
     TranslationLang,
     Equalizer,
     DiscordRpc,
+    DiscordLogin,
     Jam,
     Scrobble,
     Notification,
@@ -926,10 +933,18 @@ fun SettingsAndThemesScreen(
             state = discordState,
             settings = settings,
             onSaveSettings = onSetDiscordRpc,
+            onOpenDiscordLogin = { activePicker = ActiveSettingsPicker.DiscordLogin },
             onSaveToken = onSaveDiscordToken,
             onClearToken = onClearDiscordToken,
             onReconnect = onReconnectDiscordRpc,
             onDismiss = { activePicker = null },
+        )
+        ActiveSettingsPicker.DiscordLogin -> DiscordLoginWebViewDialog(
+            onTokenCaptured = { tok ->
+                onSaveDiscordToken(tok)
+                activePicker = ActiveSettingsPicker.DiscordRpc
+            },
+            onDismiss = { activePicker = ActiveSettingsPicker.DiscordRpc },
         )
         ActiveSettingsPicker.Jam -> JamSettingsDialog(
             jamState = jamState,
@@ -1115,6 +1130,7 @@ private fun DiscordRpcSettingsDialog(
     state: DiscordRpcUiState,
     settings: UserSettings,
     onSaveSettings: (Boolean, String, Boolean, Boolean) -> Unit,
+    onOpenDiscordLogin: () -> Unit,
     onSaveToken: (String) -> Unit,
     onClearToken: () -> Unit,
     onReconnect: () -> Unit,
@@ -1126,7 +1142,6 @@ private fun DiscordRpcSettingsDialog(
     var showPaused by remember(settings.discordShowWhenPaused) { mutableStateOf(settings.discordShowWhenPaused) }
     var showButtons by remember(settings.discordShowButtons) { mutableStateOf(settings.discordShowButtons) }
     var manualToken by remember { mutableStateOf("") }
-    var showLoginWebView by remember { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1222,13 +1237,19 @@ private fun DiscordRpcSettingsDialog(
                 // Account login / token section
                 if (!state.hasToken) {
                     Button(
-                        onClick = { showLoginWebView = true },
+                        onClick = onOpenDiscordLogin,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5865F2)),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Masuk ke Akun Discord", color = Color.White, fontWeight = FontWeight.SemiBold)
                     }
+                    Text(
+                        text = "Catatan Android: berbeda dengan PC (Discord Desktop punya IPC lokal tanpa login), aplikasi Discord Android tidak menyediakan IPC lokal untuk pemutar musik. Login 1 kali di sini agar D'Music bisa memperbarui status langsung, atau pakai aplikasi bridge MediaSession seperti Kizzy.",
+                        color = visuals.textDim,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                    )
                     OutlinedTextField(
                         value = manualToken,
                         onValueChange = { manualToken = it },
@@ -1341,16 +1362,6 @@ private fun DiscordRpcSettingsDialog(
             }
         }
     }
-
-    if (showLoginWebView) {
-        DiscordLoginWebViewDialog(
-            onTokenCaptured = { tok ->
-                showLoginWebView = false
-                onSaveToken(tok)
-            },
-            onDismiss = { showLoginWebView = false },
-        )
-    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -1360,10 +1371,45 @@ private fun DiscordLoginWebViewDialog(
     onDismiss: () -> Unit,
 ) {
     var captured by remember { mutableStateOf(false) }
+    var loadProgress by remember { mutableIntStateOf(0) }
+    var pageError by remember { mutableStateOf<String?>(null) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    val pollJs = remember {
+        """
+        (function() {
+          try {
+            var direct = window.localStorage && window.localStorage.getItem('token');
+            if (direct) return direct;
+          } catch (e) {}
+          try {
+            var f = document.createElement('iframe');
+            f.style.display = 'none';
+            document.body.appendChild(f);
+            var ft = f.contentWindow && f.contentWindow.localStorage && f.contentWindow.localStorage.getItem('token');
+            f.remove();
+            if (ft) return ft;
+          } catch (e) {}
+          return '';
+        })();
+        """.trimIndent()
+    }
+
+    fun tryCaptureRaw(raw: String?) {
+        if (captured) return
+        val clean = raw?.replace("\\\"", "")?.trim('"', ' ', '\n', '\r') ?: return
+        if (clean.length >= 25 && clean != "null" && !clean.startsWith("Bearer ", true)) {
+            captured = true
+            onTokenCaptured(clean)
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF111214)) {
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -1371,46 +1417,122 @@ private fun DiscordLoginWebViewDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color(0xFF1E1F22))
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Masuk ke Discord", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, "Tutup", tint = Color.White)
+                    Text(
+                        "Masuk ke Discord",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = {
+                                webViewRef?.evaluateJavascript(pollJs) { raw -> tryCaptureRaw(raw) }
+                            },
+                        ) {
+                            Text("Ambil Sesi", color = Color(0xFF8EA1E1), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Rounded.Close, "Tutup", tint = Color.White)
+                        }
+                    }
+                }
+                if (loadProgress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { loadProgress / 100f },
+                        color = Color(0xFF5865F2),
+                        trackColor = Color(0xFF2B2D31),
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                    )
+                }
+                pageError?.let { err ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF3B1D22))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(err, color = Color(0xFFFFB4AB), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            pageError = null
+                            webViewRef?.loadUrl("https://discord.com/login")
+                        }) {
+                            Text("Muat Ulang", color = Color.White, fontSize = 12.sp)
+                        }
                     }
                 }
                 AndroidView(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     factory = { ctx ->
                         WebView(ctx).apply {
+                            webViewRef = this
+                            layoutParams = android.view.ViewGroup.LayoutParams(
+                                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            )
+                            isFocusable = true
+                            isFocusableInTouchMode = true
+                            setBackgroundColor(android.graphics.Color.parseColor("#313338"))
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(this, true)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
-                            settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"
-                            val pollJs = """
-                                (function() {
-                                  try {
-                                    var t = localStorage.getItem('token');
-                                    if (t) return t;
-                                    var f = document.createElement('iframe');
-                                    document.body.appendChild(f);
-                                    var ft = f.contentWindow.localStorage.getItem('token');
-                                    f.remove();
-                                    return ft || '';
-                                  } catch (e) { return ''; }
-                                })();
-                            """.trimIndent()
+                            settings.databaseEnabled = true
+                            settings.javaScriptCanOpenWindowsAutomatically = true
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            // Clean modern Chrome Mobile UA (without "Version/4.0" or "; wv" which Discord treats as legacy Android Browser 4.0!)
+                            settings.userAgentString =
+                                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.6998.135 Mobile Safari/537.36"
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    loadProgress = newProgress
+                                }
+                            }
+
                             webViewClient = object : WebViewClient() {
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): WebResourceResponse? {
+                                    val reqUrl = request?.url?.toString().orEmpty()
+                                    if (!captured && reqUrl.contains("discord.com/api/")) {
+                                        val auth = request?.requestHeaders?.entries
+                                            ?.firstOrNull { it.key.equals("authorization", ignoreCase = true) }
+                                            ?.value
+                                            ?.trim()
+                                        if (!auth.isNullOrBlank() && auth.length >= 25 &&
+                                            !auth.equals("undefined", true) &&
+                                            !auth.startsWith("Bearer ", true)
+                                        ) {
+                                            view?.post { tryCaptureRaw(auth) }
+                                        }
+                                    }
+                                    return super.shouldInterceptRequest(view, request)
+                                }
+
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                    val urlStr = request?.url?.toString().orEmpty()
+                                    // Keep discord.com navigation inside WebView; block discord:// deep-link hijacking
+                                    if (urlStr.startsWith("discord://") || urlStr.startsWith("intent://")) {
+                                        return true
+                                    }
+                                    return false
+                                }
+
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     if (captured || view == null || url == null) return
                                     if (url.contains("discord.com/channels") || url.contains("discord.com/app")) {
-                                        view.evaluateJavascript(pollJs) { raw ->
-                                            val clean = raw?.replace("\\\"", "")?.trim('"', ' ', '\n') ?: ""
-                                            if (!captured && clean.length >= 20 && clean != "null") {
-                                                captured = true
-                                                onTokenCaptured(clean)
-                                            }
-                                        }
+                                        view.evaluateJavascript(pollJs) { raw -> tryCaptureRaw(raw) }
                                     }
                                 }
 
@@ -1418,13 +1540,17 @@ private fun DiscordLoginWebViewDialog(
                                     super.doUpdateVisitedHistory(view, url, isReload)
                                     if (captured || view == null || url == null) return
                                     if (url.contains("discord.com/channels") || url.contains("discord.com/app")) {
-                                        view.evaluateJavascript(pollJs) { raw ->
-                                            val clean = raw?.replace("\\\"", "")?.trim('"', ' ', '\n') ?: ""
-                                            if (!captured && clean.length >= 20 && clean != "null") {
-                                                captured = true
-                                                onTokenCaptured(clean)
-                                            }
-                                        }
+                                        view.evaluateJavascript(pollJs) { raw -> tryCaptureRaw(raw) }
+                                    }
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?,
+                                ) {
+                                    if (request?.isForMainFrame == true) {
+                                        pageError = "Gagal memuat halaman Discord: ${error?.description ?: "periksa koneksi internet"}"
                                     }
                                 }
                             }

@@ -1,5 +1,7 @@
 package com.dmusic.app
 
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import com.dmusic.app.core.cipher.EjsCipherSolver
 import com.dmusic.app.core.database.MusicDatabase
 import com.dmusic.app.core.database.TasteProfile
@@ -829,5 +831,74 @@ class MusicAppTest {
         assertTrue(api.dispatcher !== bg.dispatcher)
         assertTrue(img.dispatcher !== bg.dispatcher)
         assertTrue(api.dns === img.dns && img.dns === bg.dns)
+    }
+
+    @Test
+    fun localRomanizerHandlesHangulKanaCyrillicOffline() {
+        // Korean Hangul -> Revised Romanization (instant, 0ms, offline)
+        val ko = com.dmusic.app.core.lyrics.LocalRomanizer.romanizeExactNonCjk("마지막처럼")
+        assertNotNull(ko)
+        assertTrue("Expected Hangul romanization, got $ko", ko!!.contains("majimak", ignoreCase = true))
+
+        // Japanese Hiragana/Katakana -> Hepburn Romaji (instant, 0ms, offline)
+        val jaKana = com.dmusic.app.core.lyrics.LocalRomanizer.romanizeExactNonCjk("ありがとう コーヒー")
+        assertNotNull(jaKana)
+        assertTrue("Expected Kana romanization, got $jaKana", jaKana!!.contains("arigatou", ignoreCase = true))
+
+        // Russian Cyrillic -> Latin (instant, 0ms, offline)
+        val ru = com.dmusic.app.core.lyrics.LocalRomanizer.romanizeExactNonCjk("Привет мир")
+        assertNotNull(ru)
+        assertEquals("Privet mir", ru)
+    }
+
+    @Test
+    fun songRecognizerNormalizesQuietAudioAndMatchesRealShazam() = kotlinx.coroutines.test.runTest {
+        // 1. Quiet audio normalization boosts room-volume signal without clipping
+        val quiet = ShortArray(16_000) { i ->
+            (kotlin.math.sin(2.0 * Math.PI * 1000.0 * i / 16_000.0) * 800.0).toInt().toShort()
+        }
+        val norm = com.dmusic.app.core.recognize.SongRecognizer.normalizeAudio(quiet)
+        val peakNorm = norm.maxOf { kotlin.math.abs(it.toInt()) }
+        assertTrue("Expected quiet audio boosted above 8000 peak, got $peakNorm", peakNorm >= 8000)
+
+        // 2. Shazam signature binary structure & CRC32 validation (percussive multi-harmonic tone with onsets)
+        val gatedTone = ShortArray(3 * 16_000) { i ->
+            val t = i.toDouble() / 16_000.0
+            val phase = (t * 4.0) % 1.0
+            val env = if (phase < 0.35) kotlin.math.exp(-phase * 9.0) * 20000.0 else 0.0
+            val s = env * (0.6 * kotlin.math.sin(2.0 * Math.PI * 1000.0 * t) + 0.4 * kotlin.math.sin(2.0 * Math.PI * 2200.0 * t))
+            s.toInt().coerceIn(-32768, 32767).toShort()
+        }
+        val sig = com.dmusic.app.core.recognize.ShazamSignature.fromSamples(gatedTone)
+        assertTrue("Expected spectral peaks > 0, got ${sig.peakCount}", sig.peakCount > 0)
+        assertTrue(sig.toUri().startsWith("data:audio/vnd.shazam.sig;base64,"))
+        assertEquals(3000, sig.durationMs)
+
+        // 3. Optional local real-song live verification against amp.shazam.com (skipped on CI)
+        val realPcmFile = java.io.File("C:\\Users\\danic\\.gemini\\antigravity\\brain\\ac1f4d18-638b-48d6-acd0-21892ce6407b\\scratch\\rick_16k.pcm")
+        if (realPcmFile.exists()) {
+            val rawBytes = realPcmFile.readBytes()
+            val bb = java.nio.ByteBuffer.wrap(rawBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val samples = ShortArray(rawBytes.size / 2) { bb.short }
+            val realSig = com.dmusic.app.core.recognize.ShazamSignature.fromSamples(
+                com.dmusic.app.core.recognize.SongRecognizer.normalizeAudio(samples)
+            )
+            assertTrue("Real music must produce spectral peaks", realSig.peakCount > 50)
+            val http = okhttp3.OkHttpClient.Builder().build()
+            val nowMs = System.currentTimeMillis()
+            val reqJson = """{"geolocation":{"altitude":300,"latitude":45,"longitude":2},"signature":{"samplems":${realSig.durationMs},"timestamp":$nowMs,"uri":"${realSig.toUri()}"},"timestamp":$nowMs,"timezone":"Europe/Paris"}"""
+            val url = "https://amp.shazam.com/discovery/v5/en/US/android/-/tag/${java.util.UUID.randomUUID().toString().uppercase()}/${java.util.UUID.randomUUID()}?sync=true&webv3=true&sampling=true&connected=&shazamapiversion=v3&sharehub=true&video=v3"
+            val req = okhttp3.Request.Builder()
+                .url(url)
+                .header("User-Agent", "Dalvik/2.1.0 (Linux; U; Android 6.0.1; SM-G920F Build/MMB29K)")
+                .header("Content-Language", "en_US")
+                .post(reqJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                val respBody = resp.body?.string().orEmpty()
+                assertEquals(200, resp.code)
+                assertTrue("Expected Shazam to recognize Never Gonna Give You Up! Got: ${respBody.take(300)}", respBody.contains("Never Gonna Give You Up", ignoreCase = true))
+            }
+        }
     }
 }
