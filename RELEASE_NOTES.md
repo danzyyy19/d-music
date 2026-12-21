@@ -1,15 +1,14 @@
-## D'Music v0.4.2
+## D'Music v0.4.3
 
-Rilis perbaikan menyeluruh hasil audit mendalam untuk Discord Rich Presence, tampilan gambar notifikasi media, serta kestabilan pemutaran, unduhan offline, tema kustom, dan Mode Terang.
+Pembaruan ini menghadirkan koleksi Widget Layar Utama dengan studio kustomisasi langsung, perombakan total tampilan halaman Setelan agar selaras dengan seluruh aplikasi, serta perbaikan final bug `401` saat login Discord Rich Presence.
 
-### Perbaikan utama
-- **Discord Rich Presence tidak lagi macet di "Menghubungkan ke Discord...":** Koneksi WebSocket Gateway kini memakai `OkHttpClient` khusus (`callTimeout = 0`, `readTimeout = 0`, ping 25 detik), memeriksa keabsahan token lewat `/api/v9/users/@me` sebelum membuka Gateway, menangani `onClosing` dan timeout handshake 15 detik, membersihkan sesi lama saat login ulang, serta menampilkan lagu aktif sungguhan pada kartu pratinjau.
-- **Tampilan sampul album notifikasi langsung berubah live:** Perubahan gaya sampul (Original, Kartu Membulat, Piringan Vinyl, Poster + Glow, Minimalis) dan subjudul kini langsung diterapkan ke notifikasi Android/Samsung One UI tanpa menjeda lagu melalui `ExoPlayer.replaceMediaItem` dan `EVENT_MEDIA_METADATA_CHANGED`.
-- **Tombol Tutup notifikasi aman:** Menekan tombol Tutup di notifikasi tidak lagi membuat pemutaran berikutnya gagal dengan pesan layanan audio belum siap.
-- **Perbaikan audit 18 bug tambahan:** Memperbaiki sinkronisasi tamu Listen Together (Jam) di Main thread, mencegah unduhan APK Auto-Updater terpotong di 10 detik dan Podcast/stream fallback terpotong di 9 detik, mencegah unduhan offline menyimpan `.m3u8` sebagai `.m4a` (plus unduhan chunked 512 KB & sampul lokal offline), menjaga warna tema kustom/komunitas, memperbaiki kontras Mode Terang di Now Playing, menyinkronkan offset lirik Video MV, mencegah Crossfade melewati Sleep Timer, memperbaiki drag-cancel seekbar, scroll 10-Band EQ, paginasi playlist >100 lagu, dan izin notifikasi Android 13–15.
+### Yang baru & diperbaiki
+- **Widget Layar Utama (4 gaya + pemasangan 1 ketuk):** Pilih antara **Kartu Album (4x2)**, **Kapsul Ringkas (4x1)**, **Piringan Vinyl (2x2)**, dan **Poster Penuh (4x2)**. Atur warna permukaan (ikuti sampul, gelap grafit, terang kertas, atau transparan), bentuk sudut, dan tombol favorit langsung dari **Setelan › Widget Layar Utama** dengan pratinjau lagu yang sedang diputar.
+- **Tampilan Setelan diperbarui menyeluruh:** Seluruh sakelar, slider, tombol, dan kolom teks di Setelan kini memakai kontrol studio D'Music yang lebih ramping dan rapi, kontras teks otomatis pada warna sampul terang, kartu pintasan 2x2 (Tema, Widget, Notifikasi, Equalizer), baris navigasi yang tidak memotong judul, serta pratinjau notifikasi media yang menampilkan lagu aktif sungguhan.
+- **Perbaikan login Discord 401:** WebView login Discord kini memverifikasi setiap kandidat token ke `/api/v9/users/@me` (HTTP 200) sebelum menutup dialog sehingga token lama yang sudah kedaluwarsa tidak akan tertangkap ulang, mendukung penyimpanan multi-akun Discord, membersihkan sesi khusus `discord.com` saat login ulang tanpa memutus login Google, dan menyediakan tombol 1 ketuk **Masuk Ulang Discord**.
 
 ### Cara memperbarui
 - Buka **D'Music** lalu ketuk **Unduh & Pasang** di dialog pembaruan (atau lewat **Setelan › Tentang & pembaruan › Periksa pembaruan sekarang**).
-- Atau unduh **`DMusic-v0.4.2.apk`** di bawah dan pasang langsung tanpa perlu uninstall.
+- Atau unduh **`DMusic-v0.4.3.apk`** di bawah dan pasang langsung tanpa perlu uninstall.
 
 <sub>Copyright 2026 danzyyy · GPL-3.0 · [Saweria](https://saweria.co/danzyyy19)</sub>

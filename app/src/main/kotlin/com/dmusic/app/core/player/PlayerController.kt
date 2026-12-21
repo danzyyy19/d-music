@@ -44,6 +44,8 @@ import com.dmusic.app.core.network.TrackHeatmap
 import com.dmusic.app.core.vault.NotificationArtStyle
 import com.dmusic.app.core.vault.NotificationSubtitleMode
 import com.dmusic.app.core.vault.UserSettings
+import com.dmusic.app.widget.MusicWidgetUpdater
+import com.dmusic.app.widget.WidgetSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -221,6 +223,30 @@ class PlayerController(
         } else {
             discordRpc.updatePresence(null)
         }
+        pushWidgetSnapshot()
+    }
+
+    private fun pushWidgetSnapshot(immediate: Boolean = false) {
+        val st = _state.value
+        val cur = st.currentTrack
+        val pos = exoPlayer?.currentPosition?.takeIf { it >= 0L } ?: _positionMs.value
+        val dur = exoPlayer?.duration?.takeIf { it > 0L } ?: st.durationMs
+        val progress = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+        val snap = if (cur != null) {
+            WidgetSnapshot(
+                trackId = cur.id,
+                title = cur.title,
+                artist = cur.artistLine.ifBlank { "D'Music" },
+                album = cur.album?.name.orEmpty(),
+                thumbUrl = cur.bestThumbUrl(544),
+                isPlaying = st.isPlaying,
+                isLiked = cur.id in st.likedIds,
+                progressFrac = progress,
+            )
+        } else {
+            WidgetSnapshot()
+        }
+        MusicWidgetUpdater.requestUpdate(context, snapshot = snap, immediate = immediate)
     }
 
     @Volatile
@@ -424,6 +450,7 @@ class PlayerController(
                     )
                 }
                 refreshNotificationMetadata()
+                pushWidgetSnapshot(immediate = true)
                 if (savedOfflineLyrics == null && !currentSettings.offlineMode) {
                     fetchLyricsFor(track, (track.durationSec ?: 0) * 1000)
                 }
@@ -482,6 +509,13 @@ class PlayerController(
             prev.notifSubtitleMode != settings.notifSubtitleMode
         ) {
             refreshNotificationMetadata()
+        }
+        if (prev.widgetStylePreset != settings.widgetStylePreset ||
+            prev.widgetSurfaceMode != settings.widgetSurfaceMode ||
+            prev.widgetCornerStyle != settings.widgetCornerStyle ||
+            prev.widgetShowFavorite != settings.widgetShowFavorite
+        ) {
+            pushWidgetSnapshot(immediate = true)
         }
         if (prev.highQualityPremium != settings.highQualityPremium ||
             prev.preferStudioAudio != settings.preferStudioAudio ||
@@ -1245,6 +1279,7 @@ class PlayerController(
             val set = if (nowLiked) st.likedIds + track.id else st.likedIds - track.id
             st.copy(likedIds = set)
         }
+        pushWidgetSnapshot(immediate = true)
         _events.tryEmit((if (nowLiked) "Ditambahkan ke Favorit" else "Dihapus dari Favorit") to false)
         if (track.localUri == null) {
             scope.launch {

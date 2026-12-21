@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.FormatBold
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Image
@@ -73,6 +75,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Search
@@ -85,6 +88,7 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.Waves
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -103,10 +107,12 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -140,6 +146,7 @@ import com.dmusic.app.core.designsystem.LocalAppVisuals
 import com.dmusic.app.core.designsystem.LocalAppStrings
 import com.dmusic.app.core.designsystem.TranslationLanguages
 import com.dmusic.app.core.integrations.DiscordRpcUiState
+import com.dmusic.app.core.integrations.DiscordTokenVerification
 import com.dmusic.app.core.jam.JamUiState
 import com.dmusic.app.core.model.GoogleSession
 import com.dmusic.app.core.network.ProxyMode
@@ -162,6 +169,11 @@ import com.dmusic.app.core.vault.SeekbarWaveStyle
 import com.dmusic.app.core.vault.ThemeAppearanceMode
 import com.dmusic.app.core.vault.UserSettings
 import com.dmusic.app.core.vault.VisualizerStyle
+import com.dmusic.app.core.vault.WidgetCornerStyle
+import com.dmusic.app.core.vault.WidgetStylePreset
+import com.dmusic.app.core.vault.WidgetSurfaceMode
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private enum class ActiveSettingsPicker {
     AppearanceMode,
@@ -182,6 +194,7 @@ private enum class ActiveSettingsPicker {
     Jam,
     Scrobble,
     Notification,
+    Widget,
     Changelog,
 }
 
@@ -247,6 +260,7 @@ fun SettingsAndThemesScreen(
     onPreviewEqBands: (Boolean, List<Float>) -> Unit = { _, _ -> },
     onSetEqBands: (String, List<Float>) -> Unit,
     onSetDiscordRpc: (Boolean, String, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    onVerifyDiscordToken: suspend (String) -> DiscordTokenVerification = { DiscordTokenVerification(valid = true, httpCode = 200) },
     onSaveDiscordToken: (String) -> Unit = {},
     onClearDiscordToken: () -> Unit = {},
     onReconnectDiscordRpc: () -> Unit = {},
@@ -258,6 +272,11 @@ fun SettingsAndThemesScreen(
     onSetNotifActionLeft: (NotificationActionChoice) -> Unit,
     onSetNotifActionRight: (NotificationActionChoice) -> Unit,
     onSetNotifSubtitleMode: (NotificationSubtitleMode) -> Unit,
+    onSetWidgetStylePreset: (WidgetStylePreset) -> Unit = {},
+    onSetWidgetSurfaceMode: (WidgetSurfaceMode) -> Unit = {},
+    onSetWidgetCornerStyle: (WidgetCornerStyle) -> Unit = {},
+    onSetWidgetShowFavorite: (Boolean) -> Unit = {},
+    onPinHomeWidget: (WidgetStylePreset) -> Unit = {},
     onClearHistory: () -> Unit,
     onSaveJamServerUrl: (String) -> Unit,
     onSaveListenBrainz: (String, String) -> Unit,
@@ -283,10 +302,11 @@ fun SettingsAndThemesScreen(
 
     val totalMb = remember(downloads) { downloads.sumOf { it.sizeBytes } / (1024f * 1024f) }
     val previewThemes = remember(themes) { themes.take(10) }
+    var discordLoginClearSession by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 20.dp, start = 16.dp, end = 16.dp),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp, start = 16.dp, end = 16.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Header
@@ -304,7 +324,7 @@ fun SettingsAndThemesScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "D'Music · ${visuals.preset.name}",
+                        text = "D'Music v$currentVersion · ${visuals.preset.name}",
                         color = visuals.textDim,
                         fontSize = 12.sp,
                     )
@@ -322,7 +342,21 @@ fun SettingsAndThemesScreen(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.AccountCircle, null, tint = visuals.textDim, modifier = Modifier.size(28.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(visuals.text.copy(alpha = 0.08f))
+                            .border(0.8.dp, visuals.text.copy(alpha = 0.10f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val initial = session?.accountName?.firstOrNull()?.uppercaseChar()?.toString()
+                        if (initial != null) {
+                            Text(initial, color = visuals.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        } else {
+                            Icon(Icons.Rounded.AccountCircle, null, tint = visuals.textDim, modifier = Modifier.size(22.dp))
+                        }
+                    }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -337,29 +371,29 @@ fun SettingsAndThemesScreen(
                             text = if (session != null) {
                                 buildString {
                                     session.accountHandle?.let { append("$it · ") }
-                                    append(if (session.isPremium) "YouTube Premium 256 kbps" else "YouTube Music")
+                                    append(if (session.isPremium) "YouTube Premium" else "YouTube Music")
                                 }
-                            } else "Masuk Google untuk playlist, lagu disukai & 256 kbps",
+                            } else "Sinkron playlist & audio 256 kbps",
                             color = visuals.textDim,
                             fontSize = 12.sp,
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(10.dp))
                     if (session != null) {
-                        TextButton(onClick = onSignOut) {
-                            Text(strings.signOut, color = visuals.accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        }
+                        DMusicSecondaryButton(
+                            text = strings.signOut,
+                            onClick = onSignOut,
+                            textColor = Color(0xFFFF8A80),
+                            modifier = Modifier.height(36.dp),
+                        )
                     } else {
-                        Button(
+                        DMusicPrimaryButton(
+                            text = "Masuk",
                             onClick = onOpenGoogleSignIn,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        ) {
-                            Text("Masuk", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        }
+                            modifier = Modifier.height(36.dp),
+                        )
                     }
                 }
                 if (session != null) {
@@ -376,9 +410,55 @@ fun SettingsAndThemesScreen(
                     GroupDivider()
                     Text(
                         text = authMessage,
-                        color = visuals.accent,
+                        color = visuals.textDim,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        }
+
+        // 1b. Quick 2x2 Studio Shortcuts (Theme, Widget, Notification, Equalizer)
+        item(key = "quick_studios", contentType = "studios") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SettingsStudioTile(
+                        icon = Icons.Rounded.Palette,
+                        title = "Tema & Warna",
+                        value = visuals.preset.name,
+                        accentDot = visuals.accent,
+                        onClick = onOpenThemeGallery,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SettingsStudioTile(
+                        icon = Icons.Rounded.Widgets,
+                        title = "Widget Utama",
+                        value = "${settings.widgetStylePreset.label} · ${settings.widgetStylePreset.sizeHint}",
+                        onClick = { activePicker = ActiveSettingsPicker.Widget },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SettingsStudioTile(
+                        icon = Icons.Rounded.Notifications,
+                        title = "Notifikasi Media",
+                        value = settings.notifArtStyle.label,
+                        onClick = { activePicker = ActiveSettingsPicker.Notification },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SettingsStudioTile(
+                        icon = Icons.Rounded.Equalizer,
+                        title = "10-Band Equalizer",
+                        value = if (settings.eqEnabled) settings.eqPresetName else "Nonaktif",
+                        accentDot = if (settings.eqEnabled) visuals.accent else null,
+                        onClick = { activePicker = ActiveSettingsPicker.Equalizer },
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -418,6 +498,10 @@ fun SettingsAndThemesScreen(
                 }
 
                 SettingsGroup(title = "Tampilan & personalisasi") {
+                    NavRow(Icons.Rounded.Widgets, "Widget layar utama", settings.widgetStylePreset.label) {
+                        activePicker = ActiveSettingsPicker.Widget
+                    }
+                    GroupDivider()
                     NavRow(Icons.Rounded.Palette, "Mode tampilan", settings.appearanceMode.label) {
                         activePicker = ActiveSettingsPicker.AppearanceMode
                     }
@@ -502,14 +586,15 @@ fun SettingsAndThemesScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(-250 to "-0.25s", 0 to "0", 250 to "+0.25s").forEach { (delta, lbl) ->
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = visuals.surfaceElevated,
+                            Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onSetLyricOffsetMs(if (delta == 0) 0 else settings.lyricOffsetMs + delta) },
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(visuals.text.copy(alpha = 0.06f))
+                                    .border(0.8.dp, visuals.text.copy(alpha = 0.09f), RoundedCornerShape(9.dp))
+                                    .clickable { onSetLyricOffsetMs(if (delta == 0) 0 else settings.lyricOffsetMs + delta) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
-                                Text(lbl, color = visuals.text, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                                Text(lbl, color = visuals.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
@@ -571,7 +656,7 @@ fun SettingsAndThemesScreen(
             SettingsGroup(title = "Pemutaran & notifikasi") {
                 NavRow(
                     icon = Icons.Rounded.Notifications,
-                    title = "Kustomisasi notifikasi media",
+                    title = "Notifikasi media",
                     value = settings.notifArtStyle.label,
                 ) {
                     activePicker = ActiveSettingsPicker.Notification
@@ -659,11 +744,12 @@ fun SettingsAndThemesScreen(
         item(key = "connections", contentType = "group") {
             SettingsGroup(title = "Koneksi & sosial") {
                 NavRow(
-                    icon = Icons.Rounded.Public,
+                    icon = Icons.Rounded.Forum,
                     title = "Discord Rich Presence",
                     value = when {
-                        discordState.connected -> discordState.username ?: "Aktif"
+                        discordState.connected -> discordState.username ?: "Terhubung"
                         discordState.connecting -> "Menghubungkan..."
+                        discordState.authInvalid -> "Masuk ulang"
                         settings.discordRpcEnabled && !discordState.hasToken -> "Perlu masuk"
                         else -> "Mati"
                     },
@@ -680,7 +766,7 @@ fun SettingsAndThemesScreen(
                 }
                 GroupDivider()
                 NavRow(
-                    icon = Icons.Rounded.Public,
+                    icon = Icons.Rounded.Radio,
                     title = "ListenBrainz & Last.fm",
                     value = if (settings.listenBrainzToken.isNotBlank() || settings.lastFmSessionKey.isNotBlank()) "Terhubung" else "Atur",
                 ) {
@@ -936,13 +1022,18 @@ fun SettingsAndThemesScreen(
             settings = settings,
             currentTrack = currentTrack,
             onSaveSettings = onSetDiscordRpc,
-            onOpenDiscordLogin = { activePicker = ActiveSettingsPicker.DiscordLogin },
+            onOpenDiscordLogin = { forceFresh ->
+                discordLoginClearSession = forceFresh
+                activePicker = ActiveSettingsPicker.DiscordLogin
+            },
             onSaveToken = onSaveDiscordToken,
             onClearToken = onClearDiscordToken,
             onReconnect = onReconnectDiscordRpc,
             onDismiss = { activePicker = null },
         )
         ActiveSettingsPicker.DiscordLogin -> DiscordLoginWebViewDialog(
+            clearSession = discordLoginClearSession,
+            onVerifyToken = onVerifyDiscordToken,
             onTokenCaptured = { tok ->
                 onSaveDiscordToken(tok)
                 activePicker = ActiveSettingsPicker.DiscordRpc
@@ -967,10 +1058,21 @@ fun SettingsAndThemesScreen(
         )
         ActiveSettingsPicker.Notification -> NotificationCustomizerDialog(
             settings = settings,
+            currentTrack = currentTrack,
             onSetArtStyle = onSetNotifArtStyle,
             onSetActionLeft = onSetNotifActionLeft,
             onSetActionRight = onSetNotifActionRight,
             onSetSubtitleMode = onSetNotifSubtitleMode,
+            onDismiss = { activePicker = null },
+        )
+        ActiveSettingsPicker.Widget -> WidgetCustomizerDialog(
+            settings = settings,
+            currentTrack = currentTrack,
+            onSetStyle = onSetWidgetStylePreset,
+            onSetSurface = onSetWidgetSurfaceMode,
+            onSetCorner = onSetWidgetCornerStyle,
+            onSetShowFavorite = onSetWidgetShowFavorite,
+            onPinWidget = onPinHomeWidget,
             onDismiss = { activePicker = null },
         )
         ActiveSettingsPicker.Changelog -> ChangelogDialog(
@@ -1036,10 +1138,18 @@ private fun NavRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = visuals.textDim, modifier = Modifier.size(18.dp))
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(visuals.text.copy(alpha = 0.06f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = visuals.textDim, modifier = Modifier.size(17.dp))
+        }
         Spacer(Modifier.width(12.dp))
         Text(
             text = title,
@@ -1054,16 +1164,17 @@ private fun NavRow(
         Text(
             text = value,
             color = visuals.textDim,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 152.dp),
         )
         Spacer(Modifier.width(4.dp))
         Icon(
             Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             null,
             tint = visuals.textFaint,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(17.dp),
         )
     }
 }
@@ -1087,15 +1198,10 @@ private fun SwitchRow(
             Text(title, color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Text(subtitle, color = visuals.textDim, fontSize = 12.sp, lineHeight = 16.sp)
         }
-        Spacer(Modifier.width(12.dp))
-        Switch(
+        Spacer(Modifier.width(14.dp))
+        DMusicToggle(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = visuals.accent,
-                uncheckedTrackColor = visuals.surfaceElevated,
-            ),
         )
     }
 }
@@ -1111,18 +1217,28 @@ private fun SliderRow(
 ) {
     val visuals = LocalAppVisuals.current
     var localValue by remember(value) { mutableStateOf(value) }
+    val liveDisplay = remember(localValue, value, valueText) {
+        if (kotlin.math.abs(localValue - value) < 0.001f) {
+            valueText
+        } else if (valueText.endsWith("%")) {
+            "${(localValue * 100).toInt()}%"
+        } else if (valueText.contains("detik") || valueText == "Mati") {
+            val sec = kotlin.math.round(localValue).toInt()
+            if (sec <= 0) "Mati" else "$sec detik"
+        } else valueText
+    }
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(label, color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(valueText, color = visuals.textDim, fontSize = 13.sp)
+            Text(liveDisplay, color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
-        Slider(
+        Spacer(Modifier.height(4.dp))
+        DMusicSlider(
             value = localValue,
+            range = range,
+            steps = steps,
             onValueChange = { localValue = it },
             onValueChangeFinished = { onValueChange(localValue) },
-            valueRange = range,
-            steps = steps,
-            colors = SliderDefaults.colors(thumbColor = visuals.accent, activeTrackColor = visuals.accent),
         )
     }
 }
@@ -1134,7 +1250,7 @@ private fun DiscordRpcSettingsDialog(
     settings: UserSettings,
     currentTrack: com.dmusic.app.core.model.Track? = null,
     onSaveSettings: (Boolean, String, Boolean, Boolean) -> Unit,
-    onOpenDiscordLogin: () -> Unit,
+    onOpenDiscordLogin: (Boolean) -> Unit,
     onSaveToken: (String) -> Unit,
     onClearToken: () -> Unit,
     onReconnect: () -> Unit,
@@ -1152,243 +1268,279 @@ private fun DiscordRpcSettingsDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
             color = visuals.surface,
             modifier = Modifier
                 .fillMaxWidth(0.92f)
-                .heightIn(max = 620.dp)
-                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(20.dp)),
+                .heightIn(max = 660.dp)
+                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(22.dp)),
         ) {
             Column(
                 modifier = Modifier
-                    .padding(16.dp)
+                    .padding(18.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 DialogHeader("Discord Rich Presence", onDismiss)
 
-                // Live status indicator
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (state.connected) Color(0xFF1D3B2A) else visuals.surfaceElevated,
-                    modifier = Modifier.fillMaxWidth(),
+                // Calm neutral status card with semantic dot (zero murky accent wash)
+                val statusDotColor = when {
+                    state.connected -> Color(0xFF34D399)
+                    state.connecting -> Color(0xFFFBBF24)
+                    state.authInvalid -> Color(0xFFF87171)
+                    else -> visuals.textFaint
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (state.connected) Color(0xFF132A20)
+                            else if (state.authInvalid) Color(0xFF2E171B)
+                            else visuals.text.copy(alpha = 0.05f),
+                        )
+                        .border(
+                            0.8.dp,
+                            when {
+                                state.connected -> Color(0xFF34D399).copy(alpha = 0.28f)
+                                state.authInvalid -> Color(0xFFF87171).copy(alpha = 0.30f)
+                                else -> visuals.text.copy(alpha = 0.08f)
+                            },
+                            RoundedCornerShape(14.dp),
+                        )
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor),
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = state.statusMessage,
+                            color = when {
+                                state.connected -> Color(0xFFA7F3D0)
+                                state.authInvalid -> Color(0xFFFECACA)
+                                else -> visuals.text
+                            },
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Status \"Listening to ${appName.ifBlank { "D'Music" }}\" beserta sampul album di profil Discord",
+                            color = visuals.textDim,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                        )
+                    }
+                }
+
+                // Real live Discord activity card preview
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF111214))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "Listening to ${appName.ifBlank { "D'Music" }}",
+                        color = Color(0xFFB5BAC1),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val thumbUrl = currentTrack?.bestThumbUrl(256)
                         Box(
                             modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when {
-                                        state.connected -> Color(0xFF43B581)
-                                        state.connecting -> Color(0xFFFAA61A)
-                                        else -> visuals.textFaint
-                                    }
-                                ),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(Color(0xFF23252C)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (!thumbUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = thumbUrl,
+                                    contentDescription = currentTrack.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Icon(Icons.Rounded.MusicNote, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(22.dp))
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = state.statusMessage,
-                                color = if (state.connected) Color(0xFFA7F3D0) else visuals.text,
+                                text = currentTrack?.title ?: "Belum ada lagu diputar",
+                                color = Color.White,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "Tampilkan status \"Listening to ${appName.ifBlank { "D'Music" }}\" lengkap dengan sampul album & durasi di profil Discord.",
-                                color = visuals.textDim,
-                                fontSize = 11.sp,
+                                text = currentTrack?.artistLine?.ifBlank { "D'Music" } ?: "Putar lagu untuk tampil di profil Discord",
+                                color = Color(0xFFB5BAC1),
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                            val dur = currentTrack?.durationSec?.takeIf { it > 0 }?.let { sec ->
+                                "00:00 / %02d:%02d".format(sec / 60, sec % 60)
+                            } ?: if (currentTrack != null) "Sedang diputar" else "Siap terhubung"
+                            Text(dur, color = Color(0xFF949BA4), fontSize = 11.sp)
                         }
                     }
                 }
 
-                // Live Discord activity preview
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFF111214),
-                    modifier = Modifier.fillMaxWidth().border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp)),
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            "LISTENING TO ${appName.ifBlank { "D'Music" }.uppercase()}",
-                            color = Color(0xFFB5BAC1),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val thumbUrl = currentTrack?.bestThumbUrl(256)
-                            Box(
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(visuals.accent.copy(alpha = 0.25f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (!thumbUrl.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = thumbUrl,
-                                        contentDescription = currentTrack.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                } else {
-                                    Icon(Icons.Rounded.MusicNote, null, tint = visuals.accent, modifier = Modifier.size(24.dp))
-                                }
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = currentTrack?.title ?: "Belum ada lagu diputar",
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = currentTrack?.artistLine?.ifBlank { "D'Music" } ?: "Putar lagu untuk tampil di profil Discord",
-                                    color = Color(0xFFB5BAC1),
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                val dur = currentTrack?.durationSec?.takeIf { it > 0 }?.let { sec ->
-                                    "00:00 / %02d:%02d".format(sec / 60, sec % 60)
-                                } ?: if (currentTrack != null) "Sedang diputar" else "Siap terhubung"
-                                Text(dur, color = Color(0xFF949BA4), fontSize = 11.sp)
-                            }
-                        }
-                    }
-                }
-
-                // Account login / token section
+                // Account login / recovery section
                 if (!state.hasToken) {
-                    Button(
-                        onClick = onOpenDiscordLogin,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5865F2)),
-                        shape = RoundedCornerShape(10.dp),
+                    DMusicPrimaryButton(
+                        text = "Masuk ke Akun Discord",
+                        containerColor = Color(0xFF5865F2),
+                        onClick = { onOpenDiscordLogin(false) },
                         modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Masuk ke Akun Discord", color = Color.White, fontWeight = FontWeight.SemiBold)
-                    }
+                    )
                     Text(
-                        text = "Catatan Android: berbeda dengan PC (Discord Desktop punya IPC lokal tanpa login), aplikasi Discord Android tidak menyediakan IPC lokal untuk pemutar musik. Login 1 kali di sini agar D'Music bisa memperbarui status langsung, atau pakai aplikasi bridge MediaSession seperti Kizzy.",
+                        text = "Android tidak memiliki IPC Discord lokal seperti PC. Masuk sekali di sini agar D'Music terhubung langsung ke profil Discord Anda.",
                         color = visuals.textDim,
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
                     )
-                    OutlinedTextField(
+                    DMusicInputField(
+                        label = "Atau tempel token Discord (opsional)",
                         value = manualToken,
                         onValueChange = { manualToken = it },
-                        label = { Text("Token Discord (opsional)", maxLines = 1) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "Tempel token akun Discord",
                     )
                     if (manualToken.trim().length >= 20) {
-                        OutlinedButton(
+                        DMusicSecondaryButton(
+                            text = "Simpan Token & Hubungkan",
                             onClick = {
                                 onSaveToken(manualToken)
                                 manualToken = ""
                             },
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Simpan Token & Hubungkan", color = visuals.accent)
-                        }
+                        )
                     }
+                } else if (state.authInvalid) {
+                    // 1-tap clean re-login whenever token failed 401/403/4004!
+                    DMusicPrimaryButton(
+                        text = "Masuk Ulang Discord",
+                        containerColor = Color(0xFF5865F2),
+                        onClick = {
+                            onClearToken()
+                            onOpenDiscordLogin(true)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    DMusicSecondaryButton(
+                        text = "Putuskan Akun",
+                        textColor = Color(0xFFFF8A80),
+                        onClick = onClearToken,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 } else {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
+                        DMusicSecondaryButton(
+                            text = "Hubungkan Ulang",
                             onClick = onReconnect,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Hubungkan Ulang", color = visuals.text, fontSize = 12.sp)
-                        }
-                        OutlinedButton(
+                        )
+                        DMusicSecondaryButton(
+                            text = "Putuskan Akun",
+                            textColor = Color(0xFFFF8A80),
                             onClick = onClearToken,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Putuskan Akun", color = Color(0xFFFF8A80), fontSize = 12.sp)
-                        }
+                        )
                     }
                 }
 
                 HorizontalDivider(color = visuals.text.copy(alpha = 0.08f))
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            enabled = !enabled
+                            onSaveSettings(enabled, appName, showPaused, showButtons)
+                        }
+                        .padding(vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Aktifkan Discord RPC", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Switch(
+                    DMusicToggle(
                         checked = enabled,
                         onCheckedChange = {
                             enabled = it
                             onSaveSettings(it, appName, showPaused, showButtons)
                         },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = visuals.accent),
                     )
                 }
 
-                OutlinedTextField(
+                DMusicInputField(
+                    label = "Nama aplikasi di profil",
                     value = appName,
                     onValueChange = { appName = it },
-                    label = { Text("Nama aplikasi di profil") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = "D'Music",
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            showPaused = !showPaused
+                            onSaveSettings(enabled, appName, showPaused, showButtons)
+                        }
+                        .padding(vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Tetap tampil saat dijeda", color = visuals.text, fontSize = 13.sp)
-                    Switch(
+                    DMusicToggle(
                         checked = showPaused,
                         onCheckedChange = {
                             showPaused = it
                             onSaveSettings(enabled, appName, it, showButtons)
                         },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = visuals.accent),
                     )
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            showButtons = !showButtons
+                            onSaveSettings(enabled, appName, showPaused, showButtons)
+                        }
+                        .padding(vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Tampilkan tombol buka lagu", color = visuals.text, fontSize = 13.sp)
-                    Switch(
+                    DMusicToggle(
                         checked = showButtons,
                         onCheckedChange = {
                             showButtons = it
                             onSaveSettings(enabled, appName, showPaused, it)
                         },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = visuals.accent),
                     )
                 }
 
-                Button(
+                DMusicPrimaryButton(
+                    text = "Simpan Pengaturan",
                     onClick = {
                         onSaveSettings(enabled, appName, showPaused, showButtons)
                         onDismiss()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Simpan Pengaturan", color = Color.White, fontWeight = FontWeight.Medium)
-                }
+                )
             }
         }
     }
@@ -1397,26 +1549,51 @@ private fun DiscordRpcSettingsDialog(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun DiscordLoginWebViewDialog(
+    clearSession: Boolean,
+    onVerifyToken: suspend (String) -> DiscordTokenVerification,
     onTokenCaptured: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var captured by remember { mutableStateOf(false) }
+    var verifying by remember { mutableStateOf(false) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var pageError by remember { mutableStateOf<String?>(null) }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
+    var currentUrl by remember { mutableStateOf("https://discord.com/login") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val rejectedTokens = remember { mutableSetOf<String>() }
+    val checkingTokens = remember { mutableSetOf<String>() }
 
+    // Reads BOTH `token` AND multi-account `tokens` map safely via iframe fallback
     val pollJs = remember {
         """
         (function() {
+          function readStore(ls) {
+            if (!ls) return '';
+            var t = ls.getItem('token');
+            if (t && t.length > 20) return t;
+            var mapRaw = ls.getItem('tokens');
+            if (mapRaw) {
+              try {
+                var m = JSON.parse(mapRaw);
+                var vals = Object.values(m || {});
+                for (var i = 0; i < vals.length; i++) {
+                  if (typeof vals[i] === 'string' && vals[i].length > 20) return vals[i];
+                }
+              } catch (e) {}
+            }
+            return '';
+          }
           try {
-            var direct = window.localStorage && window.localStorage.getItem('token');
+            var direct = readStore(window.localStorage);
             if (direct) return direct;
           } catch (e) {}
           try {
             var f = document.createElement('iframe');
             f.style.display = 'none';
             document.body.appendChild(f);
-            var ft = f.contentWindow && f.contentWindow.localStorage && f.contentWindow.localStorage.getItem('token');
+            var ft = readStore(f.contentWindow && f.contentWindow.localStorage);
             f.remove();
             if (ft) return ft;
           } catch (e) {}
@@ -1425,12 +1602,57 @@ private fun DiscordLoginWebViewDialog(
         """.trimIndent()
     }
 
-    fun tryCaptureRaw(raw: String?) {
+    fun tryVerifyAndCapture(raw: String?, userInitiated: Boolean = false) {
         if (captured) return
-        val clean = raw?.replace("\\\"", "")?.trim('"', ' ', '\n', '\r') ?: return
-        if (clean.length >= 25 && clean != "null" && !clean.startsWith("Bearer ", true)) {
-            captured = true
-            onTokenCaptured(clean)
+        val clean = com.dmusic.app.core.integrations.DiscordRpcClient.sanitizeToken(raw.orEmpty())
+        if (clean.length < 25 || clean.equals("null", true) || clean.equals("undefined", true) || clean.contains(' ')) {
+            if (userInitiated) statusNotice = "Selesaikan login di halaman Discord terlebih dahulu"
+            return
+        }
+        if (clean in rejectedTokens || clean in checkingTokens) {
+            if (userInitiated) statusNotice = "Sesi lama kedaluwarsa, silakan login ulang dengan akun Discord Anda"
+            return
+        }
+        checkingTokens.add(clean)
+        verifying = true
+        statusNotice = "Memverifikasi sesi Discord..."
+        scope.launch {
+            val res = runCatching { onVerifyToken(clean) }.getOrNull()
+            checkingTokens.remove(clean)
+            if (captured) return@launch
+            if (res?.valid == true) {
+                captured = true
+                verifying = false
+                statusNotice = null
+                onTokenCaptured(clean)
+            } else {
+                verifying = false
+                if (res?.httpCode == 401 || res?.httpCode == 403) {
+                    // Reject stale pre-login or invalid token so WebView stays open for real login!
+                    rejectedTokens.add(clean)
+                    if (userInitiated) {
+                        statusNotice = "Sesi belum aktif (401). Silakan masuk dengan email & kata sandi Discord Anda."
+                    } else {
+                        statusNotice = null
+                    }
+                } else if (userInitiated) {
+                    statusNotice = "Gagal memverifikasi sementara (${res?.errorMessage ?: "jaringan"}). Coba lagi."
+                } else {
+                    statusNotice = null
+                }
+            }
+        }
+    }
+
+    // Automatic periodic check once Discord navigates into /channels or /app after login
+    LaunchedEffect(currentUrl, captured) {
+        if (captured) return@LaunchedEffect
+        if (currentUrl.contains("discord.com/channels") || currentUrl.contains("discord.com/app")) {
+            repeat(10) {
+                if (captured) return@LaunchedEffect
+                webViewRef?.evaluateJavascript(pollJs) { raw -> tryVerifyAndCapture(raw, userInitiated = false) }
+                delay(1200L)
+            }
         }
     }
 
@@ -1446,7 +1668,7 @@ private fun DiscordLoginWebViewDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF1E1F22))
+                        .background(Color(0xFF1B1C20))
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1460,23 +1682,42 @@ private fun DiscordLoginWebViewDialog(
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(
+                            enabled = !verifying,
                             onClick = {
-                                webViewRef?.evaluateJavascript(pollJs) { raw -> tryCaptureRaw(raw) }
+                                webViewRef?.evaluateJavascript(pollJs) { raw ->
+                                    tryVerifyAndCapture(raw, userInitiated = true)
+                                }
                             },
                         ) {
-                            Text("Ambil Sesi", color = Color(0xFF8EA1E1), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (verifying) "Memeriksa..." else "Ambil Sesi",
+                                color = Color(0xFF9FB0F5),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                         IconButton(onClick = onDismiss) {
                             Icon(Icons.Rounded.Close, "Tutup", tint = Color.White)
                         }
                     }
                 }
-                if (loadProgress in 1..99) {
+                if (loadProgress in 1..99 || verifying) {
                     LinearProgressIndicator(
-                        progress = { loadProgress / 100f },
+                        progress = { if (verifying) 1f else loadProgress / 100f },
                         color = Color(0xFF5865F2),
                         trackColor = Color(0xFF2B2D31),
-                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                        modifier = Modifier.fillMaxWidth().height(2.5.dp),
+                    )
+                }
+                statusNotice?.let { note ->
+                    Text(
+                        text = note,
+                        color = Color(0xFFD6DCFF),
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF232638))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                     )
                 }
                 pageError?.let { err ->
@@ -1507,9 +1748,20 @@ private fun DiscordLoginWebViewDialog(
                         }
                     },
                     factory = { ctx ->
-                        runCatching { WebStorage.getInstance().deleteOrigin("https://discord.com") }
+                        val cm = CookieManager.getInstance()
+                        if (clearSession) {
+                            // Clear ONLY Discord origin storage & cookies (100% preserves Google/YTM Sign-In!)
+                            runCatching { WebStorage.getInstance().deleteOrigin("https://discord.com") }
+                            runCatching {
+                                listOf("__dcfduid", "__sdcfduid", "_cfuvid", "cf_clearance", "__cfruid").forEach { name ->
+                                    cm.setCookie("https://discord.com", "$name=; Max-Age=0; Path=/; Domain=.discord.com")
+                                }
+                                cm.flush()
+                            }
+                        }
                         WebView(ctx).apply {
                             webViewRef = this
+                            if (clearSession) runCatching { clearCache(true) }
                             layoutParams = android.view.ViewGroup.LayoutParams(
                                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1517,17 +1769,14 @@ private fun DiscordLoginWebViewDialog(
                             isFocusable = true
                             isFocusableInTouchMode = true
                             setBackgroundColor(android.graphics.Color.parseColor("#313338"))
-                            val cm = CookieManager.getInstance()
                             cm.setAcceptCookie(true)
                             cm.setAcceptThirdPartyCookies(this, true)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
-                            settings.databaseEnabled = true
                             settings.javaScriptCanOpenWindowsAutomatically = true
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             settings.useWideViewPort = true
                             settings.loadWithOverviewMode = true
-                            // Clean modern Chrome Mobile UA (without "Version/4.0" or "; wv" which Discord treats as legacy Android Browser 4.0!)
                             settings.userAgentString =
                                 "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.6998.135 Mobile Safari/537.36"
 
@@ -1537,6 +1786,7 @@ private fun DiscordLoginWebViewDialog(
                                 }
                             }
 
+                            var clearedLocalOnce = false
                             webViewClient = object : WebViewClient() {
                                 override fun shouldInterceptRequest(
                                     view: WebView?,
@@ -1561,7 +1811,7 @@ private fun DiscordLoginWebViewDialog(
                                             !auth.startsWith("Bearer ", true) &&
                                             !auth.startsWith("Basic ", true)
                                         ) {
-                                            view?.post { tryCaptureRaw(auth) }
+                                            view?.post { tryVerifyAndCapture(auth, userInitiated = false) }
                                         }
                                     }
                                     return super.shouldInterceptRequest(view, request)
@@ -1569,7 +1819,6 @@ private fun DiscordLoginWebViewDialog(
 
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                     val urlStr = request?.url?.toString().orEmpty()
-                                    // Keep discord.com navigation inside WebView; block discord:// deep-link hijacking
                                     if (urlStr.startsWith("discord://") || urlStr.startsWith("intent://")) {
                                         return true
                                     }
@@ -1578,16 +1827,25 @@ private fun DiscordLoginWebViewDialog(
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     if (captured || view == null || url == null) return
+                                    currentUrl = url
+                                    if (clearSession && !clearedLocalOnce && url.contains("discord.com/login")) {
+                                        clearedLocalOnce = true
+                                        view.evaluateJavascript(
+                                            "(function(){try{var f=document.createElement('iframe');f.style.display='none';document.body.appendChild(f);f.contentWindow.localStorage.removeItem('token');f.contentWindow.localStorage.removeItem('tokens');f.remove();}catch(e){}})();",
+                                            null,
+                                        )
+                                    }
                                     if (url.contains("discord.com/channels") || url.contains("discord.com/app")) {
-                                        view.evaluateJavascript(pollJs) { raw -> tryCaptureRaw(raw) }
+                                        view.evaluateJavascript(pollJs) { raw -> tryVerifyAndCapture(raw, userInitiated = false) }
                                     }
                                 }
 
                                 override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                                     super.doUpdateVisitedHistory(view, url, isReload)
                                     if (captured || view == null || url == null) return
+                                    currentUrl = url
                                     if (url.contains("discord.com/channels") || url.contains("discord.com/app")) {
-                                        view.evaluateJavascript(pollJs) { raw -> tryCaptureRaw(raw) }
+                                        view.evaluateJavascript(pollJs) { raw -> tryVerifyAndCapture(raw, userInitiated = false) }
                                     }
                                 }
 
@@ -1816,15 +2074,12 @@ private fun BannerPickerDialog(
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                OutlinedButton(
+                DMusicSecondaryButton(
+                    text = if (hasCustomPhoto) "Ganti foto banner dari galeri" else "Pilih foto dari galeri",
+                    icon = Icons.Rounded.Image,
                     onClick = onPickPhoto,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.Image, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (hasCustomPhoto) "Ganti foto banner dari galeri" else "Pilih foto dari galeri", color = visuals.text, fontSize = 13.sp)
-                }
+                )
             }
         }
     }
@@ -1854,40 +2109,33 @@ private fun JamSettingsDialog(
                 .fillMaxWidth()
                 .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 DialogHeader("Listen Together (Jam)", onDismiss)
                 if (jamState.connected) {
                     Text("Kode room: ${jamState.roomCode} (${if (jamState.isHost) "Host" else "Tamu"})", color = visuals.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text("Pendengar (${jamState.members.size}): ${jamState.members.joinToString(", ") { it.name }}", color = visuals.textDim, fontSize = 12.sp)
-                    OutlinedButton(onClick = onLeaveJam, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Text("Keluar room", color = visuals.accent)
-                    }
+                    DMusicSecondaryButton(text = "Keluar room", textColor = Color(0xFFFF8A80), onClick = onLeaveJam, modifier = Modifier.fillMaxWidth())
                 } else {
                     Text("Dengarkan musik bareng teman secara real-time lewat kode room.", color = visuals.textDim, fontSize = 12.sp)
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nama tampilan") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
+                    DMusicInputField(label = "Nama tampilan", value = name, onValueChange = { name = it }, placeholder = "Nama Anda")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                        DMusicInputField(
+                            label = "Kode room",
                             value = code,
                             onValueChange = { code = it.uppercase().take(8) },
-                            label = { Text("Kode room") },
-                            singleLine = true,
+                            placeholder = "6-8 karakter",
                             modifier = Modifier.weight(1f),
                         )
-                        Button(
+                        DMusicPrimaryButton(
+                            text = "Gabung",
                             onClick = { onJoinJam(code, name) },
                             enabled = code.length >= 6,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
-                        ) {
-                            Text("Gabung", color = Color.White)
-                        }
+                        )
                     }
-                    OutlinedButton(onClick = { onCreateJam(name) }, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Text("Buat room baru", color = visuals.text)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(value = relay, onValueChange = { relay = it }, label = { Text("Server relay") }, singleLine = true, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { onSaveServerUrl(relay) }) { Text("Simpan", color = visuals.accent) }
+                    DMusicSecondaryButton(text = "Buat room baru", onClick = { onCreateJam(name) }, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                        DMusicInputField(label = "Server relay", value = relay, onValueChange = { relay = it }, modifier = Modifier.weight(1f))
+                        DMusicSecondaryButton(text = "Simpan", onClick = { onSaveServerUrl(relay) })
                     }
                     jamState.statusMessage?.let { Text(it, color = visuals.textDim, fontSize = 12.sp) }
                 }
@@ -1912,37 +2160,39 @@ private fun ScrobbleSettingsDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(22.dp),
             color = visuals.surface,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(22.dp)),
         ) {
             Column(
                 modifier = Modifier
-                    .padding(16.dp)
-                    .heightIn(max = 520.dp)
+                    .padding(18.dp)
+                    .heightIn(max = 540.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 DialogHeader("ListenBrainz & Last.fm", onDismiss)
                 Text("ListenBrainz", color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(value = lbToken, onValueChange = { lbToken = it }, label = { Text("User token") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = lbServer, onValueChange = { lbServer = it }, label = { Text("Server URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Button(
+                DMusicInputField(label = "User token", value = lbToken, onValueChange = { lbToken = it }, placeholder = "Token ListenBrainz")
+                DMusicInputField(label = "Server URL", value = lbServer, onValueChange = { lbServer = it }, placeholder = "https://api.listenbrainz.org")
+                DMusicPrimaryButton(
+                    text = "Simpan ListenBrainz",
                     onClick = { onSaveListenBrainz(lbToken, lbServer) },
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
-                ) { Text("Simpan ListenBrainz", color = Color.White) }
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
-                Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = visuals.text.copy(alpha = 0.08f))
                 Text("Last.fm", color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(value = lfmKey, onValueChange = { lfmKey = it }, label = { Text("API Key") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = lfmSecret, onValueChange = { lfmSecret = it }, label = { Text("API Secret") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = lfmSession, onValueChange = { lfmSession = it }, label = { Text("Session Key (sk)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedButton(onClick = { onSaveLastFm(lfmKey, lfmSecret, lfmSession) }, shape = RoundedCornerShape(10.dp)) {
-                    Text("Simpan Last.fm", color = visuals.text)
-                }
+                DMusicInputField(label = "API Key", value = lfmKey, onValueChange = { lfmKey = it })
+                DMusicInputField(label = "API Secret", value = lfmSecret, onValueChange = { lfmSecret = it })
+                DMusicInputField(label = "Session Key (sk)", value = lfmSession, onValueChange = { lfmSession = it })
+                DMusicSecondaryButton(
+                    text = "Simpan Last.fm",
+                    onClick = { onSaveLastFm(lfmKey, lfmSecret, lfmSession) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }
@@ -1993,21 +2243,16 @@ fun ChangelogDialog(
                     FormattedReleaseNotes(markdown = changelog)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
+                    DMusicSecondaryButton(
+                        text = "Buka GitHub",
                         onClick = onOpenGitHub,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Buka GitHub", color = visuals.text, fontSize = 13.sp)
-                    }
-                    Button(
+                    )
+                    DMusicPrimaryButton(
+                        text = "Tutup",
                         onClick = onDismiss,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
                         modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Tutup", color = Color.White, fontWeight = FontWeight.Medium)
-                    }
+                    )
                 }
             }
         }
@@ -2252,6 +2497,7 @@ private fun parseInlineMarkdown(raw: String, accent: Color, base: Color): Annota
 @Composable
 private fun NotificationCustomizerDialog(
     settings: UserSettings,
+    currentTrack: com.dmusic.app.core.model.Track? = null,
     onSetArtStyle: (NotificationArtStyle) -> Unit,
     onSetActionLeft: (NotificationActionChoice) -> Unit,
     onSetActionRight: (NotificationActionChoice) -> Unit,
@@ -2270,131 +2516,153 @@ private fun NotificationCustomizerDialog(
         NotificationActionChoice.None -> null
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    val previewTitle = currentTrack?.title ?: "Belum ada lagu diputar"
+    val previewArtist = currentTrack?.artistLine?.ifBlank { "D'Music" } ?: "Putar lagu untuk pratinjau"
+    val previewAlbum = currentTrack?.album?.name?.takeIf { it.isNotBlank() }
+    val previewThumb = currentTrack?.bestThumbUrl(256)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
             color = visuals.surface,
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 640.dp)
-                .border(0.8.dp, visuals.text.copy(alpha = 0.12f), RoundedCornerShape(20.dp)),
+                .fillMaxWidth(0.92f)
+                .heightIn(max = 660.dp)
+                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(22.dp)),
         ) {
             Column(
                 modifier = Modifier
-                    .padding(16.dp)
+                    .padding(18.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                DialogHeader("Kustomisasi notifikasi media", onDismiss)
+                DialogHeader("Notifikasi media", onDismiss)
 
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = visuals.background,
+                // Live Android notification card preview using the real currently playing track
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(14.dp)),
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF14151A))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .background(visuals.surfaceElevated)
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(52.dp)
-                                    .clip(
-                                        when (settings.notifArtStyle) {
-                                            NotificationArtStyle.VinylDisc -> CircleShape
-                                            NotificationArtStyle.Original -> RoundedCornerShape(6.dp)
-                                            else -> RoundedCornerShape(12.dp)
-                                        }
-                                    )
-                                    .background(
-                                        if (settings.notifArtStyle == NotificationArtStyle.VinylDisc) Color(0xFF0B0B0E)
-                                        else visuals.accent.copy(alpha = 0.35f)
-                                    )
-                                    .border(
-                                        width = if (settings.notifArtStyle == NotificationArtStyle.Original) 0.dp else 1.5.dp,
-                                        color = Color.White.copy(alpha = 0.38f),
-                                        shape = if (settings.notifArtStyle == NotificationArtStyle.VinylDisc) CircleShape else RoundedCornerShape(12.dp),
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (settings.notifArtStyle == NotificationArtStyle.VinylDisc) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(
+                                    when (settings.notifArtStyle) {
+                                        NotificationArtStyle.VinylDisc -> CircleShape
+                                        NotificationArtStyle.Original -> RoundedCornerShape(8.dp)
+                                        else -> RoundedCornerShape(12.dp)
+                                    }
+                                )
+                                .background(
+                                    if (settings.notifArtStyle == NotificationArtStyle.VinylDisc) Color(0xFF0E0F13)
+                                    else Color(0xFF22242C)
+                                )
+                                .border(
+                                    width = if (settings.notifArtStyle == NotificationArtStyle.Original) 0.dp else 1.5.dp,
+                                    color = Color.White.copy(alpha = if (settings.notifArtStyle == NotificationArtStyle.RoundedCard) 0.7f else 0.28f),
+                                    shape = if (settings.notifArtStyle == NotificationArtStyle.VinylDisc) CircleShape else RoundedCornerShape(12.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when {
+                                settings.notifArtStyle == NotificationArtStyle.MinimalBadge -> {
+                                    Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(24.dp))
+                                }
+                                settings.notifArtStyle == NotificationArtStyle.VinylDisc -> {
                                     Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .background(visuals.accent.copy(alpha = 0.75f)),
+                                        modifier = Modifier.size(30.dp).clip(CircleShape),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color.Black))
+                                        if (!previewThumb.isNullOrBlank()) {
+                                            AsyncImage(model = previewThumb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                        } else {
+                                            Box(Modifier.fillMaxSize().background(visuals.accent.copy(alpha = 0.6f)))
+                                        }
+                                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF0E0F13)).border(1.dp, Color.White.copy(alpha = 0.6f), CircleShape))
                                     }
-                                } else {
-                                    Icon(
-                                        if (settings.notifArtStyle == NotificationArtStyle.MinimalBadge) Icons.Rounded.PlayArrow else Icons.Rounded.MusicNote,
-                                        null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp),
+                                }
+                                !previewThumb.isNullOrBlank() -> {
+                                    AsyncImage(
+                                        model = previewThumb,
+                                        contentDescription = previewTitle,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(if (settings.notifArtStyle == NotificationArtStyle.RoundedCard) 4.dp else 0.dp)
+                                            .clip(RoundedCornerShape(if (settings.notifArtStyle == NotificationArtStyle.RoundedCard) 8.dp else 0.dp)),
                                     )
                                 }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("D'Music · Pratinjau", color = visuals.textFaint, fontSize = 10.sp)
-                                Text("Sesi Potret", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                Text(
-                                    text = when (settings.notifSubtitleMode) {
-                                        NotificationSubtitleMode.ArtistOnly -> "eńau & Ari Lesmana"
-                                        NotificationSubtitleMode.ArtistAndAlbum -> "eńau & Ari Lesmana · Sesi Potret"
-                                        NotificationSubtitleMode.ArtistAndQuality -> "eńau & Ari Lesmana · Opus 130 kbps"
-                                    },
-                                    color = visuals.textDim,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                else -> Icon(Icons.Rounded.MusicNote, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(22.dp))
                             }
                         }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("D'Music", color = Color(0x88FFFFFF), fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                            Text(previewTitle, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = when (settings.notifSubtitleMode) {
+                                    NotificationSubtitleMode.ArtistOnly -> previewArtist
+                                    NotificationSubtitleMode.ArtistAndAlbum -> if (previewAlbum != null) "$previewArtist · $previewAlbum" else previewArtist
+                                    NotificationSubtitleMode.ArtistAndQuality -> "$previewArtist · Opus"
+                                },
+                                color = Color(0xB8FFFFFF),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        iconFor(settings.notifActionLeft)?.let { ic ->
+                            Icon(ic, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(19.dp))
+                        }
+                        Icon(Icons.Rounded.SkipPrevious, null, tint = Color.White, modifier = Modifier.size(23.dp))
+                        Box(
+                            modifier = Modifier.size(34.dp).clip(CircleShape).background(Color(0xFFF2F3F7)),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            iconFor(settings.notifActionLeft)?.let { ic ->
-                                Icon(ic, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
-                            }
-                            Icon(Icons.Rounded.SkipPrevious, null, tint = visuals.text, modifier = Modifier.size(24.dp))
-                            Surface(shape = CircleShape, color = visuals.accent, modifier = Modifier.size(34.dp)) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                                }
-                            }
-                            Icon(Icons.Rounded.SkipNext, null, tint = visuals.text, modifier = Modifier.size(24.dp))
-                            iconFor(settings.notifActionRight)?.let { ic ->
-                                Icon(ic, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
-                            }
+                            Icon(Icons.Rounded.PlayArrow, null, tint = Color(0xFF121318), modifier = Modifier.size(20.dp))
+                        }
+                        Icon(Icons.Rounded.SkipNext, null, tint = Color.White, modifier = Modifier.size(23.dp))
+                        iconFor(settings.notifActionRight)?.let { ic ->
+                            Icon(ic, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(19.dp))
                         }
                     }
                 }
 
-                Text("Gaya sampul album di notifikasi", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Gaya sampul album di notifikasi", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     NotificationArtStyle.entries.forEach { style ->
                         val picked = settings.notifArtStyle == style
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (picked) visuals.accent.copy(alpha = 0.14f) else visuals.surfaceElevated.copy(alpha = 0.45f))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (picked) visuals.accent.copy(alpha = 0.14f) else visuals.text.copy(alpha = 0.04f))
+                                .border(
+                                    0.8.dp,
+                                    if (picked) visuals.accent.copy(alpha = 0.55f) else visuals.text.copy(alpha = 0.07f),
+                                    RoundedCornerShape(12.dp),
+                                )
                                 .clickable { onSetArtStyle(style) }
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(style.label, color = if (picked) visuals.accent else visuals.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(style.label, color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                 Text(style.subtitle, color = visuals.textDim, fontSize = 11.sp)
                             }
                             if (picked) Icon(Icons.Rounded.Check, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
@@ -2402,83 +2670,53 @@ private fun NotificationCustomizerDialog(
                     }
                 }
 
-                Text("Tombol tambahan kiri", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Tombol tambahan kiri", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     NotificationActionChoice.entries.forEach { choice ->
-                        val picked = settings.notifActionLeft == choice
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (picked) visuals.accent else visuals.surfaceElevated,
-                            modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { onSetActionLeft(choice) },
-                        ) {
-                            Text(
-                                text = choice.label,
-                                color = if (picked) Color.White else visuals.text,
-                                fontSize = 11.sp,
-                                fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            )
-                        }
+                        DMusicOptionChip(
+                            label = choice.label,
+                            selected = settings.notifActionLeft == choice,
+                            onClick = { onSetActionLeft(choice) },
+                        )
                     }
                 }
 
-                Text("Tombol tambahan kanan", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Tombol tambahan kanan", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     NotificationActionChoice.entries.forEach { choice ->
-                        val picked = settings.notifActionRight == choice
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (picked) visuals.accent else visuals.surfaceElevated,
-                            modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { onSetActionRight(choice) },
-                        ) {
-                            Text(
-                                text = choice.label,
-                                color = if (picked) Color.White else visuals.text,
-                                fontSize = 11.sp,
-                                fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            )
-                        }
+                        DMusicOptionChip(
+                            label = choice.label,
+                            selected = settings.notifActionRight == choice,
+                            onClick = { onSetActionRight(choice) },
+                        )
                     }
                 }
 
-                Text("Format teks subjudul", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Format teks subjudul", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     NotificationSubtitleMode.entries.forEach { mode ->
-                        val picked = settings.notifSubtitleMode == mode
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (picked) visuals.accent else visuals.surfaceElevated,
-                            modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { onSetSubtitleMode(mode) },
-                        ) {
-                            Text(
-                                text = mode.label,
-                                color = if (picked) Color.White else visuals.text,
-                                fontSize = 11.sp,
-                                fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            )
-                        }
+                        DMusicOptionChip(
+                            label = mode.label,
+                            selected = settings.notifSubtitleMode == mode,
+                            onClick = { onSetSubtitleMode(mode) },
+                        )
                     }
                 }
 
-                Button(
+                DMusicPrimaryButton(
+                    text = "Selesai",
                     onClick = onDismiss,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Selesai", color = Color.White, fontWeight = FontWeight.SemiBold)
-                }
+                )
             }
         }
     }

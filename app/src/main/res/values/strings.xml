@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">D\'Music</string>
+    <string name="widget_card_label">D\'Music Kartu (4×2)</string>
+    <string name="widget_card_desc">Kartu pemutar musik adaptif dengan sampul album dan kontrol cepat</string>
+    <string name="widget_compact_label">D\'Music Ringkas (4×1)</string>
+    <string name="widget_compact_desc">Bilah pemutar musik ramping untuk ruang layar utama yang lega</string>
+    <string name="widget_vinyl_label">D\'Music Vinyl (2×2)</string>
+    <string name="widget_vinyl_desc">Piringan vinyl klasik dengan sampul album di tengah</string>
 </resources>

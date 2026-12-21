@@ -2,6 +2,15 @@
 
 Catatan perubahan untuk setiap rilis **D'Music**. Ringkasan versi terbaru juga tampil langsung di dialog pembaruan dalam aplikasi dan di [GitHub Releases](https://github.com/danzyyy19/d-music/releases).
 
+## [v0.4.3] - 2026-12-22
+
+### Fitur baru
+- **Widget Layar Utama (4 model + kustomisasi live):** Menambahkan 3 widget Android asli (`D'Music Kartu 4x2`, `D'Music Ringkas 4x1`, `D'Music Vinyl 2x2`) beserta studio kustomisasi di **Setelan › Widget Layar Utama** dengan 4 gaya (**Kartu Album**, **Kapsul Ringkas**, **Piringan Vinyl**, **Poster Penuh**), 4 mode permukaan (**Warna Sampul**, **Gelap Grafit**, **Terang Kertas**, **Transparan**), 3 bentuk sudut, tombol favorit opsional, kontrol Putar/Jeda/Berikutnya/Sebelumnya, dan pemasangan 1 ketuk ke layar utama.
+
+### Perbaikan tampilan & bug
+- **Desain ulang Setelan dan seluruh dialognya:** Mengganti sakelar besar bawaan Material, slider tebal, tombol dengan bingkai kasar, dan kolom input lama dengan kontrol studio D'Music (`DMusicToggle` 44x24dp, `DMusicSlider`, tombol utama/sekunder berkontras otomatis untuk sampul warna terang seperti kuning/hijau muda, kolom input rata, serta kartu pintasan 2x2 di bagian atas Setelan). Pratinjau di dialog Notifikasi Media kini juga menampilkan lagu aktif beserta sampul aslinya.
+- **Perbaikan bug Discord 401 saat login:** Layar login WebView Discord kini memverifikasi setiap token kandidat secara langsung ke `GET /api/v9/users/@me` dan hanya menerima sesi berstatus HTTP 200 (mengabaikan token lama/401 yang tertinggal di WebView), mendukung pembacaan akun multi-sesi (`tokens`), membersihkan penyimpanan khusus `discord.com` saat login ulang tanpa mengganggu akun Google/YouTube Music, serta menampilkan tombol 1 ketuk **Masuk Ulang Discord** saat sesi kedaluwarsa.
+
 ## [v0.4.2] - 2026-12-21
 
 ### Perbaikan kritis & audit menyeluruh

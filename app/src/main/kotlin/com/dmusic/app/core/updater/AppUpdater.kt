@@ -494,7 +494,12 @@ class AppUpdater(
         const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
         val BUNDLED_CHANGELOG: String = """
-            v0.4.2 — Perbaikan Discord RPC, Gambar Notifikasi Live & Audit 21 Bug
+            v0.4.3 - Widget Layar Utama, Desain Ulang Setelan & Perbaikan Login Discord 401
+            • Widget Layar Utama baru dengan 4 gaya (Kartu Album 4x2, Kapsul Ringkas 4x1, Piringan Vinyl 2x2, Poster Penuh 4x2), 4 pilihan permukaan (Warna Sampul, Gelap Grafit, Terang Kertas, Transparan), 3 pilihan sudut, pratinjau langsung memakai lagu aktif, dan pemasangan 1 ketuk ke layar utama
+            • Desain ulang menyeluruh halaman Setelan dan dialog: mengganti sakelar, slider, tombol, dan kolom input bawaan dengan kontrol studio D'Music yang rapi, kontras otomatis untuk warna sampul terang, kartu pintasan 2x2 (Tema, Widget, Notifikasi, Equalizer), serta pratinjau notifikasi media menggunakan lagu aktif
+            • Perbaikan bug Discord 401 saat login ulang: WebView login kini memverifikasi setiap kandidat token langsung ke /api/v9/users/@me (HTTP 200) sebelum menutup layar, membaca penyimpanan multi-akun Discord, membersihkan sesi lama Discord tanpa mengganggu login Google, serta menyediakan tombol 1 ketuk Masuk Ulang Discord
+
+            v0.4.2 - Perbaikan Discord RPC, Gambar Notifikasi Live & Audit 21 Bug
             • Discord Rich Presence kini memakai koneksi WebSocket khusus tanpa callTimeout (readTimeout=0, callTimeout=0, ping 25d), verifikasi token /users/@me sebelum membuka Gateway, penanganan onClosing + watchdog timeout 15d agar tidak pernah macet di "Menghubungkan ke Discord...", serta pratinjau lagu aktif sungguhan
             • Gaya sampul album & subjudul notifikasi media (Kartu Membulat, Piringan Vinyl, Poster + Glow, Minimalis, Original) kini langsung diperbarui secara live di Android/Samsung One UI tanpa menjeda audio via ExoPlayer replaceMediaItem + EVENT_MEDIA_METADATA_CHANGED
             • Memperbaiki tombol "Tutup" di notifikasi media yang sebelumnya memutus layanan audio permanen hingga aplikasi ditutup paksa

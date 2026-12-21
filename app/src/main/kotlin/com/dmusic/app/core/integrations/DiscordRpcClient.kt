@@ -46,8 +46,16 @@ data class DiscordRpcUiState(
     val enabled: Boolean = false,
     val connected: Boolean = false,
     val connecting: Boolean = false,
+    val authInvalid: Boolean = false,
     val username: String? = null,
     val statusMessage: String = "Belum terhubung",
+)
+
+data class DiscordTokenVerification(
+    val valid: Boolean,
+    val httpCode: Int = 0,
+    val username: String? = null,
+    val errorMessage: String? = null,
 )
 
 data class DiscordPresenceSnapshot(
@@ -127,18 +135,31 @@ class DiscordRpcClient(
         val encoded = Base64.encodeToString(clean.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         prefs.edit().putString(KEY_TOKEN, encoded).commit()
         verifiedUsername = null
-        _state.update { it.copy(hasToken = true, statusMessage = "Token tersimpan, memverifikasi...") }
+        _state.update { it.copy(hasToken = true, authInvalid = false, statusMessage = "Token tersimpan, memverifikasi...") }
         if (latestSettings.discordRpcEnabled) {
             reconnectNow()
         }
         return true
     }
 
+    /** Live REST verification against `/api/v9/users/@me` used both by Gateway login and WebView capture gate. */
+    suspend fun verifyToken(rawToken: String): DiscordTokenVerification {
+        val clean = sanitizeToken(rawToken)
+        if (clean.length < 20 || clean.contains(' ')) {
+            return DiscordTokenVerification(valid = false, httpCode = 0, errorMessage = "Format token tidak valid")
+        }
+        return when (val res = validateTokenRest(clean)) {
+            is TokenCheck.Valid -> DiscordTokenVerification(valid = true, httpCode = 200, username = res.username)
+            is TokenCheck.Invalid -> DiscordTokenVerification(valid = false, httpCode = res.code, errorMessage = "Token ditolak (${res.code})")
+            is TokenCheck.NetworkError -> DiscordTokenVerification(valid = false, httpCode = 0, errorMessage = res.reason)
+        }
+    }
+
     fun clearToken() {
         prefs.edit().remove(KEY_TOKEN).commit()
         verifiedUsername = null
         disconnect(clearStatus = "Keluar dari Discord")
-        _state.update { it.copy(hasToken = false, username = null) }
+        _state.update { it.copy(hasToken = false, authInvalid = false, username = null) }
     }
 
     fun updateSettings(settings: UserSettings) {
@@ -233,7 +254,14 @@ class DiscordRpcClient(
         ws = null
         sequenceNum = null
 
-        _state.update { it.copy(connecting = true, connected = false, statusMessage = "Memverifikasi akun Discord...") }
+        _state.update {
+            it.copy(
+                connecting = true,
+                connected = false,
+                authInvalid = false,
+                statusMessage = "Memverifikasi akun Discord...",
+            )
+        }
 
         connectJob = scope.launch {
             // 1. Validate token fast (~300ms) via Discord REST `/users/@me` so invalid/expired tokens fail immediately!
@@ -245,8 +273,9 @@ class DiscordRpcClient(
                         it.copy(
                             connected = false,
                             connecting = false,
+                            authInvalid = true,
                             username = null,
-                            statusMessage = "Token Discord tidak valid/kedaluwarsa (${validation.code}). Putuskan akun lalu masuk ulang.",
+                            statusMessage = "Sesi Discord tidak valid atau kedaluwarsa (${validation.code}). Silakan masuk ulang.",
                         )
                     }
                     return@launch
@@ -255,6 +284,7 @@ class DiscordRpcClient(
                     verifiedUsername = validation.username
                     _state.update {
                         it.copy(
+                            authInvalid = false,
                             username = validation.username ?: it.username,
                             statusMessage = "Menghubungkan Gateway Discord...",
                         )
@@ -281,6 +311,8 @@ class DiscordRpcClient(
             .url("https://discord.com/api/v9/users/@me")
             .header("Authorization", token)
             .header("User-Agent", DISCORD_UA)
+            .header("Accept", "application/json")
+            .header("Accept-Language", "id-ID,id;q=0.9,en-US;q=0.8")
             .get()
             .build()
         return try {
@@ -366,12 +398,12 @@ class DiscordRpcClient(
                 val code = response?.code
                 val invalidAuth = code == 401 || code == 403
                 val msg = if (invalidAuth) {
-                    "Token Discord ditolak (HTTP $code). Putuskan akun lalu masuk ulang."
+                    "Sesi Discord ditolak (HTTP $code). Silakan masuk ulang."
                 } else {
                     "Terputus dari Discord (${t.message?.take(45) ?: "jaringan"})"
                 }
                 runCatching { Log.w(TAG, "Discord Gateway failure code=$code err=${t.message}") }
-                _state.update { it.copy(connected = false, connecting = false, statusMessage = msg) }
+                _state.update { it.copy(connected = false, connecting = false, authInvalid = invalidAuth, statusMessage = msg) }
                 if (!manualDisconnect && latestSettings.discordRpcEnabled && !latestSettings.offlineMode && !invalidAuth) {
                     scheduleReconnect()
                 }
@@ -384,12 +416,12 @@ class DiscordRpcClient(
                 ws = null
                 val invalidAuth = code == 4004
                 val status = when {
-                    invalidAuth -> "Token Discord ditolak (4004). Putuskan akun lalu masuk ulang."
+                    invalidAuth -> "Sesi Discord ditolak (4004). Silakan masuk ulang."
                     manualDisconnect -> _state.value.statusMessage
                     else -> "Koneksi Discord ditutup ($code)"
                 }
                 runCatching { Log.w(TAG, "Discord Gateway closed code=$code reason=$reason") }
-                _state.update { it.copy(connected = false, connecting = false, statusMessage = status) }
+                _state.update { it.copy(connected = false, connecting = false, authInvalid = invalidAuth, statusMessage = status) }
                 if (!manualDisconnect && !invalidAuth && latestSettings.discordRpcEnabled && !latestSettings.offlineMode) {
                     scheduleReconnect()
                 }
@@ -461,6 +493,7 @@ class DiscordRpcClient(
             it.copy(
                 connected = true,
                 connecting = false,
+                authInvalid = false,
                 username = display,
                 statusMessage = if (!display.isNullOrBlank()) "Terhubung sebagai $display" else "Terhubung ke Discord",
             )
@@ -608,7 +641,11 @@ class DiscordRpcClient(
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
         internal fun sanitizeToken(raw: String): String {
-            var s = raw.replace("\\\"", "").trim().trim('"', '\'', ' ', '\n', '\r', '\t')
+            var s = raw.trim()
+            // Handle single or double JSON-encoded strings returned from WebView evaluateJavascript / localStorage
+            repeat(3) {
+                s = s.replace("\\\"", "\"").replace("\\\\", "\\").trim().trim('"', '\'', ' ', '\n', '\r', '\t')
+            }
             if (s.startsWith("authorization:", ignoreCase = true)) {
                 s = s.substring("authorization:".length).trim().trim('"', '\'', ' ')
             }

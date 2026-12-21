@@ -1501,6 +1501,18 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     fun setNotifActionLeft(action: NotificationActionChoice) = viewModelScope.launch { container.preferences.setNotifActionLeft(action) }
     fun setNotifActionRight(action: NotificationActionChoice) = viewModelScope.launch { container.preferences.setNotifActionRight(action) }
     fun setNotifSubtitleMode(mode: NotificationSubtitleMode) = viewModelScope.launch { container.preferences.setNotifSubtitleMode(mode) }
+    fun setWidgetStylePreset(style: com.dmusic.app.core.vault.WidgetStylePreset) = viewModelScope.launch { container.preferences.setWidgetStylePreset(style) }
+    fun setWidgetSurfaceMode(mode: com.dmusic.app.core.vault.WidgetSurfaceMode) = viewModelScope.launch { container.preferences.setWidgetSurfaceMode(mode) }
+    fun setWidgetCornerStyle(corner: com.dmusic.app.core.vault.WidgetCornerStyle) = viewModelScope.launch { container.preferences.setWidgetCornerStyle(corner) }
+    fun setWidgetShowFavorite(show: Boolean) = viewModelScope.launch { container.preferences.setWidgetShowFavorite(show) }
+    fun pinHomeWidget(context: Context, style: com.dmusic.app.core.vault.WidgetStylePreset) {
+        val requested = com.dmusic.app.widget.MusicWidgetUpdater.requestPinWidget(context, style)
+        if (requested) {
+            showToast("Konfirmasi pemasangan widget ${style.label} di layar utama")
+        } else {
+            showToast("Tahan layar utama lalu pilih Widget > D'Music (${style.sizeHint})")
+        }
+    }
     fun setLyricMode(mode: LyricDisplayMode) = viewModelScope.launch { container.preferences.setLyricDisplayMode(mode) }
     fun setLyricFontScale(scale: Float) = viewModelScope.launch { container.preferences.setLyricFontScale(scale) }
     fun setLyricOffsetMs(ms: Int) = viewModelScope.launch { container.preferences.setLyricOffsetMs(ms) }
@@ -1527,6 +1539,8 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     fun setDiscordRpc(enabled: Boolean, appName: String, showWhenPaused: Boolean, showButtons: Boolean) = viewModelScope.launch {
         container.preferences.setDiscordRpc(enabled, appName, showWhenPaused, showButtons)
     }
+    suspend fun verifyDiscordToken(rawToken: String): com.dmusic.app.core.integrations.DiscordTokenVerification =
+        container.discordRpc.verifyToken(rawToken)
     fun saveDiscordToken(token: String) {
         val saved = container.discordRpc.saveToken(token)
         if (!saved) {

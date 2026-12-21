@@ -848,7 +848,7 @@ class MusicAppTest {
         assertEquals(parseHexColor("#051018"), parsedCustom.bgSolid)
         assertEquals(parseHexColor("#0A1E2C"), parsedCustom.menuColor)
 
-        // 4. Discord token sanitizer strips quotes, Bearer/Bot prefixes, and whitespace safely
+        // 4. Discord token sanitizer strips quotes, double-JSON escapes, Bearer/Bot prefixes, and whitespace safely
         assertEquals(
             "MTIzNDU2Nzg5MDEyMzQ1Njc4.ABCDEF.xyz1234567890",
             com.dmusic.app.core.integrations.DiscordRpcClient.sanitizeToken("  \"Bearer MTIzNDU2Nzg5MDEyMzQ1Njc4.ABCDEF.xyz1234567890\" \n"),
@@ -857,6 +857,15 @@ class MusicAppTest {
             "mfa.abcDEF12345678901234567890",
             com.dmusic.app.core.integrations.DiscordRpcClient.sanitizeToken("Authorization: mfa.abcDEF12345678901234567890"),
         )
+        assertEquals(
+            "MTIzNDU2Nzg5MDEyMzQ1Njc4.ABCDEF.xyz1234567890",
+            com.dmusic.app.core.integrations.DiscordRpcClient.sanitizeToken("\"\\\"MTIzNDU2Nzg5MDEyMzQ1Njc4.ABCDEF.xyz1234567890\\\"\""),
+        )
+
+        // 5. Home Screen Widget presets & customization options cover all 4 styles & surfaces cleanly
+        assertEquals(4, com.dmusic.app.core.vault.WidgetStylePreset.entries.size)
+        assertEquals(4, com.dmusic.app.core.vault.WidgetSurfaceMode.entries.size)
+        assertEquals(3, com.dmusic.app.core.vault.WidgetCornerStyle.entries.size)
     }
 
     @Test

@@ -117,6 +117,26 @@ enum class NotificationSubtitleMode(val label: String) {
     ArtistAndQuality("Artis • Kualitas Audio"),
 }
 
+enum class WidgetStylePreset(val label: String, val subtitle: String, val sizeHint: String) {
+    EditorialCard("Kartu Album", "Sampul besar, kontrol & progres", "4×2"),
+    CompactPill("Kapsul Ringkas", "Bilah ramping hemat ruang layar", "4×1"),
+    VinylTurntable("Piringan Vinyl", "Piringan hitam + sampul tengah", "2×2"),
+    PosterFull("Poster Penuh", "Sampul penuh & gradasi halus", "4×2"),
+}
+
+enum class WidgetSurfaceMode(val label: String) {
+    AlbumAdaptive("Sampul"),
+    DarkGraphite("Grafit"),
+    LightPaper("Kertas"),
+    FrostedGlass("Kaca"),
+}
+
+enum class WidgetCornerStyle(val label: String, val radiusDp: Int) {
+    Soft("Lembut", 24),
+    Pill("Bulat", 32),
+    Crisp("Tegas", 12),
+}
+
 data class UserSettings(
     val themeId: String = "aeri",
     val appearanceMode: ThemeAppearanceMode = ThemeAppearanceMode.System,
@@ -172,6 +192,11 @@ data class UserSettings(
     val notifActionLeft: NotificationActionChoice = NotificationActionChoice.Like,
     val notifActionRight: NotificationActionChoice = NotificationActionChoice.Repeat,
     val notifSubtitleMode: NotificationSubtitleMode = NotificationSubtitleMode.ArtistAndAlbum,
+    // Home Screen Widget customization
+    val widgetStylePreset: WidgetStylePreset = WidgetStylePreset.EditorialCard,
+    val widgetSurfaceMode: WidgetSurfaceMode = WidgetSurfaceMode.AlbumAdaptive,
+    val widgetCornerStyle: WidgetCornerStyle = WidgetCornerStyle.Soft,
+    val widgetShowFavorite: Boolean = true,
     // Scrobbling, Discord RPC & Relay
     val discordRpcEnabled: Boolean = false,
     val discordAppName: String = "D'Music",
@@ -237,6 +262,10 @@ class AppPreferences(private val context: Context) {
         val NOTIF_ACTION_LEFT = stringPreferencesKey("notif_action_left")
         val NOTIF_ACTION_RIGHT = stringPreferencesKey("notif_action_right")
         val NOTIF_SUBTITLE_MODE = stringPreferencesKey("notif_subtitle_mode")
+        val WIDGET_STYLE = stringPreferencesKey("widget_style_preset")
+        val WIDGET_SURFACE = stringPreferencesKey("widget_surface_mode")
+        val WIDGET_CORNER = stringPreferencesKey("widget_corner_style")
+        val WIDGET_SHOW_FAV = booleanPreferencesKey("widget_show_favorite")
         val DISCORD_ENABLED = booleanPreferencesKey("discord_rpc_enabled")
         val DISCORD_APP_NAME = stringPreferencesKey("discord_app_name")
         val DISCORD_SHOW_PAUSED = booleanPreferencesKey("discord_show_paused")
@@ -317,6 +346,13 @@ class AppPreferences(private val context: Context) {
                 ?: NotificationActionChoice.Repeat,
             notifSubtitleMode = NotificationSubtitleMode.entries.firstOrNull { it.name == p[Keys.NOTIF_SUBTITLE_MODE] }
                 ?: NotificationSubtitleMode.ArtistAndAlbum,
+            widgetStylePreset = WidgetStylePreset.entries.firstOrNull { it.name == p[Keys.WIDGET_STYLE] }
+                ?: WidgetStylePreset.EditorialCard,
+            widgetSurfaceMode = WidgetSurfaceMode.entries.firstOrNull { it.name == p[Keys.WIDGET_SURFACE] }
+                ?: WidgetSurfaceMode.AlbumAdaptive,
+            widgetCornerStyle = WidgetCornerStyle.entries.firstOrNull { it.name == p[Keys.WIDGET_CORNER] }
+                ?: WidgetCornerStyle.Soft,
+            widgetShowFavorite = p[Keys.WIDGET_SHOW_FAV] ?: true,
             discordRpcEnabled = p[Keys.DISCORD_ENABLED] ?: false,
             discordAppName = p[Keys.DISCORD_APP_NAME]?.takeIf { it.isNotBlank() } ?: "D'Music",
             discordShowWhenPaused = p[Keys.DISCORD_SHOW_PAUSED] ?: false,
@@ -397,6 +433,10 @@ class AppPreferences(private val context: Context) {
     suspend fun setNotifActionLeft(action: NotificationActionChoice) = context.danzyDataStore.edit { it[Keys.NOTIF_ACTION_LEFT] = action.name }
     suspend fun setNotifActionRight(action: NotificationActionChoice) = context.danzyDataStore.edit { it[Keys.NOTIF_ACTION_RIGHT] = action.name }
     suspend fun setNotifSubtitleMode(mode: NotificationSubtitleMode) = context.danzyDataStore.edit { it[Keys.NOTIF_SUBTITLE_MODE] = mode.name }
+    suspend fun setWidgetStylePreset(style: WidgetStylePreset) = context.danzyDataStore.edit { it[Keys.WIDGET_STYLE] = style.name }
+    suspend fun setWidgetSurfaceMode(mode: WidgetSurfaceMode) = context.danzyDataStore.edit { it[Keys.WIDGET_SURFACE] = mode.name }
+    suspend fun setWidgetCornerStyle(corner: WidgetCornerStyle) = context.danzyDataStore.edit { it[Keys.WIDGET_CORNER] = corner.name }
+    suspend fun setWidgetShowFavorite(show: Boolean) = context.danzyDataStore.edit { it[Keys.WIDGET_SHOW_FAV] = show }
     suspend fun setListenBrainz(token: String, server: String) = context.danzyDataStore.edit {
         it[Keys.LB_TOKEN] = token.trim()
         it[Keys.LB_SERVER] = server.trim().ifBlank { "https://api.listenbrainz.org" }
