@@ -489,11 +489,11 @@ class AppUpdater(
         const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
         val BUNDLED_CHANGELOG: String = """
-            v0.3.1-beta — Optimasi Kelancaran Scroll 60/120fps & Uji Auto-Update
-            • Menghilangkan recomposition 30x/detik di seluruh layar saat musik sedang diputar dengan memisahkan aliran posisi lagu (positionMs) khusus ke progress bar & Now Playing
-            • Optimasi latar belakang Kawarp dengan drawWithCache (nol alokasi objek per frame saat scroll Setelan, Beranda, Jelajah, Cari, dan Koleksi)
-            • Menambahkan contentType dan cache daftar asset tema di halaman Setelan agar pergerakan scroll jauh lebih mulus dan responsif
-            • Verifikasi pembaruan otomatis langsung dari v0.3-beta ke v0.3.1-beta tanpa uninstall & tanpa logout Google
+            v0.3.1-beta — Scroll 60/120fps, Hapus File Offline & Backup Histori Otomatis
+            • Menghilangkan recomposition 30x/detik di seluruh layar saat musik diputar (scroll Setelan, Beranda, Jelajah, Cari, Koleksi super mulus)
+            • Optimasi latar belakang Kawarp dengan drawWithCache + contentType & cache asset tema di Setelan
+            • Menghapus lagu offline di aplikasi kini otomatis ikut menghapus file fisik hasil unduhan di folder tujuan (Music/D'Music maupun folder kustom)
+            • Histori pemutaran & statistik jam dengar kini tersimpan otomatis setiap 15 detik, saat pause/tutup, tampil real-time bersama daftar Terakhir Diputar, serta dibackup otomatis ke Download/DMusic/dmusic_history_backup.json agar tidak hilang saat update/reinstall
 
             v0.3-beta — Podcast, Pencarian Pintar, Folder Unduhan & Toast Bersih
             • Notifikasi toast mengambang yang simpel & elegan untuk setiap aksi (Download, Favorit, Antrean, Tema, Folder, Riwayat)

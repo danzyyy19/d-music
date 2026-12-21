@@ -1,12 +1,23 @@
 package com.aeri.music.core.database
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import com.aeri.music.core.model.Link
 import com.aeri.music.core.model.Thumb
 import com.aeri.music.core.model.Track
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
 import kotlin.math.min
 
 data class DownloadedTrack(
@@ -14,10 +25,24 @@ data class DownloadedTrack(
     val audioPath: String,
     val thumbPath: String?,
     val lyricsPath: String?,
+    val exportedUri: String? = null,
     val format: String,
     val bitrateKbps: Int,
     val sizeBytes: Long,
     val downloadedAtMs: Long,
+)
+
+@Serializable
+private data class HistoryBackupRow(
+    val videoId: String,
+    val title: String,
+    val artists: String,
+    val album: String? = null,
+    val thumbUrl: String? = null,
+    val startedAtMs: Long,
+    val heardMs: Long,
+    val durationMs: Long,
+    val endedReason: String,
 )
 
 data class HistoryEntry(
@@ -51,7 +76,13 @@ data class ListeningStats(
  * - `downloads`: offline audio files (.m4a / .opus), cover art, and LRC sidecar paths
  * - `listening_history`: play tracking matching ytm-rs's `src/history.rs` counting rules
  */
-class DanzyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+class DanzyDatabase(private val appContext: Context) : SQLiteOpenHelper(appContext, DB_NAME, null, DB_VERSION) {
+
+    private val _historyVersion = MutableStateFlow(0L)
+    val historyVersion: StateFlow<Long> = _historyVersion.asStateFlow()
+    private val backupJson = Json { ignoreUnknownKeys = true }
+    @Volatile
+    private var lastBackupMs: Long = 0L
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -66,6 +97,7 @@ class DanzyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
                 audio_path TEXT NOT NULL,
                 thumb_path TEXT,
                 lyrics_path TEXT,
+                exported_uri TEXT,
                 format TEXT NOT NULL,
                 bitrate_kbps INTEGER NOT NULL,
                 size_bytes INTEGER NOT NULL,
@@ -104,6 +136,9 @@ class DanzyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+        if (oldVersion < 3) {
+            runCatching { db.execSQL("ALTER TABLE downloads ADD COLUMN exported_uri TEXT") }
+        }
     }
 
     // ------------------------------------------------------------------ Downloads
@@ -120,6 +155,7 @@ class DanzyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             put("audio_path", item.audioPath)
             put("thumb_path", item.thumbPath)
             put("lyrics_path", item.lyricsPath)
+            put("exported_uri", item.exportedUri)
             put("format", item.format)
             put("bitrate_kbps", item.bitrateKbps)
             put("size_bytes", item.sizeBytes)
@@ -164,11 +200,13 @@ class DanzyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             durationSec = durSec,
             thumbs = thumbUrl?.let { listOf(Thumb(it, 360, 360)) }.orEmpty(),
         )
+        val exportedIdx = c.getColumnIndex("exported_uri")
         return DownloadedTrack(
             track = track,
             audioPath = c.getString(c.getColumnIndexOrThrow("audio_path")),
             thumbPath = c.getString(c.getColumnIndexOrThrow("thumb_path")),
             lyricsPath = c.getString(c.getColumnIndexOrThrow("lyrics_path")),
+            exportedUri = if (exportedIdx >= 0) c.getString(exportedIdx) else null,
             format = c.getString(c.getColumnIndexOrThrow("format")),
             bitrateKbps = c.getInt(c.getColumnIndexOrThrow("bitrate_kbps")),
             sizeBytes = c.getLong(c.getColumnIndexOrThrow("size_bytes")),
@@ -179,8 +217,20 @@ class DanzyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
     // ------------------------------------------------------------------ Listening History & Stats
 
     @Synchronized
-    fun recordPlay(track: Track, startedAtMs: Long, heardMs: Long, durationMs: Long, endedReason: String) {
-        if (heardMs < 3_000L) return
+    fun recordPlay(track: Track, startedAtMs: Long, heardMs: Long, durationMs: Long, endedReason: String): Long {
+        return upsertPlaySession(null, track, startedAtMs, heardMs, durationMs, endedReason)
+    }
+
+    @Synchronized
+    fun upsertPlaySession(
+        existingRowId: Long?,
+        track: Track,
+        startedAtMs: Long,
+        heardMs: Long,
+        durationMs: Long,
+        endedReason: String,
+    ): Long {
+        if (heardMs < 3_000L) return existingRowId ?: -1L
         val cv = ContentValues().apply {
             put("video_id", track.id)
             put("title", track.title)
@@ -192,12 +242,137 @@ class DanzyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             put("duration_ms", durationMs)
             put("ended_reason", endedReason)
         }
-        writableDatabase.insert("listening_history", null, cv)
+        val rowId = if (existingRowId != null && existingRowId > 0L) {
+            val updated = writableDatabase.update("listening_history", cv, "id = ?", arrayOf(existingRowId.toString()))
+            if (updated > 0) existingRowId else writableDatabase.insert("listening_history", null, cv)
+        } else {
+            writableDatabase.insert("listening_history", null, cv)
+        }
+        _historyVersion.value = System.nanoTime()
+        val now = System.currentTimeMillis()
+        if (endedReason != "playing" || now - lastBackupMs > 30_000L) {
+            lastBackupMs = now
+            runCatching { exportHistoryBackupLocked() }
+        }
+        return rowId
     }
 
     @Synchronized
     fun clearHistory() {
         writableDatabase.delete("listening_history", null, null)
+        _historyVersion.value = System.nanoTime()
+        runCatching { deleteHistoryBackupLocked() }
+    }
+
+    /**
+     * Auto-restores listening history from `Download/DMusic/dmusic_history_backup.json` if the local
+     * SQLite table is empty (e.g., after uninstall/reinstall across signing changes).
+     */
+    @Synchronized
+    fun restoreBackupIfEmpty(): Boolean {
+        val count = readableDatabase.rawQuery("SELECT COUNT(*) FROM listening_history", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+        if (count > 0) return false
+        val raw = readHistoryBackupTextLocked() ?: return false
+        val rows = runCatching { backupJson.decodeFromString<List<HistoryBackupRow>>(raw) }.getOrNull().orEmpty()
+        if (rows.isEmpty()) return false
+        writableDatabase.beginTransaction()
+        try {
+            rows.forEach { r ->
+                val cv = ContentValues().apply {
+                    put("video_id", r.videoId)
+                    put("title", r.title)
+                    put("artists", r.artists)
+                    put("album", r.album)
+                    put("thumb_url", r.thumbUrl)
+                    put("started_at_ms", r.startedAtMs)
+                    put("heard_ms", r.heardMs)
+                    put("duration_ms", r.durationMs)
+                    put("ended_reason", r.endedReason)
+                }
+                writableDatabase.insert("listening_history", null, cv)
+            }
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+        _historyVersion.value = System.nanoTime()
+        return true
+    }
+
+    private fun exportHistoryBackupLocked() {
+        val rows = mutableListOf<HistoryBackupRow>()
+        readableDatabase.rawQuery("SELECT * FROM listening_history ORDER BY started_at_ms DESC LIMIT 1000", null).use { c ->
+            while (c.moveToNext()) {
+                rows.add(
+                    HistoryBackupRow(
+                        videoId = c.getString(c.getColumnIndexOrThrow("video_id")),
+                        title = c.getString(c.getColumnIndexOrThrow("title")),
+                        artists = c.getString(c.getColumnIndexOrThrow("artists")),
+                        album = c.getString(c.getColumnIndexOrThrow("album")),
+                        thumbUrl = c.getString(c.getColumnIndexOrThrow("thumb_url")),
+                        startedAtMs = c.getLong(c.getColumnIndexOrThrow("started_at_ms")),
+                        heardMs = c.getLong(c.getColumnIndexOrThrow("heard_ms")),
+                        durationMs = c.getLong(c.getColumnIndexOrThrow("duration_ms")),
+                        endedReason = c.getString(c.getColumnIndexOrThrow("ended_reason")),
+                    )
+                )
+            }
+        }
+        if (rows.isEmpty()) return
+        val payload = backupJson.encodeToString(rows)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = appContext.contentResolver
+            val existingUri = findBackupMediaStoreUri()
+            val targetUri = existingUri ?: resolver.insert(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, BACKUP_FILE_NAME)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/json")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/DMusic")
+                },
+            ) ?: return
+            resolver.openOutputStream(targetUri, "wt")?.use { it.write(payload.toByteArray()) }
+        } else {
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DMusic").apply { mkdirs() }
+            File(dir, BACKUP_FILE_NAME).writeText(payload)
+        }
+    }
+
+    private fun readHistoryBackupTextLocked(): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val uri = findBackupMediaStoreUri() ?: return null
+            return runCatching {
+                appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()
+        }
+        val file = File(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DMusic"), BACKUP_FILE_NAME)
+        return if (file.exists()) runCatching { file.readText() }.getOrNull() else null
+    }
+
+    private fun deleteHistoryBackupLocked() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            findBackupMediaStoreUri()?.let { runCatching { appContext.contentResolver.delete(it, null, null) } }
+        } else {
+            File(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DMusic"), BACKUP_FILE_NAME).delete()
+        }
+    }
+
+    private fun findBackupMediaStoreUri(): android.net.Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val proj = arrayOf(MediaStore.Downloads._ID)
+        val sel = "${MediaStore.Downloads.DISPLAY_NAME} = ?"
+        return appContext.contentResolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            proj,
+            sel,
+            arrayOf(BACKUP_FILE_NAME),
+            "${MediaStore.Downloads.DATE_MODIFIED} DESC",
+        )?.use { c ->
+            if (c.moveToFirst()) ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0))
+            else null
+        }
     }
 
     // ------------------------------------------------------------------ Search History
@@ -313,7 +488,8 @@ class DanzyDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
 
     companion object {
         private const val DB_NAME = "danzy_music.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
+        private const val BACKUP_FILE_NAME = "dmusic_history_backup.json"
 
         /**
          * Exact ytm-rs `src/history.rs::counts` rule:

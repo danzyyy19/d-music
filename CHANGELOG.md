@@ -8,8 +8,11 @@ Semua perubahan penting pada **D'Music** dicatat di sini. Setiap rilis di halama
 
 ### Optimasi Performa
 - Memisahkan aliran `positionMs` (30Hz) dari `PlaybackUiState` global sehingga halaman **Setelan**, **Beranda**, **Jelajah**, **Cari**, dan **Koleksi** tidak lagi mengalami recomposition 30x/detik saat musik diputar.
-- Mengoptimalkan `AeriAnimatedBackdrop` dengan `Modifier.drawWithCache` & caching `ShaderBrush` (zero-allocation saat scroll).
-- Menambahkan `contentType` pada seluruh item `LazyColumn`/`LazyRow` Setelan serta cache pemindaian cover tema.
+- Mengoptimalkan `AeriAnimatedBackdrop` dengan `Modifier.drawWithCache` & caching `ShaderBrush`, serta `contentType` + cache cover tema di Setelan.
+
+### Perbaikan Bug
+- **Hapus File Fisik Unduhan Offline:** Menghapus lagu offline di aplikasi kini otomatis ikut menghapus file aslinya di folder `Music/D'Music` maupun folder kustom SAF.
+- **Histori Pemutaran & Statistik Persisten:** Checkpoint otomatis tiap 15 detik + saat pause/tutup, tampil real-time bersama **Terakhir Diputar**, serta auto-backup/restore di `Download/DMusic/dmusic_history_backup.json`.
 
 ---
 

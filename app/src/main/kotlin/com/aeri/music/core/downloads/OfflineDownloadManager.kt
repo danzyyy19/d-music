@@ -1,5 +1,6 @@
 package com.aeri.music.core.downloads
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -217,12 +218,13 @@ class OfflineDownloadManager(
                     jsonFile.absolutePath
                 }.getOrNull()
 
+                var exportedUri: String? = null
                 if (exportToMusicFolder) {
-                    val exportedCustom = if (customFolderUri.isNotBlank()) {
-                        runCatching { exportToSafFolder(audioFile, customFolderUri, "$safeName.$ext", ext) }.getOrDefault(false)
-                    } else false
-                    if (!exportedCustom) {
-                        runCatching { exportToPublicMusic(audioFile, "$safeName.$ext", ext) }
+                    if (customFolderUri.isNotBlank()) {
+                        exportedUri = runCatching { exportToSafFolder(audioFile, customFolderUri, "$safeName.$ext", ext) }.getOrNull()
+                    }
+                    if (exportedUri == null) {
+                        exportedUri = runCatching { exportToPublicMusic(audioFile, "$safeName.$ext", ext) }.getOrNull()
                     }
                 }
 
@@ -232,6 +234,7 @@ class OfflineDownloadManager(
                     audioPath = audioFile.absolutePath,
                     thumbPath = thumbFile?.absolutePath,
                     lyricsPath = lyricsPath,
+                    exportedUri = exportedUri,
                     format = ext.uppercase(),
                     bitrateKbps = kbps,
                     sizeBytes = audioFile.length(),
@@ -254,32 +257,118 @@ class OfflineDownloadManager(
         _activeTasks.update { it - videoId }
     }
 
-    fun deleteDownload(videoId: String) {
+    fun deleteDownload(videoId: String, customFolderUri: String = "") {
         scope.launch {
             db.getDownload(videoId)?.let { item ->
                 File(item.audioPath).delete()
                 item.thumbPath?.let { File(it).delete() }
                 item.lyricsPath?.let { File(it).delete() }
+                deleteExportedPublicFile(item, customFolderUri)
             }
             File(dir, "$videoId.lyrics.json").delete()
             File(dir, "$videoId.lrc").delete()
             db.deleteDownload(videoId)
             _downloads.value = db.listDownloads()
+            _events.tryEmit("Lagu & file unduhan dihapus" to false)
         }
     }
 
-    fun deleteAllDownloads() {
+    fun deleteAllDownloads(customFolderUri: String = "") {
         scope.launch {
             val all = db.listDownloads()
             all.forEach { item ->
                 File(item.audioPath).delete()
                 item.thumbPath?.let { File(it).delete() }
                 item.lyricsPath?.let { File(it).delete() }
+                deleteExportedPublicFile(item, customFolderUri)
                 File(dir, "${item.track.id}.lyrics.json").delete()
                 File(dir, "${item.track.id}.lrc").delete()
                 db.deleteDownload(item.track.id)
             }
             _downloads.value = db.listDownloads()
+            _events.tryEmit("Semua lagu & file unduhan dihapus" to false)
+        }
+    }
+
+    private fun deleteExportedPublicFile(item: DownloadedTrack, customFolderUri: String) {
+        val resolver = context.contentResolver
+        var deleted = false
+
+        // 1. Delete exact saved exportedUri (SAF document URI, MediaStore URI, or direct path)
+        item.exportedUri?.takeIf { it.isNotBlank() }?.let { raw ->
+            if (raw.startsWith("content://")) {
+                val uri = Uri.parse(raw)
+                deleted = runCatching {
+                    if (DocumentsContract.isDocumentUri(context, uri)) {
+                        DocumentsContract.deleteDocument(resolver, uri)
+                    } else {
+                        resolver.delete(uri, null, null) > 0
+                    }
+                }.getOrDefault(false)
+            } else {
+                deleted = runCatching { File(raw).delete() }.getOrDefault(false)
+            }
+        }
+        if (deleted) return
+
+        // 2. Fallback for older downloads (before exportedUri was saved): match exact filename in folder!
+        val ext = item.format.lowercase().ifBlank { "m4a" }
+        val displayName = "${sanitizeFilename("${item.track.artistLine} - ${item.track.title}")}.$ext"
+
+        // 2a. Check custom SAF folder if configured
+        if (customFolderUri.isNotBlank()) {
+            runCatching {
+                val treeUri = Uri.parse(customFolderUri)
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                    treeUri,
+                    DocumentsContract.getTreeDocumentId(treeUri),
+                )
+                resolver.query(
+                    childrenUri,
+                    arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val name = c.getString(1)
+                        if (name.equals(displayName, ignoreCase = true)) {
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, c.getString(0))
+                            DocumentsContract.deleteDocument(resolver, docUri)
+                            deleted = true
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2b. Check public Music/D'Music via MediaStore (API 29+)
+        if (!deleted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                resolver.query(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.RELATIVE_PATH),
+                    "${MediaStore.Audio.Media.DISPLAY_NAME} = ?",
+                    arrayOf(displayName),
+                    null,
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val rel = c.getString(1).orEmpty()
+                        if (rel.contains("D'Music", ignoreCase = true) || rel.contains("DMusic", ignoreCase = true)) {
+                            val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(0))
+                            if (resolver.delete(uri, null, null) > 0) deleted = true
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2c. Direct filesystem fallback (API 26–28)
+        if (!deleted) {
+            runCatching {
+                val f = File(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "D'Music"), displayName)
+                if (f.exists()) f.delete()
+            }
         }
     }
 
@@ -318,20 +407,20 @@ class OfflineDownloadManager(
         onProgress(1f)
     }
 
-    private fun exportToSafFolder(source: File, treeUriString: String, displayName: String, ext: String): Boolean {
+    private fun exportToSafFolder(source: File, treeUriString: String, displayName: String, ext: String): String? {
         val treeUri = Uri.parse(treeUriString)
         val docId = DocumentsContract.getTreeDocumentId(treeUri)
         val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
         val mime = if (ext == "opus") "audio/ogg" else "audio/mp4"
         val createdUri = DocumentsContract.createDocument(context.contentResolver, parentDocUri, mime, displayName)
-            ?: return false
+            ?: return null
         context.contentResolver.openOutputStream(createdUri)?.use { out ->
             source.inputStream().use { it.copyTo(out) }
-        } ?: return false
-        return true
+        } ?: return null
+        return createdUri.toString()
     }
 
-    private fun exportToPublicMusic(source: File, displayName: String, ext: String) {
+    private fun exportToPublicMusic(source: File, displayName: String, ext: String): String? {
         val mime = if (ext == "opus") "audio/ogg" else "audio/mp4"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
@@ -341,14 +430,17 @@ class OfflineDownloadManager(
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return
+            val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return null
             resolver.openOutputStream(uri)?.use { out -> source.inputStream().use { it.copyTo(out) } }
             values.clear()
             values.put(MediaStore.Audio.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
+            return uri.toString()
         } else {
             val pubDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "D'Music").apply { mkdirs() }
-            source.copyTo(File(pubDir, displayName), overwrite = true)
+            val dest = File(pubDir, displayName)
+            source.copyTo(dest, overwrite = true)
+            return dest.absolutePath
         }
     }
 

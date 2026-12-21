@@ -116,6 +116,8 @@ class PlayerController(
     private var trackStartedWallMs: Long = 0L
     private var trackHeardMs: Long = 0L
     private var lastTickWallMs: Long = 0L
+    private var currentHistoryRowId: Long? = null
+    private var lastHistoryCheckpointMs: Long = 0L
     private var scrobbledCurrent: Boolean = false
     private var crossfadeTriggered: Boolean = false
 
@@ -150,6 +152,9 @@ class PlayerController(
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             lastTickWallMs = System.currentTimeMillis()
             _state.update { it.copy(isPlaying = isPlaying) }
+            if (!isPlaying && trackHeardMs >= 10_000L) {
+                checkpointHistory("paused")
+            }
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -209,6 +214,8 @@ class PlayerController(
 
     fun shouldStopOnTaskRemoved(): Boolean = currentSettings.stopOnAppClose
 
+    fun flushHistoryNow() = flushHistory("quit", synchronous = true)
+
     fun updateSettings(settings: UserSettings) {
         val prev = currentSettings
         currentSettings = settings
@@ -248,7 +255,7 @@ class PlayerController(
     }
 
     internal fun detachPlayer() {
-        flushHistory("quit")
+        flushHistory("quit", synchronous = true)
         tickerJob?.cancel()
         exoPlayer?.removeListener(listener)
         exoPlayer = null
@@ -642,6 +649,8 @@ class PlayerController(
         trackStartedWallMs = System.currentTimeMillis()
         trackHeardMs = 0L
         lastTickWallMs = trackStartedWallMs
+        currentHistoryRowId = null
+        lastHistoryCheckpointMs = 0L
         scrobbledCurrent = false
         crossfadeTriggered = false
 
@@ -879,17 +888,41 @@ class PlayerController(
         p.volume = baseGain
     }
 
-    private fun flushHistory(endedReason: String) {
+    private fun checkpointHistory(reason: String) {
         val track = _state.value.currentTrack ?: return
         val heard = trackHeardMs
         val dur = _state.value.durationMs
         val started = trackStartedWallMs
-        if (heard >= 3_000L && started > 0L) {
+        val rowId = currentHistoryRowId
+        if (heard >= 10_000L && started > 0L) {
+            lastHistoryCheckpointMs = System.currentTimeMillis()
             scope.launch(Dispatchers.IO) {
-                db.recordPlay(track, started, heard, dur, endedReason)
+                val savedId = db.upsertPlaySession(rowId, track, started, heard, dur, reason)
+                if (_state.value.currentTrack?.id == track.id && savedId > 0L) {
+                    currentHistoryRowId = savedId
+                }
+            }
+        }
+    }
+
+    private fun flushHistory(endedReason: String, synchronous: Boolean = false) {
+        val track = _state.value.currentTrack ?: return
+        val heard = trackHeardMs
+        val dur = _state.value.durationMs
+        val started = trackStartedWallMs
+        val rowId = currentHistoryRowId
+        if (heard >= 3_000L && started > 0L) {
+            if (synchronous) {
+                runCatching { db.upsertPlaySession(rowId, track, started, heard, dur, endedReason) }
+            } else {
+                scope.launch(Dispatchers.IO) {
+                    db.upsertPlaySession(rowId, track, started, heard, dur, endedReason)
+                }
             }
         }
         trackHeardMs = 0L
+        currentHistoryRowId = null
+        lastHistoryCheckpointMs = 0L
     }
 
     private fun onTrackEnded() {
@@ -918,13 +951,17 @@ class PlayerController(
                     val dur = p.duration.takeIf { it > 0 } ?: _state.value.durationMs
                     val st = _state.value
 
-                    // Accumulate heard time & check scrobble threshold (50% or 4 min)
+                    // Accumulate heard time, checkpoint SQLite history every 15s & check scrobble threshold
                     if (p.isPlaying) {
                         val dt = (now - lastTickWallMs).coerceIn(0L, 500L)
                         trackHeardMs += dt
+                        if (trackHeardMs >= 10_000L && now - lastHistoryCheckpointMs >= 15_000L) {
+                            checkpointHistory("playing")
+                        }
                         val curTrack = st.currentTrack
                         if (!scrobbledCurrent && curTrack != null && DanzyDatabase.countsAsPlay(trackHeardMs, dur)) {
                             scrobbledCurrent = true
+                            checkpointHistory("counted")
                             val startedSec = trackStartedWallMs / 1000L
                             launch { scrobbler.scrobble(curTrack, startedSec, currentSettings) }
                         }

@@ -278,6 +278,7 @@ class AeriPlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val app = application as? AeriApplication
+        app?.container?.playerController?.flushHistoryNow()
         val shouldStop = app?.container?.playerController?.shouldStopOnTaskRemoved() ?: true
         val p = player
         if (shouldStop || p == null || !p.playWhenReady || p.mediaItemCount == 0) {

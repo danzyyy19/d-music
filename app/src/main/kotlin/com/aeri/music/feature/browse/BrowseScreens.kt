@@ -881,7 +881,7 @@ fun LibraryScreen(
                     }
                     if (stats.topSongs.isNotEmpty()) {
                         Text("Top Songs", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        stats.topSongs.take(4).forEachIndexed { idx, s ->
+                        stats.topSongs.take(5).forEachIndexed { idx, s ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -896,6 +896,33 @@ fun LibraryScreen(
                                     Text(s.subtitle, color = visuals.textDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Text("${s.playCount}×", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    if (stats.recent.isNotEmpty()) {
+                        val uniqueRecent = remember(stats.recent) { stats.recent.distinctBy { it.track.id }.take(5) }
+                        Text("Terakhir Diputar", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        uniqueRecent.forEach { entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onPlayOfflineTrack(entry.track, uniqueRecent.map { it.track }) }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(Icons.Rounded.History, null, tint = visuals.textFaint, modifier = Modifier.size(16.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(entry.track.title, color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(entry.track.artistLine, color = visuals.textDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                val heardSec = (entry.heardMs / 1000L).toInt()
+                                Text(
+                                    text = if (heardSec >= 60) "${heardSec / 60}m" else "${heardSec}d",
+                                    color = visuals.textFaint,
+                                    fontSize = 11.sp,
+                                )
                             }
                         }
                     }

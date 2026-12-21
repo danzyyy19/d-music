@@ -149,6 +149,13 @@ class AeriAppViewModel(val container: AppContainer) : ViewModel() {
         }
         viewModelScope.launch(Dispatchers.IO) {
             _searchHistory.value = container.database.listSearchHistory()
+            container.database.restoreBackupIfEmpty()
+            _stats.value = container.database.getListeningStats()
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            container.database.historyVersion.collect {
+                _stats.value = container.database.getListeningStats()
+            }
         }
         viewModelScope.launch {
             runCatching { container.ytmApi.rotateCookiesIfNeeded() }
@@ -304,13 +311,11 @@ class AeriAppViewModel(val container: AppContainer) : ViewModel() {
     fun dismissDownloadTask(videoId: String) = container.downloadManager.dismissTask(videoId)
 
     fun deleteDownload(videoId: String) {
-        container.downloadManager.deleteDownload(videoId)
-        showToast("Lagu offline dihapus")
+        container.downloadManager.deleteDownload(videoId, settings.value.downloadFolderUri)
     }
 
     fun deleteAllDownloads() {
-        container.downloadManager.deleteAllDownloads()
-        showToast("Semua lagu offline dihapus")
+        container.downloadManager.deleteAllDownloads(settings.value.downloadFolderUri)
     }
 
     fun saveCustomBannerFromUri(context: Context, uri: Uri) {
