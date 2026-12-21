@@ -1793,6 +1793,14 @@ private fun DiscordLoginWebViewDialog(
         verifying = true
         statusNotice = "Memverifikasi sesi Discord..."
         scope.launch {
+            // Stop WebView's active Discord page BEFORE verifying/connecting via OkHttp so Discord never sees two overlapping clients!
+            if (currentUrl.contains("discord.com/channels") || currentUrl.contains("discord.com/app")) {
+                runCatching {
+                    webViewRef?.stopLoading()
+                    webViewRef?.loadUrl("about:blank")
+                }
+                delay(250L)
+            }
             val res = runCatching { onVerifyToken(clean) }.getOrNull()
             checkingTokens.remove(clean)
             if (captured) return@launch
@@ -1804,8 +1812,11 @@ private fun DiscordLoginWebViewDialog(
             } else {
                 verifying = false
                 if (res?.httpCode == 401 || res?.httpCode == 403) {
-                    // Reject stale pre-login or invalid token so WebView stays open for real login!
+                    // Reject stale pre-login or invalid token and reload login page cleanly
                     rejectedTokens.add(clean)
+                    if (webViewRef?.url == "about:blank") {
+                        runCatching { webViewRef?.loadUrl("https://discord.com/login") }
+                    }
                     if (userInitiated) {
                         statusNotice = "Sesi belum aktif (401). Silakan masuk dengan email & kata sandi Discord Anda."
                     } else {
@@ -1969,13 +1980,12 @@ private fun DiscordLoginWebViewDialog(
                                     request: WebResourceRequest?,
                                 ): WebResourceResponse? {
                                     val reqUrl = request?.url?.toString().orEmpty()
-                                    val isAuthedApiPath = reqUrl.contains("discord.com/api/") && (
+                                    val pastLogin = currentUrl.contains("discord.com/channels") || currentUrl.contains("discord.com/app")
+                                    val isAuthedApiPath = pastLogin && reqUrl.contains("discord.com/api/") && (
                                         reqUrl.contains("/users/@me") ||
                                             reqUrl.contains("/guilds") ||
                                             reqUrl.contains("/read-states") ||
-                                            reqUrl.contains("/settings") ||
-                                            reqUrl.contains("/relationships") ||
-                                            reqUrl.contains("/affinities")
+                                            reqUrl.contains("/settings")
                                         )
                                     if (!captured && isAuthedApiPath) {
                                         val auth = request?.requestHeaders?.entries

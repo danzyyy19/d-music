@@ -494,6 +494,10 @@ class AppUpdater(
         const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
         val BUNDLED_CHANGELOG: String = """
+            v0.4.5 - Perbaikan Stabilitas Login & Foto Album Discord RPC
+            • Memperbaiki sesi Discord yang sebelumnya ditolak dengan kode 4004 / 401 sesaat setelah login: menghapus header Discord-Android/X-Super-Properties palsu, menyamakan seluruh request REST & Gateway v10 dengan identitas Chrome WebView beserta cookie resmi CookieManager, menghentikan WebView sebelum verifikasi token, melewati pengecekan ganda /users/@me, dan menambahkan pemutus sirkuit 401 pada external-assets
+            • Foto sampul album kini tampil langsung di profil Discord Rich Presence (terverifikasi HTTP 200 ok=true) tanpa pernah memutus sesi
+
             v0.4.4 - Sampul Album Discord RPC & Setelan Native Bersih
             • Memperbaiki sampul album di Discord Rich Presence yang sebelumnya menampilkan ikon default: permintaan external-assets kini menyertakan header Discord Android (X-Super-Properties + application/json murni), melewati jalur file:// lokal pada lagu unduhan dengan fallback i.ytimg.com, menolak path "failed", mendukung fallback app ID, dan mencoba ulang otomatis saat proxy dingin
             • Merombak ulang halaman Setelan menjadi navigasi native datar tanpa kotak kartu maupun grid bento: halaman utama ringkas berisi 9 kategori sejajar rapi yang masuk ke sub-halaman khusus (termasuk studio Widget Layar Utama layar penuh) dengan dukungan tombol Kembali

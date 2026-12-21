@@ -2,6 +2,13 @@
 
 Catatan perubahan untuk setiap rilis **D'Music**. Ringkasan versi terbaru juga tampil langsung di dialog pembaruan dalam aplikasi dan di [GitHub Releases](https://github.com/danzyyy19/d-music/releases).
 
+## [v0.4.5] - 2026-12-22
+
+### Perbaikan kritis Discord Rich Presence
+- **Bebas error `4004` / `401` setelah login Discord:** Menghapus header `Discord-Android` dan `X-Super-Properties` acak yang memicu pencabutan token oleh Discord dalam hitungan milidetik; seluruh panggilan REST (`/users/@me`, `/external-assets`) dan Gateway v10 kini konsisten memakai identitas Chrome WebView yang sama persis dengan sesi login beserta cookie `CookieManager`, `Origin`, dan `Referer` resmi `discord.com`.
+- **WebView login bersih & tanpa bentrok sesi:** Menghentikan halaman aktif Discord di WebView sebelum verifikasi token dijalankan, melewati verifikasi ganda `/users/@me` dalam 15 detik pertama setelah login, serta menambahkan pemutus sirkuit `401` pada `external-assets` agar aplikasi tidak pernah mengirim permintaan gagal berulang.
+- **Sampul album tampil penuh di profil Discord:** Foto sampul album lagu aktif berhasil diproksi (`HTTP 200 ok=true`) dan tampil bersama judul, artis, album, serta durasi di profil Discord.
+
 ## [v0.4.4] - 2026-12-22
 
 ### Perbaikan bug & penyempurnaan UI

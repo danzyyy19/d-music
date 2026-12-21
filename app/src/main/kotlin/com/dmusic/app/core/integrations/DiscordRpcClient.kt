@@ -1,15 +1,13 @@
 package com.dmusic.app.core.integrations
 
 import android.content.Context
-import android.os.Build
 import android.util.Base64
 import android.util.Log
+import android.webkit.CookieManager
 import com.dmusic.app.core.model.Track
 import com.dmusic.app.core.model.sizedImageUrl
 import com.dmusic.app.core.network.executeCancellable
 import com.dmusic.app.core.vault.UserSettings
-import java.util.Locale
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -93,26 +91,6 @@ class DiscordRpcClient(
         .callTimeout(18, TimeUnit.SECONDS)
         .build()
 
-    private val superPropertiesBase64: String by lazy {
-        val sp = buildJsonObject {
-            put("os", "Android")
-            put("browser", "Discord Android")
-            put("device", Build.DEVICE ?: "Android")
-            put("system_locale", Locale.getDefault().toString())
-            put("client_version", "314.13 - Stable")
-            put("release_channel", "googleRelease")
-            put("device_vendor_id", UUID.randomUUID().toString())
-            put("client_uuid", UUID.randomUUID().toString())
-            put("client_launch_id", UUID.randomUUID().toString())
-            put("os_version", Build.VERSION.RELEASE ?: "14")
-            put("os_sdk_version", Build.VERSION.SDK_INT.toString())
-            put("client_build_number", 314013)
-            put("client_event_source", JsonNull)
-            put("design_id", 0)
-        }.toString()
-        Base64.encodeToString(sp.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-    }
-
     // Dedicated long-lived WebSocket client: MUST have callTimeout=0 and readTimeout=0!
     private val wsHttp = http.newBuilder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -122,10 +100,17 @@ class DiscordRpcClient(
         .pingInterval(25, TimeUnit.SECONDS)
         .build()
 
+    private fun webViewDiscordCookies(): String? = runCatching {
+        CookieManager.getInstance().getCookie("https://discord.com")?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
     private data class ResolvedDiscordAsset(val largeImage: String, val appId: String)
 
     private val externalAssetCache = ConcurrentHashMap<String, ResolvedDiscordAsset>()
     private val connGen = AtomicLong(0L)
+    @Volatile private var externalAssetsBlockedByAuth: Boolean = false
+    @Volatile private var lastValidatedToken: String? = null
+    @Volatile private var lastValidatedAtMs: Long = 0L
 
     @Volatile private var ws: WebSocket? = null
     @Volatile private var sequenceNum: Long? = null
@@ -160,8 +145,11 @@ class DiscordRpcClient(
         if (clean.length < 20) return false
         val encoded = Base64.encodeToString(clean.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         prefs.edit().putString(KEY_TOKEN, encoded).commit()
-        verifiedUsername = null
-        _state.update { it.copy(hasToken = true, authInvalid = false, statusMessage = "Token tersimpan, memverifikasi...") }
+        externalAssetsBlockedByAuth = false
+        if (lastValidatedToken != clean) {
+            verifiedUsername = null
+        }
+        _state.update { it.copy(hasToken = true, authInvalid = false, statusMessage = "Token tersimpan, menghubungkan...") }
         if (latestSettings.discordRpcEnabled) {
             reconnectNow()
         }
@@ -175,7 +163,12 @@ class DiscordRpcClient(
             return DiscordTokenVerification(valid = false, httpCode = 0, errorMessage = "Format token tidak valid")
         }
         return when (val res = validateTokenRest(clean)) {
-            is TokenCheck.Valid -> DiscordTokenVerification(valid = true, httpCode = 200, username = res.username)
+            is TokenCheck.Valid -> {
+                verifiedUsername = res.username
+                lastValidatedToken = clean
+                lastValidatedAtMs = System.currentTimeMillis()
+                DiscordTokenVerification(valid = true, httpCode = 200, username = res.username)
+            }
             is TokenCheck.Invalid -> DiscordTokenVerification(valid = false, httpCode = res.code, errorMessage = "Token ditolak (${res.code})")
             is TokenCheck.NetworkError -> DiscordTokenVerification(valid = false, httpCode = 0, errorMessage = res.reason)
         }
@@ -184,6 +177,9 @@ class DiscordRpcClient(
     fun clearToken() {
         prefs.edit().remove(KEY_TOKEN).commit()
         verifiedUsername = null
+        lastValidatedToken = null
+        lastValidatedAtMs = 0L
+        externalAssetsBlockedByAuth = false
         disconnect(clearStatus = "Keluar dari Discord")
         _state.update { it.copy(hasToken = false, authInvalid = false, username = null) }
     }
@@ -291,35 +287,47 @@ class DiscordRpcClient(
         }
 
         connectJob = scope.launch {
-            // 1. Validate token fast (~300ms) via Discord REST `/users/@me` so invalid/expired tokens fail immediately!
-            val validation = validateTokenRest(token)
-            if (connGen.get() != gen || manualDisconnect) return@launch
-            when (validation) {
-                is TokenCheck.Invalid -> {
-                    _state.update {
-                        it.copy(
-                            connected = false,
-                            connecting = false,
-                            authInvalid = true,
-                            username = null,
-                            statusMessage = "Sesi Discord tidak valid atau kedaluwarsa (${validation.code}). Silakan masuk ulang.",
-                        )
+            // Skip duplicate `/users/@me` REST call if this exact token was just verified < 15s ago
+            val recentlyVerified = lastValidatedToken == token && (System.currentTimeMillis() - lastValidatedAtMs) < 15_000L
+            if (!recentlyVerified) {
+                val validation = validateTokenRest(token)
+                if (connGen.get() != gen || manualDisconnect) return@launch
+                when (validation) {
+                    is TokenCheck.Invalid -> {
+                        _state.update {
+                            it.copy(
+                                connected = false,
+                                connecting = false,
+                                authInvalid = true,
+                                username = null,
+                                statusMessage = "Sesi Discord tidak valid atau kedaluwarsa (${validation.code}). Silakan masuk ulang.",
+                            )
+                        }
+                        return@launch
                     }
-                    return@launch
-                }
-                is TokenCheck.Valid -> {
-                    verifiedUsername = validation.username
-                    _state.update {
-                        it.copy(
-                            authInvalid = false,
-                            username = validation.username ?: it.username,
-                            statusMessage = "Menghubungkan Gateway Discord...",
-                        )
+                    is TokenCheck.Valid -> {
+                        verifiedUsername = validation.username
+                        lastValidatedToken = token
+                        lastValidatedAtMs = System.currentTimeMillis()
+                        _state.update {
+                            it.copy(
+                                authInvalid = false,
+                                username = validation.username ?: it.username,
+                                statusMessage = "Menghubungkan Gateway Discord...",
+                            )
+                        }
+                    }
+                    is TokenCheck.NetworkError -> {
+                        _state.update { it.copy(statusMessage = "Menghubungkan ke Discord...") }
                     }
                 }
-                is TokenCheck.NetworkError -> {
-                    // Transient error or blocked REST — still attempt Gateway directly
-                    _state.update { it.copy(statusMessage = "Menghubungkan ke Discord...") }
+            } else {
+                _state.update {
+                    it.copy(
+                        authInvalid = false,
+                        username = verifiedUsername ?: it.username,
+                        statusMessage = "Menghubungkan Gateway Discord...",
+                    )
                 }
             }
 
@@ -334,14 +342,17 @@ class DiscordRpcClient(
     }
 
     private suspend fun validateTokenRest(token: String): TokenCheck {
-        val req = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url("https://discord.com/api/v9/users/@me")
             .header("Authorization", token)
-            .header("User-Agent", DISCORD_ANDROID_UA)
-            .header("X-Super-Properties", superPropertiesBase64)
+            .header("User-Agent", DISCORD_UA)
+            .header("Origin", "https://discord.com")
+            .header("Referer", "https://discord.com/channels/@me")
             .header("Accept", "application/json")
+            .header("Accept-Language", "id-ID,id;q=0.9,en-US;q=0.8")
             .get()
-            .build()
+        webViewDiscordCookies()?.let { reqBuilder.header("Cookie", it) }
+        val req = reqBuilder.build()
         return try {
             apiHttp.executeCancellable(req).use { resp ->
                 runCatching { Log.d(TAG, "validateTokenRest HTTP ${resp.code}") }
@@ -392,7 +403,8 @@ class DiscordRpcClient(
 
         val req = Request.Builder()
             .url(GATEWAY_URL)
-            .header("User-Agent", DISCORD_ANDROID_UA)
+            .header("User-Agent", DISCORD_UA)
+            .header("Origin", "https://discord.com")
             .build()
 
         val socket = wsHttp.newWebSocket(req, object : WebSocketListener() {
@@ -485,7 +497,6 @@ class DiscordRpcClient(
         obj["s"]?.jsonPrimitive?.longOrNull?.let { sequenceNum = it }
         val op = obj["op"]?.jsonPrimitive?.intOrNull ?: return
         val eventName = obj["t"]?.jsonPrimitive?.contentOrNull
-        runCatching { Log.d(TAG, "RX op=$op t=$eventName len=${raw.length} gen=$gen") }
 
         when (op) {
             10 -> { // HELLO
@@ -559,20 +570,11 @@ class DiscordRpcClient(
             put("d", buildJsonObject {
                 put("token", token)
                 put("capabilities", 16381)
-                put("large_threshold", 100)
+                put("large_threshold", 50)
                 put("properties", buildJsonObject {
-                    put("os", "Android")
-                    put("browser", "Discord Android")
-                    put("device", Build.DEVICE ?: "Android")
-                })
-                put("client_state", buildJsonObject {
-                    put("guild_versions", buildJsonObject {})
-                    put("highest_last_message_id", "0")
-                    put("read_state_version", 0)
-                    put("user_guild_settings_version", -1)
-                    put("user_settings_version", -1)
-                    put("private_channels_version", "0")
-                    put("api_code_version", 0)
+                    put("os", "Linux")
+                    put("browser", "Chrome")
+                    put("device", "")
                 })
                 put("compress", false)
                 put("presence", buildJsonObject {
@@ -633,8 +635,8 @@ class DiscordRpcClient(
             runCatching { Log.d(TAG, "TX op=3 (Presence) gen=$gen hasImg=${resolved != null} appId=${resolved?.appId ?: APPLICATION_ID}") }
             liveWs.send(packet.toString())
 
-            // If cover failed transiently (e.g. cold proxy fetch or brief 429), retry once after 3s and re-push!
-            if (resolved == null && candidates.isNotEmpty()) {
+            // If cover failed transiently (NOT 401 auth restriction), retry once after 3s and re-push
+            if (resolved == null && !externalAssetsBlockedByAuth && candidates.isNotEmpty()) {
                 delay(3_000L)
                 if (connGen.get() != gen || !_state.value.connected || latestPresence?.track?.id != snap.track.id) return@launch
                 resolved = resolveTrackArtwork(token, candidates)
@@ -671,19 +673,14 @@ class DiscordRpcClient(
     }
 
     private suspend fun resolveTrackArtwork(token: String, candidates: List<String>): ResolvedDiscordAsset? {
-        if (candidates.isEmpty()) return null
+        if (candidates.isEmpty() || externalAssetsBlockedByAuth) return null
         if (externalAssetCache.size > 120) externalAssetCache.clear()
 
         val appIds = listOf(APPLICATION_ID, SECONDARY_ASSET_APP_ID, FALLBACK_ASSET_APP_ID)
         for (appId in appIds) {
             for (url in candidates) {
                 externalAssetCache[url]?.let { return it }
-                val res = requestExternalAsset(token, appId, url, useAndroidHeaders = true)
-                    .let { first ->
-                        if (first.asset == null && first.httpCode in setOf(400, 401, 403)) {
-                            requestExternalAsset(token, appId, url, useAndroidHeaders = false)
-                        } else first
-                    }
+                val res = requestExternalAsset(token, appId, url)
                 if (res.asset != null) {
                     val resolved = ResolvedDiscordAsset(res.asset, appId)
                     // Cache under both the resolved candidate and the primary URL for instant hits next time
@@ -691,8 +688,13 @@ class DiscordRpcClient(
                     externalAssetCache[candidates.first()] = resolved
                     return resolved
                 }
-                // If this appId itself was rejected (401/403/404), immediately try fallback appId instead of hammering it
-                if (res.httpCode == 401 || res.httpCode == 403 || res.httpCode == 404) {
+                // Never hammer Discord with repeated 401s (protects the user's session from anti-abuse revocation!)
+                if (res.httpCode == 401) {
+                    externalAssetsBlockedByAuth = true
+                    return null
+                }
+                // If this appId itself was rejected (403/404), try fallback appId instead of hammering it
+                if (res.httpCode == 403 || res.httpCode == 404) {
                     break
                 }
             }
@@ -706,7 +708,6 @@ class DiscordRpcClient(
         token: String,
         appId: String,
         imageUrl: String,
-        useAndroidHeaders: Boolean = true,
     ): ExternalAssetResult {
         val bodyBytes = buildJsonObject {
             put("urls", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(imageUrl)) })
@@ -714,15 +715,13 @@ class DiscordRpcClient(
         val reqBuilder = Request.Builder()
             .url("https://discord.com/api/v9/applications/$appId/external-assets")
             .header("Authorization", token)
+            .header("User-Agent", DISCORD_UA)
+            .header("Origin", "https://discord.com")
+            .header("Referer", "https://discord.com/channels/@me")
             .header("Accept", "application/json")
+            .header("Accept-Language", "id-ID,id;q=0.9,en-US;q=0.8")
             .post(bodyBytes.toRequestBody(PURE_JSON_MEDIA))
-        if (useAndroidHeaders) {
-            reqBuilder
-                .header("User-Agent", DISCORD_ANDROID_UA)
-                .header("X-Super-Properties", superPropertiesBase64)
-        } else {
-            reqBuilder.header("User-Agent", DISCORD_UA)
-        }
+        webViewDiscordCookies()?.let { reqBuilder.header("Cookie", it) }
         val req = reqBuilder.build()
         return runCatching {
             apiHttp.executeCancellable(req).use { resp ->
@@ -735,13 +734,13 @@ class DiscordRpcClient(
                         val errMsg = o["message"]?.jsonPrimitive?.contentOrNull
                         "code=$errCode msg=$errMsg"
                     }.getOrElse { rawBody.take(120) }
-                    runCatching { Log.w(TAG, "external-assets appId=$appId androidHdr=$useAndroidHeaders HTTP $code ($errSummary)") }
+                    runCatching { Log.w(TAG, "external-assets appId=$appId HTTP $code ($errSummary)") }
                     return@use ExternalAssetResult(null, code)
                 }
                 val arr = json.parseToJsonElement(rawBody).jsonArray
                 val rawPath = arr.firstOrNull()?.jsonObject?.get("external_asset_path")?.jsonPrimitive?.contentOrNull
                 val mp = normalizeExternalAssetPath(rawPath)
-                runCatching { Log.i(TAG, "external-assets appId=$appId androidHdr=$useAndroidHeaders HTTP $code ok=${mp != null}") }
+                runCatching { Log.i(TAG, "external-assets appId=$appId HTTP $code ok=${mp != null}") }
                 ExternalAssetResult(mp, code)
             }
         }.onFailure {
@@ -755,9 +754,8 @@ class DiscordRpcClient(
         const val APPLICATION_ID = "1521756469433991299"
         private const val SECONDARY_ASSET_APP_ID = "1411019391843172514"
         private const val FALLBACK_ASSET_APP_ID = "962990036020756480"
-        private const val GATEWAY_URL = "wss://gateway.discord.gg/?v=9&encoding=json"
+        private const val GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
         private const val DISCORD_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.6998.135 Mobile Safari/537.36"
-        private const val DISCORD_ANDROID_UA = "Discord-Android/314013;RNA"
         private val PURE_JSON_MEDIA = "application/json".toMediaType()
 
         /**
