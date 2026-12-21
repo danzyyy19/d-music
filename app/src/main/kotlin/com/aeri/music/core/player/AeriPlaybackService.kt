@@ -3,10 +3,12 @@ package com.aeri.music.core.player
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -15,22 +17,42 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.aeri.music.AeriApplication
 import com.aeri.music.MainActivity
+import com.aeri.music.R
 import com.aeri.music.core.innertube.InnerTubePlayerClient
+import com.aeri.music.core.vault.NotificationActionChoice
+import com.aeri.music.core.vault.UserSettings
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * Foreground background-playback service powered by Jetpack Media3 (`MediaSessionService` + `ExoPlayer`),
  * with:
  * - Custom 10-band Peaking Biquad Equalizer (`TenBandEqAudioProcessor`)
- * - `ForwardingPlayer` that ALWAYS exposes Previous + Play/Pause + Next controls in Android Media
- *   notifications & lockscreen even when ExoPlayer holds a single active stream!
+ * - Customizable Android Media Notification buttons (Like, Shuffle, Repeat, -10s, +10s, Stop)
+ * - Live customized Notification Album Art styles & subtitle modes without interrupting playback!
  */
 class AeriPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var player: ExoPlayer? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    @Volatile
+    private var latestStyledMeta: MediaMetadata? = null
+    private val sessionListeners = CopyOnWriteArraySet<Player.Listener>()
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -38,6 +60,7 @@ class AeriPlaybackService : MediaSessionService() {
         val app = application as AeriApplication
         val eqProcessor = app.container.eqProcessor
         val controller = app.container.playerController
+        val preferences = app.container.preferences
 
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -47,7 +70,7 @@ class AeriPlaybackService : MediaSessionService() {
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
                     .setAudioProcessors(arrayOf(eqProcessor))
-                    .setEnableFloatOutput(false) // PCM16 for crisp 10-band biquad EQ
+                    .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .build()
             }
@@ -69,8 +92,22 @@ class AeriPlaybackService : MediaSessionService() {
             .build()
 
         // Wrap ExoPlayer so Android System Media Notification ALWAYS shows Previous + Play/Pause + Next
-        // and routes hardware / shade / Bluetooth skip buttons to PlayerController's queue!
+        // AND reflects live styled notification metadata without restarting playback!
         val sessionPlayer = object : ForwardingPlayer(exo) {
+            override fun addListener(listener: Player.Listener) {
+                sessionListeners.add(listener)
+                super.addListener(listener)
+            }
+
+            override fun removeListener(listener: Player.Listener) {
+                sessionListeners.remove(listener)
+                super.removeListener(listener)
+            }
+
+            override fun getMediaMetadata(): MediaMetadata {
+                return latestStyledMeta ?: super.getMediaMetadata()
+            }
+
             override fun getAvailableCommands(): Player.Commands {
                 return super.getAvailableCommands().buildUpon()
                     .addAll(
@@ -96,20 +133,54 @@ class AeriPlaybackService : MediaSessionService() {
             override fun hasNextMediaItem(): Boolean = true
             override fun hasPreviousMediaItem(): Boolean = true
 
-            override fun seekToNext() {
-                controller.skipNext()
+            override fun seekToNext() = controller.skipNext()
+            override fun seekToNextMediaItem() = controller.skipNext()
+            override fun seekToPrevious() = controller.skipPrevious()
+            override fun seekToPreviousMediaItem() = controller.skipPrevious()
+        }
+
+        val callback = object : MediaSession.Callback {
+            override fun onConnect(
+                session: MediaSession,
+                controllerInfo: MediaSession.ControllerInfo,
+            ): MediaSession.ConnectionResult {
+                val base = super.onConnect(session, controllerInfo)
+                val sessionCommands = base.availableSessionCommands.buildUpon()
+                    .add(SessionCommand(CMD_LIKE, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_SHUFFLE, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_REPEAT, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_REWIND_10, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_FORWARD_10, Bundle.EMPTY))
+                    .add(SessionCommand(CMD_STOP_CLOSE, Bundle.EMPTY))
+                    .build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(sessionCommands)
+                    .setAvailablePlayerCommands(base.availablePlayerCommands)
+                    .build()
             }
 
-            override fun seekToNextMediaItem() {
-                controller.skipNext()
-            }
-
-            override fun seekToPrevious() {
-                controller.skipPrevious()
-            }
-
-            override fun seekToPreviousMediaItem() {
-                controller.skipPrevious()
+            override fun onCustomCommand(
+                session: MediaSession,
+                controllerInfo: MediaSession.ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle,
+            ): ListenableFuture<SessionResult> {
+                when (customCommand.customAction) {
+                    CMD_LIKE -> controller.toggleLikeCurrent()
+                    CMD_SHUFFLE -> controller.toggleShuffle()
+                    CMD_REPEAT -> controller.cycleRepeatMode()
+                    CMD_REWIND_10 -> controller.seekTo((controller.state.value.positionMs - 10_000L).coerceAtLeast(0L))
+                    CMD_FORWARD_10 -> controller.seekTo(controller.state.value.positionMs + 10_000L)
+                    CMD_STOP_CLOSE -> {
+                        exo.pause()
+                        exo.stop()
+                        exo.clearMediaItems()
+                        @Suppress("DEPRECATION")
+                        stopForeground(true)
+                        stopSelf()
+                    }
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
         }
 
@@ -124,10 +195,83 @@ class AeriPlaybackService : MediaSessionService() {
         )
 
         player = exo
-        mediaSession = MediaSession.Builder(this, sessionPlayer)
+        val session = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionActivity)
+            .setCallback(callback)
             .build()
+        mediaSession = session
         controller.attachPlayer(exo)
+
+        // Observe playback state & user notification settings to update custom notification buttons live!
+        serviceScope.launch {
+            combine(controller.state, preferences.settings) { pb, prefs -> pb to prefs }.collect { (pb, prefs) ->
+                val buttons = buildCustomButtons(pb, prefs)
+                session.setCustomLayout(buttons)
+            }
+        }
+
+        // Observe styled notification metadata (album art style + subtitle mode) and refresh notification live!
+        serviceScope.launch {
+            controller.notificationMetadata.collect { meta ->
+                latestStyledMeta = meta
+                if (meta != null) {
+                    sessionListeners.forEach { listener ->
+                        runCatching { listener.onMediaMetadataChanged(meta) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildCustomButtons(pb: PlaybackUiState, prefs: UserSettings): List<CommandButton> {
+        val list = mutableListOf<CommandButton>()
+        val isLiked = pb.currentTrack?.id?.let { it in pb.likedIds } == true
+
+        fun makeButton(choice: NotificationActionChoice): CommandButton? = when (choice) {
+            NotificationActionChoice.None -> null
+            NotificationActionChoice.Like -> CommandButton.Builder()
+                .setDisplayName(if (isLiked) "Batal Favorit" else "Favorit")
+                .setIconResId(if (isLiked) R.drawable.ic_notif_heart_filled else R.drawable.ic_notif_heart_outline)
+                .setSessionCommand(SessionCommand(CMD_LIKE, Bundle.EMPTY))
+                .build()
+            NotificationActionChoice.Shuffle -> CommandButton.Builder()
+                .setDisplayName(if (pb.shuffle) "Acak Aktif" else "Acak")
+                .setIconResId(R.drawable.ic_notif_shuffle)
+                .setSessionCommand(SessionCommand(CMD_SHUFFLE, Bundle.EMPTY))
+                .build()
+            NotificationActionChoice.Repeat -> CommandButton.Builder()
+                .setDisplayName(
+                    when (pb.repeatMode) {
+                        RepeatMode.One -> "Ulangi 1"
+                        RepeatMode.All -> "Ulangi Semua"
+                        RepeatMode.Off -> "Ulangi"
+                    }
+                )
+                .setIconResId(if (pb.repeatMode == RepeatMode.One) R.drawable.ic_notif_repeat_one else R.drawable.ic_notif_repeat)
+                .setSessionCommand(SessionCommand(CMD_REPEAT, Bundle.EMPTY))
+                .build()
+            NotificationActionChoice.Rewind10 -> CommandButton.Builder()
+                .setDisplayName("Mundur 10d")
+                .setIconResId(R.drawable.ic_notif_rewind_10)
+                .setSessionCommand(SessionCommand(CMD_REWIND_10, Bundle.EMPTY))
+                .build()
+            NotificationActionChoice.Forward10 -> CommandButton.Builder()
+                .setDisplayName("Maju 10d")
+                .setIconResId(R.drawable.ic_notif_forward_10)
+                .setSessionCommand(SessionCommand(CMD_FORWARD_10, Bundle.EMPTY))
+                .build()
+            NotificationActionChoice.Stop -> CommandButton.Builder()
+                .setDisplayName("Tutup")
+                .setIconResId(R.drawable.ic_notif_close)
+                .setSessionCommand(SessionCommand(CMD_STOP_CLOSE, Bundle.EMPTY))
+                .build()
+        }
+
+        makeButton(prefs.notifActionLeft)?.let { list.add(it) }
+        if (prefs.notifActionRight != prefs.notifActionLeft) {
+            makeButton(prefs.notifActionRight)?.let { list.add(it) }
+        }
+        return list
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -149,11 +293,21 @@ class AeriPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
         (application as? AeriApplication)?.container?.playerController?.detachPlayer()
         mediaSession?.release()
         player?.release()
         mediaSession = null
         player = null
         super.onDestroy()
+    }
+
+    companion object {
+        private const val CMD_LIKE = "com.danzy.music.ACTION_LIKE"
+        private const val CMD_SHUFFLE = "com.danzy.music.ACTION_SHUFFLE"
+        private const val CMD_REPEAT = "com.danzy.music.ACTION_REPEAT"
+        private const val CMD_REWIND_10 = "com.danzy.music.ACTION_REWIND_10"
+        private const val CMD_FORWARD_10 = "com.danzy.music.ACTION_FORWARD_10"
+        private const val CMD_STOP_CLOSE = "com.danzy.music.ACTION_STOP_CLOSE"
     }
 }

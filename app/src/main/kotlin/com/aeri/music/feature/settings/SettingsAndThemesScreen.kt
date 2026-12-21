@@ -56,10 +56,19 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
@@ -93,9 +102,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -124,6 +137,9 @@ import com.aeri.music.core.vault.LogoStyle
 import com.aeri.music.core.vault.LyricAlignChoice
 import com.aeri.music.core.vault.LyricDisplayMode
 import com.aeri.music.core.vault.LyricWeightChoice
+import com.aeri.music.core.vault.NotificationActionChoice
+import com.aeri.music.core.vault.NotificationArtStyle
+import com.aeri.music.core.vault.NotificationSubtitleMode
 import com.aeri.music.core.vault.SeekbarWaveStyle
 import com.aeri.music.core.vault.ThemeAppearanceMode
 import com.aeri.music.core.vault.UserSettings
@@ -145,6 +161,7 @@ private enum class ActiveSettingsPicker {
     Equalizer,
     Jam,
     Scrobble,
+    Notification,
     Changelog,
 }
 
@@ -201,6 +218,10 @@ fun SettingsAndThemesScreen(
     onSetEqBands: (String, List<Float>) -> Unit,
     onSetCrossfadeSec: (Int) -> Unit,
     onSetDownloadOpus: (Boolean) -> Unit,
+    onSetNotifArtStyle: (NotificationArtStyle) -> Unit,
+    onSetNotifActionLeft: (NotificationActionChoice) -> Unit,
+    onSetNotifActionRight: (NotificationActionChoice) -> Unit,
+    onSetNotifSubtitleMode: (NotificationSubtitleMode) -> Unit,
     onClearHistory: () -> Unit,
     onSaveJamServerUrl: (String) -> Unit,
     onSaveListenBrainz: (String, String) -> Unit,
@@ -498,9 +519,17 @@ fun SettingsAndThemesScreen(
             }
         }
 
-        // 6. Playback
+        // 6. Playback & Media Notification
         item(key = "playback") {
-            SettingsGroup(title = "Pemutaran") {
+            SettingsGroup(title = "Pemutaran & notifikasi") {
+                NavRow(
+                    icon = Icons.Rounded.Notifications,
+                    title = "Kustomisasi notifikasi media",
+                    value = settings.notifArtStyle.label,
+                ) {
+                    activePicker = ActiveSettingsPicker.Notification
+                }
+                GroupDivider()
                 SwitchRow("Berhenti saat aplikasi ditutup", "Hentikan musik & notifikasi saat aplikasi di-swipe tutup", settings.stopOnAppClose, onSetStopOnAppClose)
                 GroupDivider()
                 SwitchRow("Autoplay radio", "Tambahkan lagu serupa saat antrean habis", settings.autoplayRadio, onSetAutoplayRadio)
@@ -779,6 +808,14 @@ fun SettingsAndThemesScreen(
             onSaveLastFm = onSaveLastFm,
             onDismiss = { activePicker = null },
         )
+        ActiveSettingsPicker.Notification -> NotificationCustomizerDialog(
+            settings = settings,
+            onSetArtStyle = onSetNotifArtStyle,
+            onSetActionLeft = onSetNotifActionLeft,
+            onSetActionRight = onSetNotifActionRight,
+            onSetSubtitleMode = onSetNotifSubtitleMode,
+            onDismiss = { activePicker = null },
+        )
         ActiveSettingsPicker.Changelog -> ChangelogDialog(
             version = updateState.latestKnown?.tagName ?: "v$currentVersion",
             changelog = updateState.latestKnown?.changelog ?: AppUpdater.BUNDLED_CHANGELOG,
@@ -797,6 +834,7 @@ private fun SettingsGroup(
     content: @Composable () -> Unit,
 ) {
     val visuals = LocalAeriVisuals.current
+    val radius = visuals.preset.cardRadiusDp.coerceIn(10f, 22f).dp
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             text = title,
@@ -806,11 +844,11 @@ private fun SettingsGroup(
             modifier = Modifier.padding(horizontal = 4.dp),
         )
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(radius),
             color = visuals.surface.copy(alpha = 0.94f),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(0.8.dp, visuals.text.copy(alpha = 0.08f), RoundedCornerShape(14.dp)),
+                .border(0.85.dp, visuals.accent.copy(alpha = visuals.preset.borderAlpha.coerceIn(0.08f, 0.28f)), RoundedCornerShape(radius)),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 content()
@@ -1302,14 +1340,15 @@ fun ChangelogDialog(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 DialogHeader("Ringkasan Rilis $version", onDismiss)
                 Column(
-                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(visuals.surfaceElevated)
+                        .verticalScroll(rememberScrollState())
+                        .padding(14.dp),
                 ) {
-                    Text(
-                        text = changelog,
-                        color = visuals.textDim,
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp,
-                    )
+                    FormattedReleaseNotes(markdown = changelog)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
@@ -1337,9 +1376,13 @@ fun ChangelogDialog(
 fun UpdateAvailableDialog(
     release: ReleaseInfo,
     downloading: Boolean,
+    alreadyDownloaded: Boolean,
+    downloadedLabel: String?,
+    signatureMismatch: Boolean,
     progress: Float,
     statusMessage: String?,
     onDownload: () -> Unit,
+    onUninstallOld: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAeriVisuals.current
@@ -1360,21 +1403,31 @@ fun UpdateAvailableDialog(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
+                if (alreadyDownloaded && !downloadedLabel.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = visuals.accent.copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "✓ Tersimpan di $downloadedLabel (tidak perlu unduh ulang)",
+                            color = visuals.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 260.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(visuals.surfaceElevated)
                         .verticalScroll(rememberScrollState())
-                        .padding(12.dp),
+                        .padding(14.dp),
                 ) {
-                    Text(
-                        text = release.changelog,
-                        color = visuals.text,
-                        fontSize = 12.sp,
-                        lineHeight = 19.sp,
-                    )
+                    FormattedReleaseNotes(markdown = release.changelog)
                 }
                 if (downloading) {
                     LinearProgressIndicator(
@@ -1388,6 +1441,28 @@ fun UpdateAvailableDialog(
                         color = visuals.textDim,
                         fontSize = 12.sp,
                     )
+                } else if (!statusMessage.isNullOrBlank() && signatureMismatch) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF44161D).copy(alpha = 0.85f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = statusMessage,
+                                color = Color(0xFFFFDAD6),
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                            OutlinedButton(
+                                onClick = onUninstallOld,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Hapus versi lama (sekali saja)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
@@ -1400,12 +1475,20 @@ fun UpdateAvailableDialog(
                     }
                     Button(
                         onClick = onDownload,
-                        enabled = !downloading && !release.apkDownloadUrl.isNullOrBlank(),
+                        enabled = !downloading && (alreadyDownloaded || !release.apkDownloadUrl.isNullOrBlank()),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(if (downloading) "Mengunduh..." else "Unduh & Pasang", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = when {
+                                downloading -> "Mengunduh..."
+                                alreadyDownloaded -> "Pasang APK"
+                                else -> "Unduh & Pasang"
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
                 val ctx = LocalContext.current
@@ -1421,6 +1504,342 @@ fun UpdateAvailableDialog(
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 ) {
                     Text("Lihat detail rilis di GitHub ↗", color = visuals.accent, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Renders GitHub Markdown release notes cleanly in Compose without raw `#`, `**`, `---`, `<sub>`, or raw URLs.
+ */
+@Composable
+private fun FormattedReleaseNotes(markdown: String) {
+    val visuals = LocalAeriVisuals.current
+    val lines = remember(markdown) { markdown.replace("\r\n", "\n").lines() }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        lines.forEach { rawLine ->
+            val trimmed = rawLine.trim()
+            when {
+                trimmed.isEmpty() -> Spacer(Modifier.height(2.dp))
+                trimmed == "---" || trimmed == "***" || trimmed == "___" -> {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        thickness = 0.7.dp,
+                        color = visuals.text.copy(alpha = 0.10f),
+                    )
+                }
+                trimmed.startsWith("#### ") || trimmed.startsWith("### ") || trimmed.startsWith("## ") || trimmed.startsWith("# ") -> {
+                    val isMain = trimmed.startsWith("# ") || trimmed.startsWith("## ")
+                    val heading = trimmed.trimStart('#').trim()
+                    Text(
+                        text = parseInlineMarkdown(heading, visuals.accent, visuals.text),
+                        color = if (isMain) visuals.accent else visuals.text,
+                        fontSize = if (isMain) 14.sp else 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                trimmed.startsWith("<sub>") -> {
+                    val cleaned = trimmed.removePrefix("<sub>").removeSuffix("</sub>").trim()
+                    Text(
+                        text = parseInlineMarkdown(cleaned, visuals.accent, visuals.textDim),
+                        color = visuals.textFaint,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ") -> {
+                    val content = trimmed.drop(2).trim()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text("•", color = visuals.accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = parseInlineMarkdown(content, visuals.accent, visuals.text),
+                            color = visuals.text,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                else -> {
+                    Text(
+                        text = parseInlineMarkdown(trimmed, visuals.accent, visuals.text),
+                        color = visuals.textDim,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun parseInlineMarkdown(raw: String, accent: Color, base: Color): AnnotatedString {
+    val cleaned = raw
+        .replace(Regex("</?sub>", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("\\[([^\\]]+)]\\(([^)]+)\\)"), "$1")
+        .replace("`", "")
+    return buildAnnotatedString {
+        var i = 0
+        var bold = false
+        while (i < cleaned.length) {
+            if (i + 1 < cleaned.length && cleaned[i] == '*' && cleaned[i + 1] == '*') {
+                bold = !bold
+                i += 2
+            } else {
+                val nextStar = cleaned.indexOf("**", i).let { if (it < 0) cleaned.length else it }
+                val chunk = cleaned.substring(i, nextStar)
+                if (bold) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = base)) { append(chunk) }
+                } else {
+                    append(chunk)
+                }
+                i = nextStar
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationCustomizerDialog(
+    settings: UserSettings,
+    onSetArtStyle: (NotificationArtStyle) -> Unit,
+    onSetActionLeft: (NotificationActionChoice) -> Unit,
+    onSetActionRight: (NotificationActionChoice) -> Unit,
+    onSetSubtitleMode: (NotificationSubtitleMode) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalAeriVisuals.current
+
+    fun iconFor(action: NotificationActionChoice): ImageVector? = when (action) {
+        NotificationActionChoice.Like -> Icons.Rounded.Favorite
+        NotificationActionChoice.Shuffle -> Icons.Rounded.Shuffle
+        NotificationActionChoice.Repeat -> Icons.Rounded.Repeat
+        NotificationActionChoice.Rewind10 -> Icons.Rounded.Replay10
+        NotificationActionChoice.Forward10 -> Icons.Rounded.Forward10
+        NotificationActionChoice.Stop -> Icons.Rounded.Close
+        NotificationActionChoice.None -> null
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 640.dp)
+                .border(0.8.dp, visuals.text.copy(alpha = 0.12f), RoundedCornerShape(20.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                DialogHeader("Kustomisasi notifikasi media", onDismiss)
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = visuals.background,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.8.dp, visuals.accent.copy(alpha = 0.25f), RoundedCornerShape(16.dp)),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(visuals.accent.copy(alpha = 0.22f), visuals.surfaceElevated.copy(alpha = 0.9f))
+                                )
+                            )
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(
+                                        when (settings.notifArtStyle) {
+                                            NotificationArtStyle.VinylDisc -> CircleShape
+                                            NotificationArtStyle.Original -> RoundedCornerShape(6.dp)
+                                            else -> RoundedCornerShape(12.dp)
+                                        }
+                                    )
+                                    .background(
+                                        if (settings.notifArtStyle == NotificationArtStyle.VinylDisc) Color(0xFF0B0B0E)
+                                        else visuals.accent.copy(alpha = 0.35f)
+                                    )
+                                    .border(
+                                        width = if (settings.notifArtStyle == NotificationArtStyle.Original) 0.dp else 1.5.dp,
+                                        color = Color.White.copy(alpha = 0.38f),
+                                        shape = if (settings.notifArtStyle == NotificationArtStyle.VinylDisc) CircleShape else RoundedCornerShape(12.dp),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (settings.notifArtStyle == NotificationArtStyle.VinylDisc) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(visuals.accent.copy(alpha = 0.75f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color.Black))
+                                    }
+                                } else {
+                                    Icon(
+                                        if (settings.notifArtStyle == NotificationArtStyle.MinimalBadge) Icons.Rounded.PlayArrow else Icons.Rounded.MusicNote,
+                                        null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("D'Music · Pratinjau", color = visuals.textFaint, fontSize = 10.sp)
+                                Text("Innocence", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text(
+                                    text = when (settings.notifSubtitleMode) {
+                                        NotificationSubtitleMode.ArtistOnly -> "Eir Aoi"
+                                        NotificationSubtitleMode.ArtistAndAlbum -> "Eir Aoi • BLAU"
+                                        NotificationSubtitleMode.ArtistAndQuality -> "Eir Aoi • Opus 129 kbps"
+                                    },
+                                    color = visuals.textDim,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            iconFor(settings.notifActionLeft)?.let { ic ->
+                                Icon(ic, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
+                            }
+                            Icon(Icons.Rounded.SkipPrevious, null, tint = visuals.text, modifier = Modifier.size(24.dp))
+                            Surface(shape = CircleShape, color = visuals.accent, modifier = Modifier.size(34.dp)) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                            Icon(Icons.Rounded.SkipNext, null, tint = visuals.text, modifier = Modifier.size(24.dp))
+                            iconFor(settings.notifActionRight)?.let { ic ->
+                                Icon(ic, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+
+                Text("Gaya sampul album di notifikasi", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    NotificationArtStyle.entries.forEach { style ->
+                        val picked = settings.notifArtStyle == style
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (picked) visuals.accent.copy(alpha = 0.14f) else visuals.surfaceElevated.copy(alpha = 0.45f))
+                                .clickable { onSetArtStyle(style) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(style.label, color = if (picked) visuals.accent else visuals.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(style.subtitle, color = visuals.textDim, fontSize = 11.sp)
+                            }
+                            if (picked) Icon(Icons.Rounded.Check, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                Text("Tombol tambahan kiri", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    NotificationActionChoice.entries.forEach { choice ->
+                        val picked = settings.notifActionLeft == choice
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (picked) visuals.accent else visuals.surfaceElevated,
+                            modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { onSetActionLeft(choice) },
+                        ) {
+                            Text(
+                                text = choice.label,
+                                color = if (picked) Color.White else visuals.text,
+                                fontSize = 11.sp,
+                                fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+
+                Text("Tombol tambahan kanan", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    NotificationActionChoice.entries.forEach { choice ->
+                        val picked = settings.notifActionRight == choice
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (picked) visuals.accent else visuals.surfaceElevated,
+                            modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { onSetActionRight(choice) },
+                        ) {
+                            Text(
+                                text = choice.label,
+                                color = if (picked) Color.White else visuals.text,
+                                fontSize = 11.sp,
+                                fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+
+                Text("Format teks subjudul", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    NotificationSubtitleMode.entries.forEach { mode ->
+                        val picked = settings.notifSubtitleMode == mode
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (picked) visuals.accent else visuals.surfaceElevated,
+                            modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { onSetSubtitleMode(mode) },
+                        ) {
+                            Text(
+                                text = mode.label,
+                                color = if (picked) Color.White else visuals.text,
+                                fontSize = 11.sp,
+                                fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Selesai", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

@@ -106,6 +106,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.aeri.music.core.designsystem.AeriAnimatedBackdrop
+import com.aeri.music.core.designsystem.CoverFrameStyle
 import com.aeri.music.core.designsystem.CoverShape
 import com.aeri.music.core.designsystem.DanzyMusicVisualizer
 import com.aeri.music.core.designsystem.DanzyWaveSeekbar
@@ -146,8 +147,13 @@ fun FloatingMiniPlayer(
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .shadow(18.dp, RoundedCornerShape(radius))
             .clip(RoundedCornerShape(radius))
+            .border(
+                width = 0.9.dp,
+                color = visuals.accent.copy(alpha = visuals.preset.borderAlpha.coerceIn(0.10f, 0.35f)),
+                shape = RoundedCornerShape(radius),
+            )
             .clickable(onClick = onOpenNowPlaying),
-        color = Color(0xFF1A1622).copy(alpha = 0.95f),
+        color = visuals.surface.copy(alpha = 0.94f),
         shape = RoundedCornerShape(radius),
     ) {
         Column {
@@ -157,8 +163,8 @@ fun FloatingMiniPlayer(
                     .background(
                         Brush.horizontalGradient(
                             listOf(
-                                visuals.albumColors.primary.copy(alpha = 0.26f),
-                                visuals.albumColors.secondary.copy(alpha = 0.16f),
+                                visuals.accent.copy(alpha = 0.24f),
+                                (visuals.preset.secondaryGlowColor ?: visuals.albumColors.secondary).copy(alpha = 0.14f),
                                 Color.Transparent,
                             )
                         )
@@ -172,13 +178,13 @@ fun FloatingMiniPlayer(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(44.dp)
-                        .clip(RoundedCornerShape(visuals.preset.thumbRadiusDp.coerceIn(6f, 12f).dp))
-                        .background(Color.White.copy(alpha = 0.08f)),
+                        .clip(if (visuals.preset.coverShape == CoverShape.Record) CircleShape else RoundedCornerShape(visuals.preset.thumbRadiusDp.coerceIn(6f, 14f).dp))
+                        .background(visuals.text.copy(alpha = 0.08f)),
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(track.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(track.artistLine, color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(track.title, color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(track.artistLine, color = visuals.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (state.isBuffering) {
                     CircularProgressIndicator(color = visuals.accent, strokeWidth = 2.dp, modifier = Modifier.padding(10.dp).size(22.dp))
@@ -187,20 +193,20 @@ fun FloatingMiniPlayer(
                         Icon(
                             imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = "Play or Pause",
-                            tint = Color.White,
+                            tint = visuals.text,
                             modifier = Modifier.size(28.dp),
                         )
                     }
                 }
                 IconButton(onClick = onSkipNext) {
-                    Icon(Icons.Rounded.SkipNext, "Next", tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(26.dp))
+                    Icon(Icons.Rounded.SkipNext, "Next", tint = visuals.text.copy(alpha = 0.88f), modifier = Modifier.size(26.dp))
                 }
             }
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier.fillMaxWidth().height(2.5.dp),
                 color = visuals.accent,
-                trackColor = Color.White.copy(alpha = 0.12f),
+                trackColor = visuals.text.copy(alpha = 0.12f),
             )
         }
     }
@@ -648,35 +654,110 @@ private fun PlayerMainPane(
                     }
                 }
             } else {
-                val isRecord = preset.coverShape == CoverShape.Record
-                val shape = if (isRecord) CircleShape else RoundedCornerShape(preset.coverRadiusDp.coerceIn(14f, 28f).dp)
+                val frameStyle = preset.coverFrameStyle
+                val isRecord = preset.coverShape == CoverShape.Record || frameStyle == CoverFrameStyle.VinylDisc
+                val cornerDp = when (frameStyle) {
+                    CoverFrameStyle.VinylDisc -> 999f
+                    CoverFrameStyle.MaterialExpressive -> preset.coverRadiusDp.coerceIn(26f, 36f)
+                    CoverFrameStyle.CinemaFrame -> preset.coverRadiusDp.coerceIn(6f, 12f)
+                    CoverFrameStyle.FullBleedCard -> preset.coverRadiusDp.coerceIn(8f, 16f)
+                    else -> preset.coverRadiusDp.coerceIn(12f, 28f)
+                }
+                val shape = if (isRecord) CircleShape else RoundedCornerShape(cornerDp.dp)
+                val frameBorderModifier = when (frameStyle) {
+                    CoverFrameStyle.GlassFrame -> Modifier
+                        .border(1.5.dp, Color.White.copy(alpha = 0.34f), shape)
+                        .background(Color.White.copy(alpha = 0.08f), shape)
+                        .padding(8.dp)
+                    CoverFrameStyle.NeonGlow -> Modifier
+                        .border(2.2.dp, visuals.accent.copy(alpha = 0.85f), shape)
+                        .padding(4.dp)
+                    CoverFrameStyle.MaterialExpressive -> Modifier
+                        .border(2.dp, visuals.accent.copy(alpha = 0.45f), shape)
+                        .background(visuals.surfaceElevated.copy(alpha = 0.55f), shape)
+                        .padding(10.dp)
+                    CoverFrameStyle.CinemaFrame -> Modifier
+                        .border(1.2.dp, Color.White.copy(alpha = 0.20f), shape)
+                    CoverFrameStyle.FullBleedCard -> Modifier
+                        .border(1.dp, Color.White.copy(alpha = 0.24f), shape)
+                    else -> Modifier
+                }
+                val innerShape = if (isRecord) CircleShape else RoundedCornerShape((cornerDp - 4f).coerceAtLeast(6f).dp)
+
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.88f)
+                        .fillMaxWidth(if (isRecord) 0.86f else 0.88f)
                         .aspectRatio(1f)
                         .graphicsLayer {
                             scaleX = artScale
                             scaleY = artScale
                             rotationZ = spinAngle
                         }
-                        .shadow(32.dp, shape, ambientColor = visuals.albumColors.primary, spotColor = visuals.albumColors.primary)
+                        .shadow(
+                            elevation = if (frameStyle == CoverFrameStyle.NeonGlow) 40.dp else 30.dp,
+                            shape = shape,
+                            ambientColor = visuals.accent,
+                            spotColor = visuals.accent,
+                        )
                         .clip(shape)
-                        .background(Color.White.copy(alpha = 0.08f)),
+                        .then(frameBorderModifier),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AsyncImage(
-                        model = track.bestThumbUrl(720),
-                        contentDescription = track.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
                     if (isRecord) {
+                        // Realistic spinning vinyl disc with concentric grooves & center artwork label!
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
+                                .fillMaxSize()
                                 .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.88f))
-                                .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                                .background(
+                                    Brush.radialGradient(
+                                        listOf(
+                                            Color(0xFF1E1E22),
+                                            Color(0xFF0A0A0D),
+                                            Color(0xFF1C1C22),
+                                            Color(0xFF08080A),
+                                        )
+                                    )
+                                )
+                                .border(2.dp, visuals.accent.copy(alpha = 0.45f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize(0.86f)
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.08f), CircleShape),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize(0.74f)
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.08f), CircleShape),
+                            )
+                            AsyncImage(
+                                model = track.bestThumbUrl(720),
+                                contentDescription = track.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize(0.60f)
+                                    .clip(CircleShape)
+                                    .border(2.dp, visuals.accent.copy(alpha = 0.7f), CircleShape),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF0A0A0D))
+                                    .border(2.5.dp, Color.White.copy(alpha = 0.42f), CircleShape),
+                            )
+                        }
+                    } else {
+                        AsyncImage(
+                            model = track.bestThumbUrl(720),
+                            contentDescription = track.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(innerShape)
+                                .background(Color.White.copy(alpha = 0.08f)),
                         )
                     }
                 }

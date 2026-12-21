@@ -4,6 +4,22 @@ Semua perubahan penting pada **D'Music** dicatat di sini. Setiap rilis di halama
 
 ---
 
+## [v0.2-beta] - 2026-12-21
+
+### Fitur Baru
+- **30 Tema Visual yang Benar-Benar Berbeda:** Palet khas, permukaan, radius, backdrop, dan 7 gaya bingkai sampul (`VinylDisc`, `GlassFrame`, `NeonGlow`, `MaterialExpressive`, `FullBleedCard`, `CinemaFrame`, `Standard`) untuk seluruh 30 tema.
+- **Kustomisasi Notifikasi Media:** Pratinjau live, pilih 2 tombol tambahan (`Favorit`, `Acak`, `Ulangi`, `-10d`, `+10d`, `Tutup`), 5 gaya sampul album notifikasi (`Original`, `Kartu Membulat`, `Piringan Vinyl`, `Poster + Glow`, `Minimalis`), dan 3 format subjudul.
+- **Tombol Sync Lirik Cepat:** Tombol mengambang **Sync** saat lirik di-scroll manual untuk kembali sinkron ke posisi lagu.
+- **Simpan APK Update ke `Download/DMusic/`:** Auto-Updater menyimpan APK di folder Download internal HP dan tidak mengunduh ulang file yang sudah ada.
+
+### Perbaikan Bug
+- Deteksi pembaruan otomatis kini berjalan setiap kali aplikasi dibuka atau kembali aktif (`ON_RESUME`).
+- Tampilan catatan pembaruan kini dirender rapi tanpa markdown mentah (`###`, `**`, `---`, `<sub>`).
+- Posisi auto-scroll lirik kini stabil di ~30% dari atas layar (sedikit di atas tengah) agar baris berikutnya mudah diprediksi, termasuk saat dibuka di tengah lagu.
+- Pemeriksaan izin pasang aplikasi & deteksi konflik tanda tangan APK otomatis dengan panduan jelas.
+
+---
+
 ## [v0.1.1-beta] - 2026-12-21
 
 ### Fitur & Perbaikan

@@ -50,6 +50,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aeri.music.core.designsystem.AeriAnimatedBackdrop
@@ -149,6 +152,18 @@ private fun AeriMusicRoot(vm: AeriAppViewModel) {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
         }
+    }
+
+    // Auto-check GitHub Releases whenever app comes to foreground (ON_RESUME, throttled every 3 min)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, settings.autoCheckUpdates, settings.offlineMode) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && settings.autoCheckUpdates && !settings.offlineMode) {
+                vm.checkForUpdateIfDue()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // Keep screen awake during Now Playing / Karaoke when enabled in Settings
@@ -395,6 +410,10 @@ private fun AeriMusicRoot(vm: AeriAppViewModel) {
                                 onSetEqBands = vm::setEqBands,
                                 onSetCrossfadeSec = vm::setCrossfadeSec,
                                 onSetDownloadOpus = vm::setDownloadOpus,
+                                onSetNotifArtStyle = vm::setNotifArtStyle,
+                                onSetNotifActionLeft = vm::setNotifActionLeft,
+                                onSetNotifActionRight = vm::setNotifActionRight,
+                                onSetNotifSubtitleMode = vm::setNotifSubtitleMode,
                                 onClearHistory = vm::clearHistory,
                                 onSaveJamServerUrl = vm::saveJamServerUrl,
                                 onSaveListenBrainz = vm::saveListenBrainz,
@@ -484,9 +503,13 @@ private fun AeriMusicRoot(vm: AeriAppViewModel) {
                 UpdateAvailableDialog(
                     release = availRelease,
                     downloading = updateState.downloading,
+                    alreadyDownloaded = updateState.alreadyDownloaded,
+                    downloadedLabel = updateState.downloadedLabel,
+                    signatureMismatch = updateState.signatureMismatch,
                     progress = updateState.downloadProgress,
                     statusMessage = updateState.statusMessage,
                     onDownload = vm::downloadUpdate,
+                    onUninstallOld = vm::openUninstallCurrentApp,
                     onDismiss = vm::dismissUpdatePrompt,
                 )
             }

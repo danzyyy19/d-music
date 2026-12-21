@@ -75,30 +75,30 @@ fun AeriTheme(
 
     val rawAccent = when {
         songDynamic -> albumColors.primary
-        dynamicAlbumAccent && preset.usesCoverAccent -> albumColors.primary
         preset.staticAccentColor != null -> preset.staticAccentColor!!
+        dynamicAlbumAccent && preset.usesCoverAccent -> albumColors.primary
         else -> Color(0xFFFF3048)
     }
 
     // Ensure high legibility on dark surfaces (fixes dark-red-on-dark-red QA bug!)
-    val accentOnDark = if (luminance(rawAccent) < 0.38f) {
-        blendColor(rawAccent, Color.White, 0.42f)
+    val accentOnDark = if (luminance(rawAccent) < 0.36f) {
+        blendColor(rawAccent, Color.White, 0.38f)
     } else rawAccent
 
     val bg = when {
         lightMode -> preset.bgSolidLight
-        songDynamic -> blendColor(Color(0xFF0A090D), albumColors.deepBase, 0.45f)
+        songDynamic -> blendColor(preset.bgSolid, albumColors.deepBase, 0.50f)
         else -> preset.bgSolid
     }
     val surface = when {
-        lightMode -> Color(0xFFFFFFFF)
-        songDynamic -> blendColor(bg, albumColors.secondary, 0.22f)
-        else -> preset.menuColor ?: blendColor(bg, Color.White, 0.06f)
+        lightMode -> blendColor(Color.White, rawAccent, 0.04f)
+        songDynamic -> blendColor(bg, albumColors.secondary, 0.24f)
+        else -> preset.menuColor ?: blendColor(bg, rawAccent, 0.10f)
     }
     val surfaceElevated = when {
-        lightMode -> Color(0xFFF1EFF5)
+        lightMode -> blendColor(Color(0xFFF1EFF5), rawAccent, 0.08f)
         songDynamic -> blendColor(surface, albumColors.primary, 0.16f)
-        else -> blendColor(surface, Color.White, 0.08f)
+        else -> blendColor(surface, rawAccent, 0.14f)
     }
     val text = if (lightMode) Color(0xFF16141A) else (preset.textColor ?: Color(0xFFF4F2F8))
     val textDim = if (lightMode) Color(0xFF56525E) else (preset.textDimColor ?: Color(0xFFB8B2C2))

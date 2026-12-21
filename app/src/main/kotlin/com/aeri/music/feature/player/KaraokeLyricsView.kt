@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -64,14 +65,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -531,6 +535,7 @@ private fun SyncedLyricsList(
     val visuals = LocalAeriVisuals.current
     val preset = visuals.preset
     val listState = rememberLazyListState()
+    val density = LocalDensity.current
 
     val leadMs = if (lyrics.sync == LyricSync.Word) 150L else 115L
     val effectiveMs = (positionMs + leadMs + settings.lyricOffsetMs).coerceAtLeast(0L)
@@ -540,54 +545,81 @@ private fun SyncedLyricsList(
         else lyrics.lines.indexOfLast { effectiveMs >= it.startMs }
     }
 
-    // ONLY pause auto-centering on genuine user finger drags — NEVER on our own animateScrollBy!
-    // (Previously isScrollInProgress fired on programmatic scrolls, blocking auto-scroll for 4.5s
-    // and causing lyrics to march downward and then slam back up.)
-    var lastUserDragMs by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(listState.interactionSource) {
-        listState.interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Start || interaction is DragInteraction.Stop) {
-                lastUserDragMs = System.currentTimeMillis()
-            }
-        }
-    }
+    // Pause auto-scroll ONLY on genuine user finger drag; show a crisp floating "Sync" pill
+    // so users can jump back to the currently sung lyric line with one tap!
+    var userScrolledAway by remember(lyrics) { mutableStateOf(false) }
+    var syncTrigger by remember(lyrics) { mutableIntStateOf(0) }
+    var hasInitialAligned by remember(lyrics) { mutableStateOf(false) }
 
-    LaunchedEffect(activeIndex) {
-        if (activeIndex >= 0 && System.currentTimeMillis() - lastUserDragMs > 4000L) {
-            val layoutInfo = listState.layoutInfo
-            val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
-            val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeIndex }
-            if (visibleItem != null) {
-                // Keep the sung line's vertical midpoint smoothly locked in the exact center of the screen!
-                val itemCenter = visibleItem.offset + (visibleItem.size / 2)
-                val delta = (itemCenter - viewportCenter).toFloat()
-                if (kotlin.math.abs(delta) > 4f) {
-                    listState.animateScrollBy(
-                        value = delta,
-                        animationSpec = tween(
-                            durationMillis = 520,
-                            easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f),
-                        ),
-                    )
-                }
-            } else {
-                val halfView = ((layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset) / 2).coerceAtLeast(120)
-                listState.animateScrollToItem(
-                    index = activeIndex,
-                    scrollOffset = -(halfView - 40),
-                )
+    LaunchedEffect(listState.interactionSource, lyrics) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                userScrolledAway = true
             }
         }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val centerPad = (maxHeight * 0.42f).coerceAtLeast(140.dp)
+        val viewportHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(300f)
+        // Position active lyric slightly ABOVE center (~30% from top) so upcoming lines below are easy to predict!
+        val targetOffsetPx = (viewportHeightPx * 0.30f).coerceIn(96f, viewportHeightPx * 0.38f)
+        val topPad = (maxHeight * 0.24f).coerceAtLeast(80.dp)
+        val bottomPad = (maxHeight * 0.62f).coerceAtLeast(220.dp)
+
+        LaunchedEffect(activeIndex, lyrics, userScrolledAway, syncTrigger, viewportHeightPx) {
+            if (activeIndex < 0 || userScrolledAway) return@LaunchedEffect
+
+            // Wait for LazyColumn to finish first layout pass when opening mid-song
+            var attempts = 0
+            while (listState.layoutInfo.visibleItemsInfo.isEmpty() && attempts < 6) {
+                withFrameNanos { }
+                attempts++
+            }
+
+            val visibleItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeIndex }
+            val targetInList = listState.layoutInfo.viewportStartOffset + targetOffsetPx
+            if (visibleItem != null && hasInitialAligned) {
+                val delta = (visibleItem.offset - targetInList)
+                if (abs(delta) > 6f) {
+                    listState.animateScrollBy(
+                        value = delta,
+                        animationSpec = tween(
+                            durationMillis = 460,
+                            easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f),
+                        ),
+                    )
+                }
+            } else {
+                // Jump cleanly when opening mid-song or pressing Sync from far away, then settle precisely at 30%
+                val topPadPx = with(density) { topPad.toPx() }
+                val rawOffset = -(targetOffsetPx - topPadPx).toInt()
+                if (!hasInitialAligned) {
+                    listState.scrollToItem(index = activeIndex, scrollOffset = rawOffset)
+                    hasInitialAligned = true
+                } else {
+                    listState.animateScrollToItem(index = activeIndex, scrollOffset = rawOffset)
+                }
+                withFrameNanos { }
+                val settled = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeIndex }
+                if (settled != null) {
+                    val settledTarget = listState.layoutInfo.viewportStartOffset + targetOffsetPx
+                    val fineDelta = settled.offset - settledTarget
+                    if (abs(fineDelta) > 8f) {
+                        listState.animateScrollBy(
+                            value = fineDelta,
+                            animationSpec = tween(300, easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)),
+                        )
+                    }
+                }
+            }
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                top = centerPad,
-                bottom = centerPad,
+                top = topPad,
+                bottom = bottomPad,
                 start = if (fullscreenMode) 26.dp else 22.dp,
                 end = if (fullscreenMode) 26.dp else 22.dp,
             ),
@@ -633,7 +665,8 @@ private fun SyncedLyricsList(
                         settings = settings,
                         onClick = {
                             if (lyrics.sync != LyricSync.None) {
-                                lastUserDragMs = 0L
+                                userScrolledAway = false
+                                syncTrigger++
                                 onSeekTo(line.startMs.toLong())
                             }
                         },
@@ -665,6 +698,47 @@ private fun SyncedLyricsList(
                             fontSize = 11.sp,
                         )
                     }
+                }
+            }
+        }
+
+        // Floating "Sync" button whenever user manually scrolls away from the active sung line
+        AnimatedVisibility(
+            visible = userScrolledAway && activeIndex >= 0 && lyrics.sync != LyricSync.None,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 18.dp, bottom = 16.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = visuals.accent,
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable {
+                        userScrolledAway = false
+                        syncTrigger++
+                    },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MyLocation,
+                        contentDescription = "Sinkronkan lirik",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Sync",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             }
         }

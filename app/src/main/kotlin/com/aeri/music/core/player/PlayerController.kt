@@ -35,6 +35,8 @@ import com.aeri.music.core.model.LyricsData
 import com.aeri.music.core.model.ResolvedStream
 import com.aeri.music.core.model.StreamOrigin
 import com.aeri.music.core.model.Track
+import com.aeri.music.core.vault.NotificationArtStyle
+import com.aeri.music.core.vault.NotificationSubtitleMode
 import com.aeri.music.core.vault.UserSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -124,6 +126,10 @@ class PlayerController(
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
+    private val _notificationMetadata = MutableStateFlow<MediaMetadata?>(null)
+    val notificationMetadata: StateFlow<MediaMetadata?> = _notificationMetadata.asStateFlow()
+    private var notifMetaJob: Job? = null
+
     fun getExoPlayer(): ExoPlayer? = exoPlayer
 
     private val listener = object : Player.Listener {
@@ -200,6 +206,11 @@ class PlayerController(
             prev.translationTargetLang != settings.translationTargetLang
         ) {
             refreshLyricsExtras()
+        }
+        if (prev.notifArtStyle != settings.notifArtStyle ||
+            prev.notifSubtitleMode != settings.notifSubtitleMode
+        ) {
+            refreshNotificationMetadata()
         }
     }
 
@@ -617,6 +628,7 @@ class PlayerController(
                     origin = StreamOrigin.Local,
                 )
                 _state.update { it.copy(streamInfo = info) }
+                refreshNotificationMetadata()
 
                 // Load saved rich offline karaoke lyrics (.lyrics.json) or .lrc sidecar
                 val savedOfflineLyrics = downloadManager.loadOfflineLyrics(track.id, (track.durationSec ?: 0) * 1000)
@@ -681,18 +693,64 @@ class PlayerController(
 
             val durMs = resolved.durationMs.takeIf { it > 0 } ?: (track.durationSec ?: 0) * 1000L
             _state.update { it.copy(streamInfo = resolved, durationMs = durMs) }
+            refreshNotificationMetadata()
 
             fetchLyricsFor(track, durMs.toInt())
             launch { scrobbler.updateNowPlaying(track, currentSettings) }
         }
     }
 
-    private fun buildMeta(track: Track): MediaMetadata = MediaMetadata.Builder()
-        .setTitle(track.title)
-        .setArtist(track.artistLine)
-        .setAlbumTitle(track.album?.name)
-        .setArtworkUri(track.bestThumbUrl(544)?.let(Uri::parse))
-        .build()
+    private fun buildMeta(track: Track): MediaMetadata {
+        val artistText = formatNotificationSubtitle(track)
+        return MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(artistText)
+            .setAlbumTitle(track.album?.name)
+            .setArtworkUri(track.bestThumbUrl(544)?.let(Uri::parse))
+            .build()
+    }
+
+    private fun formatNotificationSubtitle(track: Track): String = when (currentSettings.notifSubtitleMode) {
+        NotificationSubtitleMode.ArtistOnly -> track.artistLine
+        NotificationSubtitleMode.ArtistAndAlbum -> listOfNotNull(
+            track.artistLine.takeIf { it.isNotBlank() },
+            track.album?.name?.takeIf { it.isNotBlank() },
+        ).joinToString(" • ").ifBlank { track.artistLine }
+        NotificationSubtitleMode.ArtistAndQuality -> listOfNotNull(
+            track.artistLine.takeIf { it.isNotBlank() },
+            _state.value.streamInfo?.qualityBadge?.takeIf { it.isNotBlank() },
+        ).joinToString(" • ").ifBlank { track.artistLine }
+    }
+
+    fun refreshNotificationMetadata() {
+        val track = _state.value.currentTrack ?: return
+        val style = currentSettings.notifArtStyle
+        val subtitle = formatNotificationSubtitle(track)
+        notifMetaJob?.cancel()
+        notifMetaJob = scope.launch {
+            val builder = MediaMetadata.Builder()
+                .setTitle(track.title)
+                .setArtist(subtitle)
+                .setAlbumTitle(track.album?.name)
+            if (style == NotificationArtStyle.Original) {
+                builder.setArtworkUri(track.bestThumbUrl(544)?.let(Uri::parse))
+            } else {
+                val png = NotificationArtworkStyler.renderStyledArtworkPng(
+                    context = context,
+                    artworkUrl = track.bestThumbUrl(544),
+                    style = style,
+                )
+                if (png != null) {
+                    builder.setArtworkData(png, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                } else {
+                    builder.setArtworkUri(track.bestThumbUrl(544)?.let(Uri::parse))
+                }
+            }
+            if (_state.value.currentTrack?.id == track.id) {
+                _notificationMetadata.value = builder.build()
+            }
+        }
+    }
 
     private fun fetchLyricsFor(track: Track, durationMs: Int) {
         lyricsJob?.cancel()

@@ -137,9 +137,17 @@ fun AeriAnimatedBackdrop(
     isNowPlaying: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val visuals = LocalAeriVisuals.current
     val mode = if (isNowPlaying) preset.bgMode else {
         if (preset.bgMode == BackdropMode.Solid) BackdropMode.Solid else BackdropMode.AccentGradient
     }
+
+    // When a theme specifies its own static palette (and we aren't in Match-Song mode),
+    // honor the theme's distinctive palette so switching themes visibly transforms the whole atmosphere!
+    val useThemePalette = !visuals.isSongDynamic && preset.staticAccentColor != null && !preset.usesCoverAccent
+    val c1 = if (useThemePalette) preset.staticAccentColor!! else albumColors.primary
+    val c2 = if (useThemePalette) (preset.secondaryGlowColor ?: preset.staticAccentColor!!.copy(alpha = 0.7f)) else albumColors.secondary
+    val c3 = if (useThemePalette) (preset.menuColor ?: preset.bgSolid) else albumColors.tertiary
 
     Box(modifier = modifier.fillMaxSize()) {
         when (mode) {
@@ -147,11 +155,13 @@ fun AeriAnimatedBackdrop(
                 val base = preset.bgSolid
                 Canvas(Modifier.fillMaxSize()) {
                     drawRect(base)
-                    if (preset.pageWashColor != null && preset.pageWashAlpha > 0f) {
+                    val washColor = preset.pageWashColor ?: preset.staticAccentColor
+                    val washAlpha = if (preset.pageWashAlpha > 0f) preset.pageWashAlpha else if (isNowPlaying) 0.16f else 0.09f
+                    if (washColor != null) {
                         drawRect(
                             Brush.verticalGradient(
                                 listOf(
-                                    preset.pageWashColor.copy(alpha = preset.pageWashAlpha),
+                                    washColor.copy(alpha = washAlpha),
                                     Color.Transparent,
                                 )
                             )
@@ -172,8 +182,8 @@ fun AeriAnimatedBackdrop(
                     drawRect(
                         Brush.verticalGradient(
                             listOf(
-                                Color.Black.copy(alpha = 0.42f),
-                                Color.Black.copy(alpha = 0.72f),
+                                Color.Black.copy(alpha = 0.34f),
+                                Color.Black.copy(alpha = 0.64f),
                                 Color.Black.copy(alpha = 0.90f),
                             )
                         )
@@ -195,16 +205,16 @@ fun AeriAnimatedBackdrop(
                     remember { mutableStateOf(0.8f) }
                 }
 
-                val dim = if (isNowPlaying) (preset.bgNpDim * (1f - preset.bgScrim * 0.45f)).coerceIn(0.35f, 0.85f) else 0.34f
+                val dim = if (isNowPlaying) (preset.bgNpDim * (1f - preset.bgScrim * 0.45f)).coerceIn(0.35f, 0.85f) else 0.38f
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && mode == BackdropMode.Kawarp) {
                     val shader = remember { RuntimeShader(KAWARP_AGSL) }
                     Canvas(Modifier.fillMaxSize()) {
                         shader.setFloatUniform("uRes", size.width, size.height)
                         shader.setFloatUniform("uTime", phase * 3.0f)
-                        shader.setFloatUniform("uColor1", albumColors.primary.red, albumColors.primary.green, albumColors.primary.blue, 1f)
-                        shader.setFloatUniform("uColor2", albumColors.secondary.red, albumColors.secondary.green, albumColors.secondary.blue, 1f)
-                        shader.setFloatUniform("uColor3", albumColors.tertiary.red, albumColors.tertiary.green, albumColors.tertiary.blue, 1f)
+                        shader.setFloatUniform("uColor1", c1.red, c1.green, c1.blue, 1f)
+                        shader.setFloatUniform("uColor2", c2.red, c2.green, c2.blue, 1f)
+                        shader.setFloatUniform("uColor3", c3.red, c3.green, c3.blue, 1f)
                         shader.setFloatUniform("uBase", preset.bgSolid.red, preset.bgSolid.green, preset.bgSolid.blue, 1f)
                         shader.setFloatUniform("uDim", dim)
                         drawRect(ShaderBrush(shader))
@@ -217,11 +227,11 @@ fun AeriAnimatedBackdrop(
                         val p1 = Offset(w * (0.28f + 0.22f * cos(phase)), h * (0.24f + 0.16f * sin(phase)))
                         val p2 = Offset(w * (0.76f + 0.18f * sin(phase * 0.8f)), h * (0.68f + 0.18f * cos(phase * 0.7f)))
                         val p3 = Offset(w * (0.50f + 0.25f * sin(phase * 1.2f)), h * (0.48f + 0.22f * cos(phase * 1.1f)))
-                        val alphaScale = if (isNowPlaying) 0.56f else 0.26f
+                        val alphaScale = if (isNowPlaying) 0.56f else 0.30f
 
                         drawCircle(
                             brush = Brush.radialGradient(
-                                listOf(albumColors.primary.copy(alpha = alphaScale), Color.Transparent),
+                                listOf(c1.copy(alpha = alphaScale), Color.Transparent),
                                 center = p1,
                                 radius = w * 0.95f,
                             ),
@@ -230,7 +240,7 @@ fun AeriAnimatedBackdrop(
                         )
                         drawCircle(
                             brush = Brush.radialGradient(
-                                listOf(albumColors.secondary.copy(alpha = alphaScale * 0.95f), Color.Transparent),
+                                listOf(c2.copy(alpha = alphaScale * 0.95f), Color.Transparent),
                                 center = p2,
                                 radius = w * 1.05f,
                             ),
@@ -239,14 +249,14 @@ fun AeriAnimatedBackdrop(
                         )
                         drawCircle(
                             brush = Brush.radialGradient(
-                                listOf(albumColors.tertiary.copy(alpha = alphaScale * 0.75f), Color.Transparent),
+                                listOf(c3.copy(alpha = alphaScale * 0.75f), Color.Transparent),
                                 center = p3,
                                 radius = w * 0.85f,
                             ),
                             radius = w * 0.85f,
                             center = p3,
                         )
-                        drawRect(Color.Black.copy(alpha = if (isNowPlaying) preset.bgScrim.coerceIn(0.18f, 0.52f) else 0.38f))
+                        drawRect(Color.Black.copy(alpha = if (isNowPlaying) preset.bgScrim.coerceIn(0.18f, 0.52f) else 0.34f))
                     }
                 }
             }

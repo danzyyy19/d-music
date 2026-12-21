@@ -91,6 +91,30 @@ enum class BannerStyle(val label: String) {
     Hidden("Hidden"),
 }
 
+enum class NotificationArtStyle(val label: String, val subtitle: String) {
+    Original("Original Penuh", "Sampul album asli penuh"),
+    RoundedCard("Kartu Membulat", "Sampul dengan bingkai membulat & latar gelap"),
+    VinylDisc("Piringan Vinyl", "Piringan hitam dengan sampul album di tengah"),
+    BlurredGlow("Poster + Glow", "Sampul melayang di atas latar blur lembut"),
+    MinimalBadge("Minimalis D'Music", "Ikon bersih D'Music tanpa foto sampul"),
+}
+
+enum class NotificationActionChoice(val label: String) {
+    Like("Favorit (♥)"),
+    Shuffle("Acak"),
+    Repeat("Ulangi"),
+    Rewind10("Mundur 10d"),
+    Forward10("Maju 10d"),
+    Stop("Tutup / Stop"),
+    None("Kosong"),
+}
+
+enum class NotificationSubtitleMode(val label: String) {
+    ArtistOnly("Artis saja"),
+    ArtistAndAlbum("Artis • Album"),
+    ArtistAndQuality("Artis • Kualitas Audio"),
+}
+
 data class UserSettings(
     val themeId: String = "aeri",
     val appearanceMode: ThemeAppearanceMode = ThemeAppearanceMode.System,
@@ -132,6 +156,11 @@ data class UserSettings(
     val crossfadeSec: Int = 0,
     // Downloads
     val downloadOpus: Boolean = false,
+    // Notification customization
+    val notifArtStyle: NotificationArtStyle = NotificationArtStyle.Original,
+    val notifActionLeft: NotificationActionChoice = NotificationActionChoice.Like,
+    val notifActionRight: NotificationActionChoice = NotificationActionChoice.Repeat,
+    val notifSubtitleMode: NotificationSubtitleMode = NotificationSubtitleMode.ArtistAndAlbum,
     // Scrobbling & Relay
     val listenBrainzToken: String = "",
     val listenBrainzServer: String = "https://api.listenbrainz.org",
@@ -181,6 +210,10 @@ class AppPreferences(private val context: Context) {
         val EQ_BANDS = stringPreferencesKey("eq_bands")
         val CROSSFADE_SEC = intPreferencesKey("crossfade_sec")
         val DOWNLOAD_OPUS = booleanPreferencesKey("download_opus")
+        val NOTIF_ART_STYLE = stringPreferencesKey("notif_art_style")
+        val NOTIF_ACTION_LEFT = stringPreferencesKey("notif_action_left")
+        val NOTIF_ACTION_RIGHT = stringPreferencesKey("notif_action_right")
+        val NOTIF_SUBTITLE_MODE = stringPreferencesKey("notif_subtitle_mode")
         val LB_TOKEN = stringPreferencesKey("lb_token")
         val LB_SERVER = stringPreferencesKey("lb_server")
         val LFM_KEY = stringPreferencesKey("lfm_key")
@@ -242,6 +275,14 @@ class AppPreferences(private val context: Context) {
             eqBandsDb = bands,
             crossfadeSec = (p[Keys.CROSSFADE_SEC] ?: 0).coerceIn(0, 12),
             downloadOpus = p[Keys.DOWNLOAD_OPUS] ?: false,
+            notifArtStyle = NotificationArtStyle.entries.firstOrNull { it.name == p[Keys.NOTIF_ART_STYLE] }
+                ?: NotificationArtStyle.Original,
+            notifActionLeft = NotificationActionChoice.entries.firstOrNull { it.name == p[Keys.NOTIF_ACTION_LEFT] }
+                ?: NotificationActionChoice.Like,
+            notifActionRight = NotificationActionChoice.entries.firstOrNull { it.name == p[Keys.NOTIF_ACTION_RIGHT] }
+                ?: NotificationActionChoice.Repeat,
+            notifSubtitleMode = NotificationSubtitleMode.entries.firstOrNull { it.name == p[Keys.NOTIF_SUBTITLE_MODE] }
+                ?: NotificationSubtitleMode.ArtistAndAlbum,
             listenBrainzToken = p[Keys.LB_TOKEN] ?: "",
             listenBrainzServer = p[Keys.LB_SERVER] ?: "https://api.listenbrainz.org",
             lastFmApiKey = p[Keys.LFM_KEY] ?: "",
@@ -291,6 +332,10 @@ class AppPreferences(private val context: Context) {
     }
     suspend fun setCrossfadeSec(sec: Int) = context.danzyDataStore.edit { it[Keys.CROSSFADE_SEC] = sec.coerceIn(0, 12) }
     suspend fun setDownloadOpus(on: Boolean) = context.danzyDataStore.edit { it[Keys.DOWNLOAD_OPUS] = on }
+    suspend fun setNotifArtStyle(style: NotificationArtStyle) = context.danzyDataStore.edit { it[Keys.NOTIF_ART_STYLE] = style.name }
+    suspend fun setNotifActionLeft(action: NotificationActionChoice) = context.danzyDataStore.edit { it[Keys.NOTIF_ACTION_LEFT] = action.name }
+    suspend fun setNotifActionRight(action: NotificationActionChoice) = context.danzyDataStore.edit { it[Keys.NOTIF_ACTION_RIGHT] = action.name }
+    suspend fun setNotifSubtitleMode(mode: NotificationSubtitleMode) = context.danzyDataStore.edit { it[Keys.NOTIF_SUBTITLE_MODE] = mode.name }
     suspend fun setListenBrainz(token: String, server: String) = context.danzyDataStore.edit {
         it[Keys.LB_TOKEN] = token.trim()
         it[Keys.LB_SERVER] = server.trim().ifBlank { "https://api.listenbrainz.org" }

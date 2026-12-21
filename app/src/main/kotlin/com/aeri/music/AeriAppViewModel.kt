@@ -23,6 +23,9 @@ import com.aeri.music.core.vault.LogoStyle
 import com.aeri.music.core.vault.LyricAlignChoice
 import com.aeri.music.core.vault.LyricDisplayMode
 import com.aeri.music.core.vault.LyricWeightChoice
+import com.aeri.music.core.vault.NotificationActionChoice
+import com.aeri.music.core.vault.NotificationArtStyle
+import com.aeri.music.core.vault.NotificationSubtitleMode
 import com.aeri.music.core.vault.SeekbarWaveStyle
 import com.aeri.music.core.vault.ThemeAppearanceMode
 import com.aeri.music.core.vault.UserSettings
@@ -339,7 +342,16 @@ class AeriAppViewModel(val container: AppContainer) : ViewModel() {
     }
 
     // Settings mutators
-    fun setTheme(id: String) = viewModelScope.launch { container.preferences.setThemeId(id) }
+    fun setTheme(id: String) = viewModelScope.launch {
+        container.preferences.setThemeId(id)
+        // If user was in Match-Song mode and picks a specific palette theme (not D'Music / Dynamic),
+        // switch to Dark mode so the selected theme's distinct colors & atmosphere apply immediately!
+        if (settings.value.appearanceMode == ThemeAppearanceMode.SongDynamic &&
+            id != "aeri" && id != "dynamic-background"
+        ) {
+            container.preferences.setAppearanceMode(ThemeAppearanceMode.Dark)
+        }
+    }
     fun setAppearanceMode(mode: ThemeAppearanceMode) = viewModelScope.launch { container.preferences.setAppearanceMode(mode) }
     fun setAppLanguage(lang: AppLanguage) = viewModelScope.launch {
         container.preferences.setAppLanguage(lang)
@@ -382,10 +394,20 @@ class AeriAppViewModel(val container: AppContainer) : ViewModel() {
     fun setAutoCheckUpdates(on: Boolean) = viewModelScope.launch { container.preferences.setAutoCheckUpdates(on) }
     fun setHifiEnhancer(on: Boolean) = viewModelScope.launch { container.preferences.setHifiEnhancer(on) }
     fun checkForUpdate(manual: Boolean = true) = viewModelScope.launch { container.updater.checkForUpdate(manual) }
+    fun checkForUpdateIfDue() = viewModelScope.launch {
+        if (settings.value.autoCheckUpdates && !settings.value.offlineMode) {
+            container.updater.checkForUpdateIfDue()
+        }
+    }
     fun downloadUpdate() = viewModelScope.launch {
         container.updater.state.value.available?.let { container.updater.downloadAndInstall(it) }
     }
+    fun openUninstallCurrentApp() = container.updater.openUninstallCurrentApp()
     fun dismissUpdatePrompt() = container.updater.dismissPrompt()
+    fun setNotifArtStyle(style: NotificationArtStyle) = viewModelScope.launch { container.preferences.setNotifArtStyle(style) }
+    fun setNotifActionLeft(action: NotificationActionChoice) = viewModelScope.launch { container.preferences.setNotifActionLeft(action) }
+    fun setNotifActionRight(action: NotificationActionChoice) = viewModelScope.launch { container.preferences.setNotifActionRight(action) }
+    fun setNotifSubtitleMode(mode: NotificationSubtitleMode) = viewModelScope.launch { container.preferences.setNotifSubtitleMode(mode) }
     fun setLyricMode(mode: LyricDisplayMode) = viewModelScope.launch { container.preferences.setLyricDisplayMode(mode) }
     fun setLyricFontScale(scale: Float) = viewModelScope.launch { container.preferences.setLyricFontScale(scale) }
     fun setLyricOffsetMs(ms: Int) = viewModelScope.launch { container.preferences.setLyricOffsetMs(ms) }

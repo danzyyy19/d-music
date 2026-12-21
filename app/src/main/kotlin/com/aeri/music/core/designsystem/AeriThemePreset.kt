@@ -23,8 +23,30 @@ enum class AgentAlignMode { Stock, Same, OnlyV1Left }
 enum class LyricFillMode { Sweep, Word, Line }
 enum class InstrumentalStyle { Note, Dots, Ring, Glyph, Hidden }
 enum class CoverShape { Rect, Record }
+enum class CoverFrameStyle {
+    Standard,
+    VinylDisc,
+    GlassFrame,
+    NeonGlow,
+    FullBleedCard,
+    MaterialExpressive,
+    CinemaFrame,
+}
 
 data class DepthStep(val alpha: Float, val blurDp: Float)
+
+private data class ThemeVisualSpec(
+    val accentHex: String,
+    val bgHex: String,
+    val surfaceHex: String,
+    val lightBgHex: String = "#F6F4F8",
+    val frameStyle: CoverFrameStyle = CoverFrameStyle.Standard,
+    val backdropOverride: BackdropMode? = null,
+    val coverRadiusDp: Float? = null,
+    val cardRadiusDp: Float? = null,
+    val borderAlpha: Float = 0.08f,
+    val secondaryGlowHex: String? = null,
+)
 
 data class AeriThemePreset(
     val id: String,
@@ -58,6 +80,7 @@ data class AeriThemePreset(
     val instrumentalStyle: InstrumentalStyle = InstrumentalStyle.Dots,
     // Cover tokens
     val coverShape: CoverShape = CoverShape.Rect,
+    val coverFrameStyle: CoverFrameStyle = CoverFrameStyle.Standard,
     val coverRadiusDp: Float = 16f,
     val coverSpinSecs: Float = 0f,
     val coverShadowAlpha: Float = 0.45f,
@@ -68,6 +91,8 @@ data class AeriThemePreset(
     val panelRadiusDp: Float = 18f,
     val searchRadiusDp: Float = 24f,
     val barAlpha: Float = 0.65f,
+    val borderAlpha: Float = 0.08f,
+    val secondaryGlowColor: Color? = null,
     val textColor: Color? = null,
     val textDimColor: Color? = null,
     val menuColor: Color? = null,
@@ -211,22 +236,32 @@ object AeriThemeCatalog {
         val letterWaveOn = letterWaveObj?.get("on")?.jsonPrimitive?.booleanOrNull ?: true
 
         val cov = root["cover"] as? JsonObject
-        val coverShape = if (cov?.get("shape")?.jsonPrimitive?.contentOrNull == "record") {
+        val spec = visualSignatureFor(id)
+        val rawCoverShape = if (cov?.get("shape")?.jsonPrimitive?.contentOrNull == "record" || spec.frameStyle == CoverFrameStyle.VinylDisc) {
             CoverShape.Record
         } else CoverShape.Rect
 
         val app = root["app"] as? JsonObject
         val pageWashArr = app?.get("page_wash") as? JsonArray
 
+        val resolvedAccentSpec = when {
+            id == "aeri" || id == "dynamic-background" -> "cover"
+            else -> spec.accentHex
+        }
+        val resolvedBgSolid = parseHexColor(spec.bgHex) ?: bgSolid
+        val resolvedSurface = parseHexColor(spec.surfaceHex) ?: parseHexColor(app?.get("menu_color")?.jsonPrimitive?.contentOrNull)
+        val resolvedLightBg = parseHexColor(spec.lightBgHex) ?: bgSolidLight
+        val resolvedBgMode = if (bg?.get("mode") != null) bgMode else (spec.backdropOverride ?: bgMode)
+
         return AeriThemePreset(
             id = id,
             name = name,
             creators = creators,
             blurb = blurb,
-            accentSpec = accentSpec,
-            bgMode = bgMode,
-            bgSolid = bgSolid,
-            bgSolidLight = bgSolidLight,
+            accentSpec = resolvedAccentSpec,
+            bgMode = resolvedBgMode,
+            bgSolid = resolvedBgSolid,
+            bgSolidLight = resolvedLightBg,
             bgNpDim = bg?.get("np_dim")?.jsonPrimitive?.floatOrNull ?: 0.72f,
             bgScrim = bg?.get("scrim")?.jsonPrimitive?.floatOrNull ?: 0.30f,
             bgSpeed = bg?.get("speed")?.jsonPrimitive?.floatOrNull ?: 1.0f,
@@ -242,29 +277,70 @@ object AeriThemeCatalog {
             lyricPastSteps = parseDepthSteps(lyr?.get("past") as? JsonArray),
             lyricUpcomingSteps = parseDepthSteps(lyr?.get("upcoming") as? JsonArray),
             lyricLetterWave = letterWaveOn,
-            lyricGlowColor = parseHexColor(lyr?.get("glow_color")?.jsonPrimitive?.contentOrNull),
+            lyricGlowColor = parseHexColor(lyr?.get("glow_color")?.jsonPrimitive?.contentOrNull) ?: parseHexColor(spec.accentHex),
             lyricGlowAlpha = lyr?.get("glow_alpha")?.jsonPrimitive?.floatOrNull ?: 0.55f,
             lyricActiveScale = lyr?.get("active_scale")?.jsonPrimitive?.floatOrNull ?: 1.0f,
             lyricRestScale = lyr?.get("rest_scale")?.jsonPrimitive?.floatOrNull ?: 0.96f,
             lyricRomanPill = lyr?.get("roman_pill")?.jsonPrimitive?.booleanOrNull ?: false,
             lyricTransPill = lyr?.get("trans_pill")?.jsonPrimitive?.booleanOrNull ?: false,
             instrumentalStyle = instrumental,
-            coverShape = coverShape,
-            coverRadiusDp = cov?.get("radius")?.jsonPrimitive?.floatOrNull ?: 16f,
-            coverSpinSecs = cov?.get("spin_secs")?.jsonPrimitive?.floatOrNull ?: 0f,
+            coverShape = rawCoverShape,
+            coverFrameStyle = spec.frameStyle,
+            coverRadiusDp = spec.coverRadiusDp ?: cov?.get("radius")?.jsonPrimitive?.floatOrNull ?: 16f,
+            coverSpinSecs = cov?.get("spin_secs")?.jsonPrimitive?.floatOrNull ?: if (rawCoverShape == CoverShape.Record) 18f else 0f,
             coverShadowAlpha = cov?.get("shadow")?.jsonPrimitive?.floatOrNull ?: 0.45f,
             appFontName = app?.get("font")?.jsonPrimitive?.contentOrNull ?: "Inter",
-            cardRadiusDp = app?.get("card_radius")?.jsonPrimitive?.floatOrNull ?: 12f,
+            cardRadiusDp = spec.cardRadiusDp ?: app?.get("card_radius")?.jsonPrimitive?.floatOrNull ?: 12f,
             thumbRadiusDp = app?.get("thumb_radius")?.jsonPrimitive?.floatOrNull ?: 8f,
-            panelRadiusDp = app?.get("panel_radius")?.jsonPrimitive?.floatOrNull ?: 18f,
+            panelRadiusDp = spec.cardRadiusDp?.plus(4f) ?: app?.get("panel_radius")?.jsonPrimitive?.floatOrNull ?: 18f,
             searchRadiusDp = app?.get("search_radius")?.jsonPrimitive?.floatOrNull ?: 24f,
             barAlpha = app?.get("bar_alpha")?.jsonPrimitive?.floatOrNull ?: 0.65f,
+            borderAlpha = spec.borderAlpha,
+            secondaryGlowColor = parseHexColor(spec.secondaryGlowHex),
             textColor = parseHexColor(app?.get("text_color")?.jsonPrimitive?.contentOrNull),
             textDimColor = parseHexColor(app?.get("text_dim")?.jsonPrimitive?.contentOrNull),
-            menuColor = parseHexColor(app?.get("menu_color")?.jsonPrimitive?.contentOrNull),
+            menuColor = resolvedSurface,
             pageWashColor = parseHexColor(app?.get("page_wash_color")?.jsonPrimitive?.contentOrNull),
             pageWashAlpha = pageWashArr?.firstOrNull()?.jsonPrimitive?.floatOrNull ?: 0f,
         )
+    }
+
+    /**
+     * Curated visual identity for every single one of the 30 themes so switching themes immediately
+     * transforms palette, surface tone, backdrop style, corner geometry, glass borders, and cover framing!
+     */
+    private fun visualSignatureFor(id: String): ThemeVisualSpec = when (id) {
+        "aeri" -> ThemeVisualSpec("#FF3048", "#0C0A0E", "#17141D", "#F7F4F9", CoverFrameStyle.Standard, BackdropMode.Kawarp, 18f, 14f, 0.08f, "#7C3AED")
+        "apple-music" -> ThemeVisualSpec("#FA2D48", "#09080C", "#1B1720", "#FAF5F6", CoverFrameStyle.GlassFrame, BackdropMode.Kawarp, 14f, 16f, 0.16f, "#FF6B8A")
+        "apple-music-v3" -> ThemeVisualSpec("#FF375F", "#0D0B12", "#201C26", "#F8F6FA", CoverFrameStyle.GlassFrame, BackdropMode.Kawarp, 22f, 20f, 0.22f, "#BF5AF2")
+        "ad-nextgen" -> ThemeVisualSpec("#FA243C", "#050507", "#18181C", "#F6F6F8", CoverFrameStyle.GlassFrame, BackdropMode.CoverStatic, 20f, 16f, 0.14f, "#1DB954")
+        "material3" -> ThemeVisualSpec("#FFB4A9", "#1A1110", "#291D1B", "#FFF8F6", CoverFrameStyle.MaterialExpressive, BackdropMode.AccentGradient, 28f, 24f, 0.14f, "#E6BEAC")
+        "expressive" -> ThemeVisualSpec("#D0BCFF", "#141022", "#231B38", "#F7F2FF", CoverFrameStyle.MaterialExpressive, BackdropMode.Kawarp, 30f, 26f, 0.18f, "#F472B6")
+        "spicy-for-ytm" -> ThemeVisualSpec("#FF4D8D", "#120814", "#221126", "#FFF5F8", CoverFrameStyle.NeonGlow, BackdropMode.Kawarp, 20f, 18f, 0.22f, "#FFB703")
+        "spinning-record" -> ThemeVisualSpec("#F59E0B", "#120E09", "#221A11", "#FDF8F0", CoverFrameStyle.VinylDisc, BackdropMode.AccentGradient, 999f, 16f, 0.14f, "#D97706")
+        "recover-theme" -> ThemeVisualSpec("#38BDF8", "#070B12", "#111A26", "#F0F8FF", CoverFrameStyle.FullBleedCard, BackdropMode.CoverFullbleed, 10f, 12f, 0.16f, "#0284C7")
+        "burn" -> ThemeVisualSpec("#FF6D00", "#170904", "#281108", "#FFF6F0", CoverFrameStyle.NeonGlow, BackdropMode.Kawarp, 16f, 14f, 0.20f, "#DC2626")
+        "clarity-theme" -> ThemeVisualSpec("#1DB954", "#08120C", "#112118", "#F2FBF5", CoverFrameStyle.GlassFrame, BackdropMode.AccentGradient, 20f, 18f, 0.16f, "#10B981")
+        "classic" -> ThemeVisualSpec("#FF3048", "#0B0B0D", "#161619", "#F5F5F7", CoverFrameStyle.CinemaFrame, BackdropMode.Solid, 10f, 10f, 0.10f, "#991B1B")
+        "colorful-vocals" -> ThemeVisualSpec("#C084FC", "#0F0A1A", "#1C1330", "#F8F5FF", CoverFrameStyle.NeonGlow, BackdropMode.Kawarp, 22f, 18f, 0.20f, "#38BDF8")
+        "darky" -> ThemeVisualSpec("#FF5C77", "#000000", "#111114", "#F4F4F6", CoverFrameStyle.CinemaFrame, BackdropMode.Solid, 12f, 12f, 0.12f, "#881337")
+        "dynamic-background" -> ThemeVisualSpec("#60A5FA", "#08101C", "#121F33", "#F0F6FF", CoverFrameStyle.GlassFrame, BackdropMode.Kawarp, 22f, 18f, 0.16f, "#A78BFA")
+        "eblp" -> ThemeVisualSpec("#A78BFA", "#0D0B18", "#19152B", "#F6F3FF", CoverFrameStyle.GlassFrame, BackdropMode.Kawarp, 20f, 18f, 0.16f, "#EC4899")
+        "fluent" -> ThemeVisualSpec("#00B4D8", "#0E1621", "#182433", "#F0F7FC", CoverFrameStyle.GlassFrame, BackdropMode.AccentGradient, 8f, 10f, 0.20f, "#0284C7")
+        "glassy-blur" -> ThemeVisualSpec("#7DD3FC", "#09131B", "#142433", "#F0FAFF", CoverFrameStyle.GlassFrame, BackdropMode.Kawarp, 18f, 18f, 0.26f, "#38BDF8")
+        "lucid" -> ThemeVisualSpec("#818CF8", "#0B0E1E", "#161B36", "#F2F4FF", CoverFrameStyle.NeonGlow, BackdropMode.Kawarp, 18f, 18f, 0.22f, "#22D3EE")
+        "lyric-glow" -> ThemeVisualSpec("#67D9FF", "#050A12", "#0E1826", "#EEF9FF", CoverFrameStyle.NeonGlow, BackdropMode.Kawarp, 18f, 16f, 0.24f, "#3B82F6")
+        "minimal" -> ThemeVisualSpec("#E4E4E7", "#000000", "#0D0D0F", "#FFFFFF", CoverFrameStyle.FullBleedCard, BackdropMode.Solid, 6f, 8f, 0.14f, "#52525B")
+        "minimalism-music" -> ThemeVisualSpec("#A1A1AA", "#09090B", "#141417", "#FAFAFA", CoverFrameStyle.CinemaFrame, BackdropMode.Solid, 8f, 8f, 0.12f, "#3F3F46")
+        "modern-player" -> ThemeVisualSpec("#2DD4BF", "#071414", "#102424", "#EFFCF9", CoverFrameStyle.GlassFrame, BackdropMode.AccentGradient, 24f, 20f, 0.18f, "#0D9488")
+        "opacity-based-karaoke" -> ThemeVisualSpec("#F472B6", "#140A12", "#241320", "#FFF5FA", CoverFrameStyle.FullBleedCard, BackdropMode.CoverFullbleed, 16f, 16f, 0.15f, "#DB2777")
+        "spotifont" -> ThemeVisualSpec("#22C55E", "#0A100C", "#142018", "#F0FDF4", CoverFrameStyle.CinemaFrame, BackdropMode.Solid, 8f, 10f, 0.10f, "#15803D")
+        "spotlight" -> ThemeVisualSpec("#FACC15", "#121007", "#211D0E", "#FEFCE8", CoverFrameStyle.NeonGlow, BackdropMode.AccentGradient, 18f, 16f, 0.20f, "#CA8A04")
+        "sustain" -> ThemeVisualSpec("#34D399", "#071410", "#10261E", "#ECFDF5", CoverFrameStyle.GlassFrame, BackdropMode.Kawarp, 20f, 18f, 0.16f, "#059669")
+        "thejosueps-equal-tweaks-id" -> ThemeVisualSpec("#FB7185", "#160A10", "#27131D", "#FFF1F2", CoverFrameStyle.MaterialExpressive, BackdropMode.AccentGradient, 26f, 22f, 0.16f, "#E11D48")
+        "wolfthee-theme-bytm" -> ThemeVisualSpec("#F97316", "#080706", "#171411", "#FFF7ED", CoverFrameStyle.CinemaFrame, BackdropMode.Solid, 6f, 8f, 0.14f, "#EA580C")
+        "youtube-tv-theme" -> ThemeVisualSpec("#FF0033", "#0B0B0D", "#1A1A1E", "#F8F8FA", CoverFrameStyle.CinemaFrame, BackdropMode.CoverStatic, 18f, 14f, 0.14f, "#B91C1C")
+        else -> ThemeVisualSpec("#FF3048", "#0C0A0E", "#17141B")
     }
 
     private fun parseDepthSteps(arr: JsonArray?): List<DepthStep> {
