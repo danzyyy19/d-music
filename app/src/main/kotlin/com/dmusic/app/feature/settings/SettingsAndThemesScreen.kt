@@ -12,7 +12,13 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,6 +51,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Check
@@ -175,6 +182,19 @@ import com.dmusic.app.core.vault.WidgetSurfaceMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private enum class SettingsPage(val title: String) {
+    Root("Setelan"),
+    Appearance("Tampilan & tema"),
+    WidgetAndNotif("Widget & notifikasi"),
+    Audio("Audio & equalizer"),
+    Playback("Pemutaran"),
+    Lyrics("Lirik & terjemahan"),
+    Offline("Offline & penyimpanan"),
+    Connections("Koneksi & sosial"),
+    LanguageAndNetwork("Bahasa & jaringan"),
+    About("Tentang D'Music"),
+}
+
 private enum class ActiveSettingsPicker {
     AppearanceMode,
     LogoStyle,
@@ -194,7 +214,6 @@ private enum class ActiveSettingsPicker {
     Jam,
     Scrobble,
     Notification,
-    Widget,
     Changelog,
 }
 
@@ -302,625 +321,726 @@ fun SettingsAndThemesScreen(
 
     val totalMb = remember(downloads) { downloads.sumOf { it.sizeBytes } / (1024f * 1024f) }
     val previewThemes = remember(themes) { themes.take(10) }
+    var activePage by remember { mutableStateOf(SettingsPage.Root) }
     var discordLoginClearSession by remember { mutableStateOf(false) }
 
-    LazyColumn(
+    BackHandler(enabled = activePage != SettingsPage.Root) {
+        activePage = SettingsPage.Root
+    }
+
+    val discordShort = when {
+        discordState.connected -> discordState.username ?: "Terhubung"
+        discordState.connecting -> "Menghubungkan"
+        discordState.authInvalid -> "Masuk ulang"
+        settings.discordRpcEnabled && !discordState.hasToken -> "Perlu masuk"
+        else -> "Mati"
+    }
+    val proxyLabel = when (settings.proxyMode) {
+        ProxyMode.Custom -> ProxyUrlParser.parse(settings.proxyCustomUrl)?.redactedDisplay() ?: "Kustom"
+        else -> settings.proxyMode.label
+    }
+
+    AnimatedContent(
+        targetState = activePage,
+        transitionSpec = { fadeIn(tween(170)) togetherWith fadeOut(tween(130)) },
+        label = "settings_page_nav",
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp, start = 16.dp, end = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        // Header
-        item(key = "header", contentType = "header") {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = strings.settings,
-                        color = visuals.text,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "D'Music v$currentVersion · ${visuals.preset.name}",
-                        color = visuals.textDim,
-                        fontSize = 12.sp,
-                    )
-                }
-                AppBrandLogo(style = settings.logoStyle, size = 36.dp, accent = visuals.accent)
-            }
-        }
-
-        // 1. Account
-        item(key = "account", contentType = "group") {
-            SettingsGroup(title = "Akun") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+    ) { page ->
+        when (page) {
+            SettingsPage.Root -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(visuals.text.copy(alpha = 0.08f))
-                            .border(0.8.dp, visuals.text.copy(alpha = 0.10f), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val initial = session?.accountName?.firstOrNull()?.uppercaseChar()?.toString()
-                        if (initial != null) {
-                            Text(initial, color = visuals.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        } else {
-                            Icon(Icons.Rounded.AccountCircle, null, tint = visuals.textDim, modifier = Modifier.size(22.dp))
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    // Quiet native title header matching Home / Explore / Library
+                    item(key = "root_header") {
                         Text(
-                            text = session?.accountName ?: "Belum masuk",
+                            text = strings.settings,
                             color = visuals.text,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                         )
-                        Text(
-                            text = if (session != null) {
-                                buildString {
-                                    session.accountHandle?.let { append("$it · ") }
-                                    append(if (session.isPremium) "YouTube Premium" else "YouTube Music")
+                    }
+
+                    // Clean borderless Account row (no shouting CTA box)
+                    item(key = "root_account") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (session != null) onOpenChannelSwitcher() else onOpenGoogleSignIn()
                                 }
-                            } else "Sinkron playlist & audio 256 kbps",
-                            color = visuals.textDim,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    if (session != null) {
-                        DMusicSecondaryButton(
-                            text = strings.signOut,
-                            onClick = onSignOut,
-                            textColor = Color(0xFFFF8A80),
-                            modifier = Modifier.height(36.dp),
-                        )
-                    } else {
-                        DMusicPrimaryButton(
-                            text = "Masuk",
-                            onClick = onOpenGoogleSignIn,
-                            modifier = Modifier.height(36.dp),
-                        )
-                    }
-                }
-                if (session != null) {
-                    GroupDivider()
-                    NavRow(
-                        icon = Icons.Rounded.SwapHoriz,
-                        title = "Ganti channel akun",
-                        value = session.accountHandle ?: session.accountName ?: "Utama",
-                    ) {
-                        onOpenChannelSwitcher()
-                    }
-                }
-                if (!authMessage.isNullOrBlank()) {
-                    GroupDivider()
-                    Text(
-                        text = authMessage,
-                        color = visuals.textDim,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    )
-                }
-            }
-        }
-
-        // 1b. Quick 2x2 Studio Shortcuts (Theme, Widget, Notification, Equalizer)
-        item(key = "quick_studios", contentType = "studios") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    SettingsStudioTile(
-                        icon = Icons.Rounded.Palette,
-                        title = "Tema & Warna",
-                        value = visuals.preset.name,
-                        accentDot = visuals.accent,
-                        onClick = onOpenThemeGallery,
-                        modifier = Modifier.weight(1f),
-                    )
-                    SettingsStudioTile(
-                        icon = Icons.Rounded.Widgets,
-                        title = "Widget Utama",
-                        value = "${settings.widgetStylePreset.label} · ${settings.widgetStylePreset.sizeHint}",
-                        onClick = { activePicker = ActiveSettingsPicker.Widget },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    SettingsStudioTile(
-                        icon = Icons.Rounded.Notifications,
-                        title = "Notifikasi Media",
-                        value = settings.notifArtStyle.label,
-                        onClick = { activePicker = ActiveSettingsPicker.Notification },
-                        modifier = Modifier.weight(1f),
-                    )
-                    SettingsStudioTile(
-                        icon = Icons.Rounded.Equalizer,
-                        title = "10-Band Equalizer",
-                        value = if (settings.eqEnabled) settings.eqPresetName else "Nonaktif",
-                        accentDot = if (settings.eqEnabled) visuals.accent else null,
-                        onClick = { activePicker = ActiveSettingsPicker.Equalizer },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-
-        // 2. Theme Carousel + Appearance Group
-        item(key = "appearance", contentType = "appearance") {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Tema (${themes.size})", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text(
-                        text = "Lihat semua",
-                        color = visuals.accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable(onClick = onOpenThemeGallery)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(previewThemes, key = { it.id }, contentType = { "theme_card" }) { theme ->
-                        ThemePresetCard(
-                            preset = theme,
-                            selected = theme.id == settings.themeId,
-                            hasCoverAsset = availableCovers.contains(theme.id),
-                            onClick = { onSelectTheme(theme.id) },
-                            modifier = Modifier.width(140.dp),
-                        )
-                    }
-                }
-
-                SettingsGroup(title = "Tampilan & personalisasi") {
-                    NavRow(Icons.Rounded.Widgets, "Widget layar utama", settings.widgetStylePreset.label) {
-                        activePicker = ActiveSettingsPicker.Widget
-                    }
-                    GroupDivider()
-                    NavRow(Icons.Rounded.Palette, "Mode tampilan", settings.appearanceMode.label) {
-                        activePicker = ActiveSettingsPicker.AppearanceMode
-                    }
-                    GroupDivider()
-                    NavRow(Icons.Rounded.FontDownload, "Font sistem & aplikasi", settings.appFontChoice.label) {
-                        activePicker = ActiveSettingsPicker.AppFont
-                    }
-                    GroupDivider()
-                    NavRow(Icons.Rounded.Tune, "Gaya logo", settings.logoStyle.label) {
-                        activePicker = ActiveSettingsPicker.LogoStyle
-                    }
-                    GroupDivider()
-                    NavRow(Icons.Rounded.Image, "Banner beranda", settings.bannerStyle.label) {
-                        activePicker = ActiveSettingsPicker.BannerStyle
-                    }
-                    GroupDivider()
-                    NavRow(Icons.Rounded.Waves, "Gaya wave seekbar", settings.seekbarStyle.label) {
-                        activePicker = ActiveSettingsPicker.SeekbarStyle
-                    }
-                    GroupDivider()
-                    NavRow(Icons.Rounded.GraphicEq, "Visualizer musik", settings.visualizerStyle.label) {
-                        activePicker = ActiveSettingsPicker.VisualizerStyle
-                    }
-                    GroupDivider()
-                    SwitchRow("Aksen dinamis album", "Ambil warna utama dari sampul lagu", settings.dynamicAlbumAccent, onSetDynamicAccent)
-                    GroupDivider()
-                    SwitchRow("Latar animasi dinamis", "Efek latar bergerak di Now Playing", settings.animatedBackdrop, onSetAnimatedBackdrop)
-                }
-            }
-        }
-
-        // 3. Language
-        item(key = "language", contentType = "group") {
-            SettingsGroup(title = "Bahasa & wilayah") {
-                NavRow(Icons.Rounded.Language, "Bahasa aplikasi", settings.appLanguage.label) {
-                    activePicker = ActiveSettingsPicker.AppLanguage
-                }
-            }
-        }
-
-        // 4. Lyrics & Translation
-        item(key = "lyrics", contentType = "group") {
-            SettingsGroup(title = "Lirik & karaoke") {
-                NavRow(Icons.Rounded.Lyrics, "Model tampilan lirik", settings.lyricDisplayMode.label) {
-                    activePicker = ActiveSettingsPicker.LyricMode
-                }
-                GroupDivider()
-                NavRow(Icons.Rounded.FontDownload, "Font lirik", settings.lyricFontChoice.label) {
-                    activePicker = ActiveSettingsPicker.LyricFont
-                }
-                GroupDivider()
-                NavRow(Icons.Rounded.FormatBold, "Ketebalan lirik", settings.lyricWeightChoice.label) {
-                    activePicker = ActiveSettingsPicker.LyricWeight
-                }
-                GroupDivider()
-                NavRow(Icons.Rounded.FormatAlignCenter, "Perataan lirik", settings.lyricAlignChoice.label) {
-                    activePicker = ActiveSettingsPicker.LyricAlign
-                }
-                GroupDivider()
-                SliderRow(
-                    label = "Ukuran teks lirik",
-                    valueText = "${(settings.lyricFontScale * 100).toInt()}%",
-                    value = settings.lyricFontScale,
-                    range = 0.75f..1.45f,
-                    onValueChange = onSetLyricFontScale,
-                )
-                GroupDivider()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column {
-                        Text("Geser waktu lirik", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            text = if (settings.lyricOffsetMs == 0) "Tepat (0 ms)" else "%+d ms".format(settings.lyricOffsetMs),
-                            color = visuals.textDim,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(-250 to "-0.25s", 0 to "0", 250 to "+0.25s").forEach { (delta, lbl) ->
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(visuals.text.copy(alpha = 0.06f))
-                                    .border(0.8.dp, visuals.text.copy(alpha = 0.09f), RoundedCornerShape(9.dp))
-                                    .clickable { onSetLyricOffsetMs(if (delta == 0) 0 else settings.lyricOffsetMs + delta) }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(visuals.text.copy(alpha = 0.08f)),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Text(lbl, color = visuals.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                val initial = session?.accountName?.firstOrNull()?.uppercaseChar()?.toString()
+                                if (initial != null) {
+                                    Text(initial, color = visuals.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                                } else {
+                                    Icon(Icons.Rounded.AccountCircle, null, tint = visuals.textDim, modifier = Modifier.size(24.dp))
+                                }
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = session?.accountName ?: "Masuk ke YouTube Music",
+                                    color = visuals.text,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (session != null) {
+                                        buildString {
+                                            session.accountHandle?.let { append("$it · ") }
+                                            append(if (session.isPremium) "YouTube Premium" else "Akun Google")
+                                        }
+                                    } else "Sinkron playlist, favorit & audio 256 kbps",
+                                    color = visuals.textDim,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (session != null) {
+                                Text(
+                                    text = strings.signOut,
+                                    color = Color(0xFFFF8A80),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(onClick = onSignOut)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                )
+                            } else {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    null,
+                                    tint = visuals.textFaint,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        if (!authMessage.isNullOrBlank()) {
+                            Text(
+                                text = authMessage,
+                                color = visuals.textDim,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(start = 78.dp, end = 20.dp, bottom = 8.dp),
+                            )
+                        }
+                        FlatDivider()
+                    }
+
+                    // 9 calm, borderless, perfectly aligned category rows
+                    item(key = "cat_appearance") {
+                        HubCategoryRow(
+                            icon = Icons.Rounded.Palette,
+                            title = "Tampilan & tema",
+                            subtitle = "${visuals.preset.name} · ${settings.appearanceMode.label}",
+                            onClick = { activePage = SettingsPage.Appearance },
+                        )
+                    }
+                    item(key = "cat_widget_notif") {
+                        HubCategoryRow(
+                            icon = Icons.Rounded.Widgets,
+                            title = "Widget & notifikasi",
+                            subtitle = "${settings.widgetStylePreset.label} · ${settings.notifArtStyle.label}",
+                            onClick = { activePage = SettingsPage.WidgetAndNotif },
+                        )
+                    }
+                    item(key = "cat_audio") {
+                        HubCategoryRow(
+                            icon = Icons.Rounded.Equalizer,
+                            title = "Audio & equalizer",
+                            subtitle = buildString {
+                                append(if (settings.eqEnabled) "EQ ${settings.eqPresetName}" else "Equalizer mati")
+                                if (settings.hifiEnhancer) append(" · Hi-Fi")
+                                if (settings.crossfadeSec > 0) append(" · Crossfade ${settings.crossfadeSec}d")
+                            },
+                            onClick = { activePage = SettingsPage.Audio },
+                        )
+                    }
+                    item(key = "cat_playback") {
+                        HubCategoryRow(
+                            icon = Icons.Rounded.PlayArrow,
+                            title = "Pemutaran",
+                            subtitle = buildString {
+                                append(if (settings.autoplayRadio) "Autoplay aktif" else "Autoplay mati")
+                                if (settings.sponsorBlockEnabled) append(" · SponsorBlock")
+                            },
+                            onClick = { activePage = SettingsPage.Playback },
+                        )
+                    }
+                    item(key = "cat_lyrics") {
+                        HubCategoryRow(
+                            icon = Icons.Rounded.Lyrics,
+                            title = "Lirik & terjemahan",
+                            subtitle = buildString {
+                                append(settings.lyricDisplayMode.label)
+                                if (settings.showTranslation) {
+                                    append(" · ${TranslationLanguages.shortCode(settings.translationTargetLang)}")
+                                }
+                            },
+                            onClick = { activePage = SettingsPage.Lyrics },
+                        )
+                    }
+                    item(key = "cat_offline") {
+                        HubCategoryRow(
+                            icon = Icons.Rounded.CloudOff,
+                            title = "Offline & penyimpanan",
+                            subtitle = "${downloads.size} lagu · ${"%.1f".format(totalMb)} MB${if (settings.offlineMode) " · Offline" else ""}",
+                            onClick = { activePage = SettingsPage.Offline },
+                        )
+                    }
+                    item(key = "cat_connections") {
+                        HubCategoryRow(
+                            icon = Icons.Rounded.Forum,
+                            title = "Koneksi & sosial",
+                            subtitle = "Discord $discordShort · Jam · Shazam",
+                            onClick = { activePage = SettingsPage.Connections },
+                        )
+                    }
+                    item(key = "cat_network") {
+                        HubCategoryRow(
+                            icon = Icons.Rounded.Language,
+                            title = "Bahasa & jaringan",
+                            subtitle = "${settings.appLanguage.label} · Proxy $proxyLabel",
+                            onClick = { activePage = SettingsPage.LanguageAndNetwork },
+                        )
+                    }
+                    item(key = "cat_about") {
+                        HubCategoryRow(
+                            icon = Icons.Rounded.Info,
+                            title = "Tentang D'Music",
+                            subtitle = if (updateState.available != null) {
+                                "Pembaruan ${updateState.available.tagName} tersedia"
+                            } else {
+                                "Versi $currentVersion"
+                            },
+                            highlightSubtitle = updateState.available != null,
+                            onClick = { activePage = SettingsPage.About },
+                        )
+                    }
+                }
+            }
+
+            SettingsPage.Appearance -> {
+                SettingsSubPageScaffold(
+                    title = page.title,
+                    onBack = { activePage = SettingsPage.Root },
+                ) {
+                    item(key = "theme_strip_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Tema (${themes.size})", color = visuals.textDim, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = "Lihat semua",
+                                color = visuals.accent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(onClick = onOpenThemeGallery)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(previewThemes, key = { it.id }, contentType = { "theme_card" }) { theme ->
+                                ThemePresetCard(
+                                    preset = theme,
+                                    selected = theme.id == settings.themeId,
+                                    hasCoverAsset = availableCovers.contains(theme.id),
+                                    onClick = { onSelectTheme(theme.id) },
+                                    modifier = Modifier.width(136.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        FlatDivider()
+                    }
+                    item(key = "app_mode") {
+                        FlatNavRow("Mode tampilan", settings.appearanceMode.label) {
+                            activePicker = ActiveSettingsPicker.AppearanceMode
+                        }
+                    }
+                    item(key = "app_font") {
+                        FlatNavRow("Font aplikasi", settings.appFontChoice.label) {
+                            activePicker = ActiveSettingsPicker.AppFont
+                        }
+                    }
+                    item(key = "app_logo") {
+                        FlatNavRow("Gaya logo", settings.logoStyle.label) {
+                            activePicker = ActiveSettingsPicker.LogoStyle
+                        }
+                    }
+                    item(key = "app_banner") {
+                        FlatNavRow("Banner beranda", settings.bannerStyle.label) {
+                            activePicker = ActiveSettingsPicker.BannerStyle
+                        }
+                    }
+                    item(key = "app_seekbar") {
+                        FlatNavRow("Gaya wave seekbar", settings.seekbarStyle.label) {
+                            activePicker = ActiveSettingsPicker.SeekbarStyle
+                        }
+                    }
+                    item(key = "app_viz") {
+                        FlatNavRow("Visualizer musik", settings.visualizerStyle.label) {
+                            activePicker = ActiveSettingsPicker.VisualizerStyle
+                        }
+                    }
+                    item(key = "app_div") { FlatDivider() }
+                    item(key = "app_dyn_accent") {
+                        FlatSwitchRow("Aksen dinamis album", "Ambil warna utama dari sampul lagu", settings.dynamicAlbumAccent, onSetDynamicAccent)
+                    }
+                    item(key = "app_backdrop") {
+                        FlatSwitchRow("Latar animasi dinamis", "Efek latar bergerak di Now Playing", settings.animatedBackdrop, onSetAnimatedBackdrop)
+                    }
+                }
+            }
+
+            SettingsPage.WidgetAndNotif -> {
+                SettingsSubPageScaffold(
+                    title = page.title,
+                    onBack = { activePage = SettingsPage.Root },
+                ) {
+                    item(key = "sec_widget") {
+                        SubSectionTitle("Widget layar utama")
+                        WidgetStudioSection(
+                            settings = settings,
+                            currentTrack = currentTrack,
+                            onSetStyle = onSetWidgetStylePreset,
+                            onSetSurface = onSetWidgetSurfaceMode,
+                            onSetCorner = onSetWidgetCornerStyle,
+                            onSetShowFavorite = onSetWidgetShowFavorite,
+                            onPinWidget = onPinHomeWidget,
+                        )
+                        Spacer(Modifier.height(18.dp))
+                        FlatDivider()
+                    }
+                    item(key = "sec_notif") {
+                        SubSectionTitle("Notifikasi media")
+                        FlatNavRow(
+                            title = "Sampul & tombol",
+                            value = settings.notifArtStyle.label,
+                            subtitle = "Kiri: ${settings.notifActionLeft.label} · Kanan: ${settings.notifActionRight.label}",
+                        ) {
+                            activePicker = ActiveSettingsPicker.Notification
+                        }
+                    }
+                }
+            }
+
+            SettingsPage.Audio -> {
+                SettingsSubPageScaffold(
+                    title = page.title,
+                    onBack = { activePage = SettingsPage.Root },
+                ) {
+                    item(key = "aud_eq") {
+                        FlatNavRow(
+                            title = "10-Band Equalizer",
+                            value = if (settings.eqEnabled) settings.eqPresetName else "Mati",
+                            subtitle = "Atur frekuensi bass, vokal, dan treble secara real-time",
+                        ) {
+                            activePicker = ActiveSettingsPicker.Equalizer
+                        }
+                    }
+                    item(key = "aud_hifi") {
+                        FlatSwitchRow(
+                            "Studio Hi-Fi Enhancer",
+                            "DSP kejernihan 48kHz + soft-limiter anti-distorsi",
+                            settings.hifiEnhancer,
+                            onSetHifiEnhancer,
+                        )
+                    }
+                    item(key = "aud_crossfade") {
+                        FlatSliderRow(
+                            label = "Crossfade antar lagu",
+                            valueText = if (settings.crossfadeSec == 0) "Mati" else "${settings.crossfadeSec} detik",
+                            value = settings.crossfadeSec.toFloat(),
+                            range = 0f..12f,
+                            steps = 11,
+                            onValueChange = { onSetCrossfadeSec(it.toInt()) },
+                        )
+                    }
+                    item(key = "aud_div") { FlatDivider() }
+                    item(key = "aud_hq") {
+                        FlatSwitchRow("Prioritas 256 kbps Premium", "Audio bitrate tinggi untuk akun YouTube Premium", settings.highQualityPremium, onSetHighQuality)
+                    }
+                    item(key = "aud_norm") {
+                        FlatSwitchRow("Normalisasi volume", "Setarakan kenyaringan ke -14 LUFS", settings.volumeNormalization, onSetNormalization)
+                    }
+                    item(key = "aud_silence") {
+                        FlatSwitchRow("Lewati keheningan", "Potong jeda sunyi otomatis di awal dan akhir lagu", settings.skipSilence, onSetSkipSilence)
+                    }
+                }
+            }
+
+            SettingsPage.Playback -> {
+                SettingsSubPageScaffold(
+                    title = page.title,
+                    onBack = { activePage = SettingsPage.Root },
+                ) {
+                    item(key = "pb_stop") {
+                        FlatSwitchRow("Berhenti saat aplikasi ditutup", "Hentikan musik & notifikasi saat aplikasi di-swipe tutup", settings.stopOnAppClose, onSetStopOnAppClose)
+                    }
+                    item(key = "pb_auto") {
+                        FlatSwitchRow("Autoplay radio", "Tambahkan lagu serupa secara otomatis saat antrean habis", settings.autoplayRadio, onSetAutoplayRadio)
+                    }
+                    item(key = "pb_studio") {
+                        FlatSwitchRow("Audio studio otomatis", "Utamakan audio studio resmi saat memutar lagu dari video musik", settings.preferStudioAudio, onSetPreferStudioAudio)
+                    }
+                    item(key = "pb_div") { FlatDivider() }
+                    item(key = "pb_heatmap") {
+                        FlatSwitchRow("Heatmap seekbar", "Tampilkan grafik bagian paling sering diputar di atas seekbar", settings.showSeekbarHeatmap, onSetShowSeekbarHeatmap)
+                    }
+                    item(key = "pb_sb") {
+                        FlatSwitchRow("SponsorBlock", "Lewati intro non-musik & segmen sponsor otomatis", settings.sponsorBlockEnabled, onSetSponsorBlock)
+                    }
+                    item(key = "pb_explicit") {
+                        FlatSwitchRow("Sembunyikan lagu eksplisit", "Filter lagu bertanda Explicit di Beranda", settings.hideExplicit, onSetHideExplicit)
+                    }
+                    item(key = "pb_screen") {
+                        FlatSwitchRow("Layar tetap menyala", "Jangan matikan layar saat karaoke aktif", settings.keepScreenOn, onSetKeepScreenOn)
+                    }
+                }
+            }
+
+            SettingsPage.Lyrics -> {
+                SettingsSubPageScaffold(
+                    title = page.title,
+                    onBack = { activePage = SettingsPage.Root },
+                ) {
+                    item(key = "lyr_mode") {
+                        FlatNavRow("Model tampilan lirik", settings.lyricDisplayMode.label) {
+                            activePicker = ActiveSettingsPicker.LyricMode
+                        }
+                    }
+                    item(key = "lyr_font") {
+                        FlatNavRow("Font lirik", settings.lyricFontChoice.label) {
+                            activePicker = ActiveSettingsPicker.LyricFont
+                        }
+                    }
+                    item(key = "lyr_weight") {
+                        FlatNavRow("Ketebalan lirik", settings.lyricWeightChoice.label) {
+                            activePicker = ActiveSettingsPicker.LyricWeight
+                        }
+                    }
+                    item(key = "lyr_align") {
+                        FlatNavRow("Perataan lirik", settings.lyricAlignChoice.label) {
+                            activePicker = ActiveSettingsPicker.LyricAlign
+                        }
+                    }
+                    item(key = "lyr_scale") {
+                        FlatSliderRow(
+                            label = "Ukuran teks lirik",
+                            valueText = "${(settings.lyricFontScale * 100).toInt()}%",
+                            value = settings.lyricFontScale,
+                            range = 0.75f..1.45f,
+                            onValueChange = onSetLyricFontScale,
+                        )
+                    }
+                    item(key = "lyr_offset") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("Geser waktu lirik", color = visuals.text, fontSize = 15.sp, fontWeight = FontWeight.Normal)
+                                Text(
+                                    text = if (settings.lyricOffsetMs == 0) "Tepat (0 ms)" else "%+d ms".format(settings.lyricOffsetMs),
+                                    color = visuals.textDim,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(-250 to "-0.25s", 0 to "0", 250 to "+0.25s").forEach { (delta, lbl) ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(visuals.text.copy(alpha = 0.07f))
+                                            .clickable { onSetLyricOffsetMs(if (delta == 0) 0 else settings.lyricOffsetMs + delta) }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(lbl, color = visuals.text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                }
                             }
                         }
                     }
-                }
-                GroupDivider()
-                SwitchRow("Romanisasi (Romaji / Pinyin / KR)", "Tampilkan bacaan latin di bawah lirik", settings.showRomanization, onSetShowRomanization)
-                GroupDivider()
-                SwitchRow("Karaoke wave di Romanji", "Animasi sapuan sinkron pada teks Romanji", settings.karaokeRomanization, onSetKaraokeRomanization)
-                GroupDivider()
-                SwitchRow("Terjemahan otomatis", "Terjemahkan lirik bahasa asing per baris", settings.showTranslation, onSetShowTranslation)
-                GroupDivider()
-                NavRow(
-                    icon = Icons.Rounded.Translate,
-                    title = "Bahasa terjemahan",
-                    value = TranslationLanguages.shortCode(settings.translationTargetLang),
-                ) {
-                    activePicker = ActiveSettingsPicker.TranslationLang
+                    item(key = "lyr_div") { FlatDivider() }
+                    item(key = "lyr_roman") {
+                        FlatSwitchRow("Romanisasi (Romaji / Pinyin / KR)", "Tampilkan bacaan latin di bawah lirik", settings.showRomanization, onSetShowRomanization)
+                    }
+                    item(key = "lyr_kroman") {
+                        FlatSwitchRow("Karaoke wave di Romanji", "Animasi sapuan sinkron pada teks Romanji", settings.karaokeRomanization, onSetKaraokeRomanization)
+                    }
+                    item(key = "lyr_trans") {
+                        FlatSwitchRow("Terjemahan otomatis", "Terjemahkan lirik bahasa asing per baris", settings.showTranslation, onSetShowTranslation)
+                    }
+                    item(key = "lyr_lang") {
+                        FlatNavRow("Bahasa terjemahan", TranslationLanguages.shortCode(settings.translationTargetLang)) {
+                            activePicker = ActiveSettingsPicker.TranslationLang
+                        }
+                    }
                 }
             }
-        }
 
-        // 5. Audio & Equalizer
-        item(key = "audio", contentType = "group") {
-            SettingsGroup(title = "Audio & equalizer") {
-                NavRow(
-                    icon = Icons.Rounded.Equalizer,
-                    title = "10-Band Equalizer",
-                    value = if (settings.eqEnabled) settings.eqPresetName else "Mati",
+            SettingsPage.Offline -> {
+                SettingsSubPageScaffold(
+                    title = page.title,
+                    onBack = { activePage = SettingsPage.Root },
                 ) {
-                    activePicker = ActiveSettingsPicker.Equalizer
-                }
-                GroupDivider()
-                SwitchRow(
-                    "Studio Hi-Fi Enhancer",
-                    "DSP kejernihan 48kHz + soft-limiter anti-distorsi (gratis tanpa Premium)",
-                    settings.hifiEnhancer,
-                    onSetHifiEnhancer,
-                )
-                GroupDivider()
-                SliderRow(
-                    label = "Crossfade antar lagu",
-                    valueText = if (settings.crossfadeSec == 0) "Mati" else "${settings.crossfadeSec} detik",
-                    value = settings.crossfadeSec.toFloat(),
-                    range = 0f..12f,
-                    steps = 11,
-                    onValueChange = { onSetCrossfadeSec(it.toInt()) },
-                )
-                GroupDivider()
-                SwitchRow("Prioritas 256 kbps Premium", "Audio bitrate tinggi khusus akun YouTube Premium", settings.highQualityPremium, onSetHighQuality)
-                GroupDivider()
-                SwitchRow("Normalisasi volume", "Setarakan kenyaringan ke -14 LUFS", settings.volumeNormalization, onSetNormalization)
-                GroupDivider()
-                SwitchRow("Lewati keheningan", "Potong jeda sunyi otomatis", settings.skipSilence, onSetSkipSilence)
-            }
-        }
-
-        // 6. Playback & Media Notification
-        item(key = "playback", contentType = "group") {
-            SettingsGroup(title = "Pemutaran & notifikasi") {
-                NavRow(
-                    icon = Icons.Rounded.Notifications,
-                    title = "Notifikasi media",
-                    value = settings.notifArtStyle.label,
-                ) {
-                    activePicker = ActiveSettingsPicker.Notification
-                }
-                GroupDivider()
-                SwitchRow("Berhenti saat aplikasi ditutup", "Hentikan musik & notifikasi saat aplikasi di-swipe tutup", settings.stopOnAppClose, onSetStopOnAppClose)
-                GroupDivider()
-                SwitchRow("Autoplay radio", "Tambahkan lagu serupa saat antrean habis", settings.autoplayRadio, onSetAutoplayRadio)
-                GroupDivider()
-                SwitchRow("Audio studio otomatis", "Utamakan audio studio resmi saat memutar lagu dari video musik", settings.preferStudioAudio, onSetPreferStudioAudio)
-                GroupDivider()
-                SwitchRow("Heatmap seekbar", "Tampilkan grafik bagian paling sering diputar di atas seekbar", settings.showSeekbarHeatmap, onSetShowSeekbarHeatmap)
-                GroupDivider()
-                SwitchRow("SponsorBlock", "Lewati intro non-musik & segmen sponsor", settings.sponsorBlockEnabled, onSetSponsorBlock)
-                GroupDivider()
-                SwitchRow("Sembunyikan lagu eksplisit", "Filter lagu bertanda Explicit di Beranda", settings.hideExplicit, onSetHideExplicit)
-                GroupDivider()
-                SwitchRow("Layar tetap menyala", "Jangan matikan layar saat karaoke aktif", settings.keepScreenOn, onSetKeepScreenOn)
-            }
-        }
-
-        // 7. Offline & Storage
-        item(key = "offline", contentType = "group") {
-            SettingsGroup(title = "Offline & penyimpanan") {
-                SwitchRow("Mode offline", "Putar lagu & lirik lokal tanpa internet", settings.offlineMode, onSetOfflineMode)
-                GroupDivider()
-                SwitchRow("Unduh format .opus", "Mati = .m4a (AAC), Aktif = .opus (lebih hemat)", settings.downloadOpus, onSetDownloadOpus)
-                GroupDivider()
-                NavRow(
-                    icon = Icons.Rounded.FolderOpen,
-                    title = "Folder hasil unduhan",
-                    value = settings.downloadFolderLabel,
-                ) {
-                    onPickDownloadFolder()
-                }
-                if (settings.downloadFolderUri.isNotBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        Text(
-                            text = "Kembalikan ke Music/D'Music",
-                            color = visuals.accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
+                    item(key = "off_mode") {
+                        FlatSwitchRow("Mode offline", "Putar lagu & lirik lokal tanpa internet", settings.offlineMode, onSetOfflineMode)
+                    }
+                    item(key = "off_opus") {
+                        FlatSwitchRow("Unduh format .opus", "Mati = .m4a (AAC), Aktif = .opus lebih hemat ruang", settings.downloadOpus, onSetDownloadOpus)
+                    }
+                    item(key = "off_folder") {
+                        FlatNavRow("Folder hasil unduhan", settings.downloadFolderLabel) {
+                            onPickDownloadFolder()
+                        }
+                        if (settings.downloadFolderUri.isNotBlank()) {
+                            Text(
+                                text = "Kembalikan ke Music/D'Music",
+                                color = visuals.accent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                                    .clickable(onClick = onResetDownloadFolder),
+                            )
+                        }
+                    }
+                    item(key = "off_div") { FlatDivider() }
+                    item(key = "off_usage") {
+                        Column(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onResetDownloadFolder)
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text("Penyimpanan musik offline", color = visuals.text, fontSize = 15.sp)
+                            Text(
+                                "${downloads.size} lagu · ${"%.1f".format(totalMb)} MB di ${settings.downloadFolderLabel}",
+                                color = visuals.textDim,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                    item(key = "off_clear") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onClearHistory)
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Hapus riwayat & statistik putar", color = Color(0xFFFF8A80), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+
+            SettingsPage.Connections -> {
+                SettingsSubPageScaffold(
+                    title = page.title,
+                    onBack = { activePage = SettingsPage.Root },
+                ) {
+                    item(key = "con_discord") {
+                        FlatNavRow(
+                            title = "Discord Rich Presence",
+                            value = discordShort,
+                            subtitle = discordState.statusMessage,
+                        ) {
+                            activePicker = ActiveSettingsPicker.DiscordRpc
+                        }
+                    }
+                    item(key = "con_jam") {
+                        FlatNavRow(
+                            title = "Listen Together (Jam)",
+                            value = if (jamState.connected) "Room ${jamState.roomCode}" else "Tidak aktif",
+                            subtitle = "Dengarkan musik bareng teman secara sinkron",
+                        ) {
+                            activePicker = ActiveSettingsPicker.Jam
+                        }
+                    }
+                    item(key = "con_scrobble") {
+                        FlatNavRow(
+                            title = "ListenBrainz & Last.fm",
+                            value = if (settings.listenBrainzToken.isNotBlank() || settings.lastFmSessionKey.isNotBlank()) "Terhubung" else "Atur",
+                            subtitle = "Catat riwayat dengar otomatis ke profil scrobble",
+                        ) {
+                            activePicker = ActiveSettingsPicker.Scrobble
+                        }
+                    }
+                    item(key = "con_div") { FlatDivider() }
+                    item(key = "con_spotify") {
+                        FlatNavRow(
+                            title = "Transfer dari Spotify",
+                            value = "Impor",
+                            subtitle = "Pindahkan playlist atau tautan lagu Spotify",
+                        ) {
+                            onOpenSpotifyTransfer()
+                        }
+                    }
+                    item(key = "con_shazam") {
+                        FlatNavRow(
+                            title = "Kenali lagu (Mikrofon)",
+                            value = "Shazam",
+                            subtitle = "Cari judul lagu dari suara di sekitar",
+                        ) {
+                            onOpenSongRecognition()
+                        }
+                    }
+                }
+            }
+
+            SettingsPage.LanguageAndNetwork -> {
+                SettingsSubPageScaffold(
+                    title = page.title,
+                    onBack = { activePage = SettingsPage.Root },
+                ) {
+                    item(key = "net_lang") {
+                        FlatNavRow("Bahasa aplikasi", settings.appLanguage.label) {
+                            activePicker = ActiveSettingsPicker.AppLanguage
+                        }
+                    }
+                    item(key = "net_div") { FlatDivider() }
+                    item(key = "net_proxy") {
+                        FlatNavRow("Proxy jaringan", proxyLabel, subtitle = "Atur proxy HTTP/SOCKS untuk jaringan terbatas") {
+                            onOpenProxySettings()
+                        }
+                    }
+                    item(key = "net_hls") {
+                        FlatSwitchRow(
+                            "Backup Stream (HLS / VPN)",
+                            "Gunakan segmen HLS jika jaringan membatasi stream progresif",
+                            settings.backupStreamHls,
+                            onSetBackupStreamHls,
                         )
                     }
                 }
-                GroupDivider()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+            }
+
+            SettingsPage.About -> {
+                SettingsSubPageScaffold(
+                    title = page.title,
+                    onBack = { activePage = SettingsPage.Root },
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Penyimpanan musik offline", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text("${downloads.size} lagu · ${"%.1f".format(totalMb)} MB (${settings.downloadFolderLabel})", color = visuals.textDim, fontSize = 12.sp)
+                    item(key = "abt_brand") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            AppBrandLogo(style = settings.logoStyle, size = 44.dp, accent = visuals.accent)
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("D'Music", color = visuals.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Versi $currentVersion · GPL-3.0", color = visuals.textDim, fontSize = 13.sp)
+                            }
+                        }
+                        FlatDivider()
                     }
-                    Icon(Icons.Rounded.CloudOff, null, tint = visuals.textFaint, modifier = Modifier.size(18.dp))
+                    item(key = "abt_autocheck") {
+                        FlatSwitchRow(
+                            "Periksa pembaruan otomatis",
+                            "Cek rilis terbaru dari GitHub saat aplikasi dibuka",
+                            settings.autoCheckUpdates,
+                            onSetAutoCheckUpdates,
+                        )
+                    }
+                    item(key = "abt_check") {
+                        FlatNavRow(
+                            title = if (updateState.available != null) "Unduh pembaruan ${updateState.available.tagName}" else "Periksa pembaruan sekarang",
+                            value = when {
+                                updateState.checking -> "Memeriksa..."
+                                updateState.downloading -> "${(updateState.downloadProgress * 100).toInt()}%"
+                                updateState.available != null -> "Tersedia"
+                                else -> "v$currentVersion"
+                            },
+                        ) {
+                            if (updateState.available != null) onDownloadUpdate() else onCheckForUpdate()
+                        }
+                        if (updateState.downloading) {
+                            LinearProgressIndicator(
+                                progress = { updateState.downloadProgress },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp).height(3.dp).clip(CircleShape),
+                                color = visuals.accent,
+                                trackColor = visuals.text.copy(alpha = 0.12f),
+                            )
+                        }
+                        if (!updateState.statusMessage.isNullOrBlank()) {
+                            Text(
+                                text = updateState.statusMessage,
+                                color = visuals.textDim,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    item(key = "abt_div") { FlatDivider() }
+                    item(key = "abt_changelog") {
+                        FlatNavRow("Ringkasan pembaruan lokal", "Changelog") {
+                            activePicker = ActiveSettingsPicker.Changelog
+                        }
+                    }
+                    item(key = "abt_github") {
+                        FlatNavRow("Catatan rilis di GitHub", "github.com") {
+                            openUrl(updateState.latestKnown?.htmlUrl ?: AppUpdater.RELEASES_PAGE)
+                        }
+                    }
+                    item(key = "abt_saweria") {
+                        FlatNavRow("Dukung developer", "saweria.co/danzyyy19") {
+                            openUrl("https://saweria.co/danzyyy19")
+                        }
+                    }
+                    item(key = "abt_footer") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text("Copyright © 2026 danzyyy", color = visuals.textFaint, fontSize = 12.sp)
+                            Text(
+                                "Klien open-source independen. Tidak berafiliasi dengan Google LLC atau YouTube.",
+                                color = visuals.textFaint,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                    }
                 }
-                GroupDivider()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onClearHistory)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.DeleteOutline, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("Hapus riwayat & statistik putar", color = visuals.accent, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-        }
-
-        // 8. Connections (Discord RPC, Jam & Scrobbling)
-        item(key = "connections", contentType = "group") {
-            SettingsGroup(title = "Koneksi & sosial") {
-                NavRow(
-                    icon = Icons.Rounded.Forum,
-                    title = "Discord Rich Presence",
-                    value = when {
-                        discordState.connected -> discordState.username ?: "Terhubung"
-                        discordState.connecting -> "Menghubungkan..."
-                        discordState.authInvalid -> "Masuk ulang"
-                        settings.discordRpcEnabled && !discordState.hasToken -> "Perlu masuk"
-                        else -> "Mati"
-                    },
-                ) {
-                    activePicker = ActiveSettingsPicker.DiscordRpc
-                }
-                GroupDivider()
-                NavRow(
-                    icon = Icons.Rounded.Groups,
-                    title = "Listen Together (Jam)",
-                    value = if (jamState.connected) "Room ${jamState.roomCode}" else "Tidak aktif",
-                ) {
-                    activePicker = ActiveSettingsPicker.Jam
-                }
-                GroupDivider()
-                NavRow(
-                    icon = Icons.Rounded.Radio,
-                    title = "ListenBrainz & Last.fm",
-                    value = if (settings.listenBrainzToken.isNotBlank() || settings.lastFmSessionKey.isNotBlank()) "Terhubung" else "Atur",
-                ) {
-                    activePicker = ActiveSettingsPicker.Scrobble
-                }
-                GroupDivider()
-                NavRow(
-                    icon = Icons.Rounded.SwapHoriz,
-                    title = "Transfer dari Spotify",
-                    value = "Playlist / Lagu",
-                ) {
-                    onOpenSpotifyTransfer()
-                }
-                GroupDivider()
-                NavRow(
-                    icon = Icons.Rounded.Mic,
-                    title = "Kenali lagu (Mikrofon)",
-                    value = "Shazam",
-                ) {
-                    onOpenSongRecognition()
-                }
-            }
-        }
-
-        // 8b. Network & Proxy
-        item(key = "network_proxy", contentType = "group") {
-            SettingsGroup(title = "Jaringan & stream cadangan") {
-                val proxyLabel = when (settings.proxyMode) {
-                    ProxyMode.Custom -> ProxyUrlParser.parse(settings.proxyCustomUrl)?.redactedDisplay() ?: "Kustom"
-                    else -> settings.proxyMode.label
-                }
-                NavRow(
-                    icon = Icons.Rounded.VpnKey,
-                    title = "Proxy jaringan",
-                    value = proxyLabel,
-                ) {
-                    onOpenProxySettings()
-                }
-                GroupDivider()
-                SwitchRow(
-                    "Backup Stream (HLS / VPN)",
-                    "Gunakan segmen HLS jika jaringan membatasi stream progresif",
-                    settings.backupStreamHls,
-                    onSetBackupStreamHls,
-                )
-            }
-        }
-
-        // 9. About & GitHub Auto-Updates
-        item(key = "about_updates", contentType = "group") {
-            SettingsGroup(title = "Tentang & pembaruan") {
-                SwitchRow(
-                    "Periksa pembaruan otomatis",
-                    "Cek rilis terbaru dari github.com/danzyyy19/d-music saat aplikasi dibuka",
-                    settings.autoCheckUpdates,
-                    onSetAutoCheckUpdates,
-                )
-                GroupDivider()
-                NavRow(
-                    icon = Icons.Rounded.SystemUpdate,
-                    title = if (updateState.available != null) "Unduh pembaruan ${updateState.available.tagName}" else "Periksa pembaruan sekarang",
-                    value = when {
-                        updateState.checking -> "Memeriksa..."
-                        updateState.downloading -> "${(updateState.downloadProgress * 100).toInt()}%"
-                        updateState.available != null -> "Tersedia"
-                        else -> "v$currentVersion"
-                    },
-                ) {
-                    if (updateState.available != null) onDownloadUpdate() else onCheckForUpdate()
-                }
-                if (updateState.downloading) {
-                    LinearProgressIndicator(
-                        progress = { updateState.downloadProgress },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).height(4.dp).clip(CircleShape),
-                        color = visuals.accent,
-                        trackColor = visuals.surfaceElevated,
-                    )
-                }
-                if (!updateState.statusMessage.isNullOrBlank()) {
-                    Text(
-                        text = updateState.statusMessage,
-                        color = visuals.textDim,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    )
-                }
-                GroupDivider()
-                NavRow(
-                    icon = Icons.Rounded.Info,
-                    title = "Catatan rilis & pembaruan (GitHub)",
-                    value = "v$currentVersion",
-                ) {
-                    openUrl(updateState.latestKnown?.htmlUrl ?: AppUpdater.RELEASES_PAGE)
-                }
-                GroupDivider()
-                NavRow(
-                    icon = Icons.Rounded.Code,
-                    title = "Lihat ringkasan lokal",
-                    value = "Changelog",
-                ) {
-                    activePicker = ActiveSettingsPicker.Changelog
-                }
-                GroupDivider()
-                NavRow(
-                    icon = Icons.Rounded.Favorite,
-                    title = "Dukung developer di Saweria",
-                    value = "saweria.co/danzyyy19",
-                ) {
-                    openUrl("https://saweria.co/danzyyy19")
-                }
-            }
-        }
-
-        // 10. Clean Copyright & Legal Disclaimer Footer
-        item(key = "copyright_footer", contentType = "footer") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = "D'Music v$currentVersion · GPL-3.0",
-                    color = visuals.textDim,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Text(
-                    text = "Copyright © 2026 danzyyy",
-                    color = visuals.textFaint,
-                    fontSize = 11.sp,
-                )
-                Text(
-                    text = "Klien open-source independen. Tidak berafiliasi dengan Google LLC atau YouTube.",
-                    color = visuals.textFaint.copy(alpha = 0.8f),
-                    fontSize = 10.sp,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 24.dp),
-                )
-                Text(
-                    text = "github.com/danzyyy19/d-music",
-                    color = visuals.accent.copy(alpha = 0.85f),
-                    fontSize = 11.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable { openUrl("https://github.com/danzyyy19/d-music") }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
             }
         }
     }
 
-    // Focused Modal Pickers — clean, quiet, zero UI clutter!
+    // Focused Modal Pickers
     when (activePicker) {
         ActiveSettingsPicker.AppearanceMode -> SingleChoicePickerDialog(
             title = "Mode tampilan",
@@ -943,7 +1063,7 @@ fun SettingsAndThemesScreen(
             onDismiss = { activePicker = null },
         )
         ActiveSettingsPicker.AppFont -> FontPickerDialog(
-            title = "Font sistem & aplikasi",
+            title = "Font aplikasi",
             selected = settings.appFontChoice,
             onSelect = { onSetAppFont(it); activePicker = null },
             onDismiss = { activePicker = null },
@@ -1065,16 +1185,6 @@ fun SettingsAndThemesScreen(
             onSetSubtitleMode = onSetNotifSubtitleMode,
             onDismiss = { activePicker = null },
         )
-        ActiveSettingsPicker.Widget -> WidgetCustomizerDialog(
-            settings = settings,
-            currentTrack = currentTrack,
-            onSetStyle = onSetWidgetStylePreset,
-            onSetSurface = onSetWidgetSurfaceMode,
-            onSetCorner = onSetWidgetCornerStyle,
-            onSetShowFavorite = onSetWidgetShowFavorite,
-            onPinWidget = onPinHomeWidget,
-            onDismiss = { activePicker = null },
-        )
         ActiveSettingsPicker.Changelog -> ChangelogDialog(
             version = "v$currentVersion",
             changelog = AppUpdater.BUNDLED_CHANGELOG,
@@ -1085,52 +1195,50 @@ fun SettingsAndThemesScreen(
     }
 }
 
-// ------------------------------------------------------------------ Grouped Inset Primitives
+// ------------------------------------------------------------------ Pure Native Borderless Settings Primitives
 
 @Composable
-private fun SettingsGroup(
+private fun SettingsSubPageScaffold(
     title: String,
-    content: @Composable () -> Unit,
+    onBack: () -> Unit,
+    content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
-    val radius = visuals.preset.cardRadiusDp.coerceIn(10f, 22f).dp
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = title,
-            color = visuals.textDim,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
-        Surface(
-            shape = RoundedCornerShape(radius),
-            color = visuals.surface.copy(alpha = 0.96f),
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(0.8.dp, visuals.text.copy(alpha = 0.08f), RoundedCornerShape(radius)),
+                .padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                content()
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = visuals.text, modifier = Modifier.size(22.dp))
             }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = title,
+                color = visuals.text,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
+        FlatDivider()
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
+            content = content,
+        )
     }
 }
 
 @Composable
-private fun GroupDivider() {
-    val visuals = LocalAppVisuals.current
-    HorizontalDivider(
-        thickness = 0.5.dp,
-        color = visuals.text.copy(alpha = 0.08f),
-        modifier = Modifier.padding(start = 16.dp),
-    )
-}
-
-@Composable
-private fun NavRow(
+private fun HubCategoryRow(
     icon: ImageVector,
     title: String,
-    value: String,
+    subtitle: String,
+    highlightSubtitle: Boolean = false,
     onClick: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
@@ -1138,49 +1246,117 @@ private fun NavRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(visuals.text.copy(alpha = 0.06f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, null, tint = visuals.textDim, modifier = Modifier.size(17.dp))
+        Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
+            Icon(icon, null, tint = visuals.textDim, modifier = Modifier.size(21.dp))
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                color = visuals.text,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                color = if (highlightSubtitle) visuals.accent else visuals.textDim,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            null,
+            tint = visuals.textFaint,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun SubSectionTitle(text: String) {
+    val visuals = LocalAppVisuals.current
+    Text(
+        text = text,
+        color = visuals.textDim,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun FlatDivider() {
+    val visuals = LocalAppVisuals.current
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = visuals.text.copy(alpha = 0.08f),
+        modifier = Modifier.padding(horizontal = 20.dp),
+    )
+}
+
+@Composable
+private fun FlatNavRow(
+    title: String,
+    value: String,
+    subtitle: String? = null,
+    onClick: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                color = visuals.text,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    color = visuals.textDim,
+                    fontSize = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Spacer(Modifier.width(12.dp))
         Text(
-            text = title,
-            color = visuals.text,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
             text = value,
             color = visuals.textDim,
-            fontSize = 12.sp,
+            fontSize = 13.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 152.dp),
+            modifier = Modifier.widthIn(max = 144.dp),
         )
         Spacer(Modifier.width(4.dp))
         Icon(
             Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             null,
             tint = visuals.textFaint,
-            modifier = Modifier.size(17.dp),
+            modifier = Modifier.size(18.dp),
         )
     }
 }
 
 @Composable
-private fun SwitchRow(
+private fun FlatSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -1191,14 +1367,14 @@ private fun SwitchRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = visuals.textDim, fontSize = 12.sp, lineHeight = 16.sp)
+            Text(title, color = visuals.text, fontSize = 15.sp, fontWeight = FontWeight.Normal)
+            Text(subtitle, color = visuals.textDim, fontSize = 13.sp, lineHeight = 18.sp)
         }
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(16.dp))
         DMusicToggle(
             checked = checked,
             onCheckedChange = onCheckedChange,
@@ -1207,7 +1383,7 @@ private fun SwitchRow(
 }
 
 @Composable
-private fun SliderRow(
+private fun FlatSliderRow(
     label: String,
     valueText: String,
     value: Float,
@@ -1227,12 +1403,12 @@ private fun SliderRow(
             if (sec <= 0) "Mati" else "$sec detik"
         } else valueText
     }
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(liveDisplay, color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(label, color = visuals.text, fontSize = 15.sp, fontWeight = FontWeight.Normal)
+            Text(liveDisplay, color = visuals.textDim, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
         DMusicSlider(
             value = localValue,
             range = range,

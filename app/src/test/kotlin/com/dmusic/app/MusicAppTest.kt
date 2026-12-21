@@ -866,6 +866,27 @@ class MusicAppTest {
         assertEquals(4, com.dmusic.app.core.vault.WidgetStylePreset.entries.size)
         assertEquals(4, com.dmusic.app.core.vault.WidgetSurfaceMode.entries.size)
         assertEquals(3, com.dmusic.app.core.vault.WidgetCornerStyle.entries.size)
+
+        // 6. Discord cover URL candidate builder skips local file:// thumbs & rejects "failed" external_asset_path
+        val offlineTrack = Track(
+            id = "9pdj4iJD08s",
+            title = "Playing With Fire",
+            artists = listOf(Link("BLACKPINK")),
+            thumbs = listOf(
+                Thumb("file:///data/user/0/com.danzy.music/files/downloads/9pdj4iJD08s/thumb.jpg", 544, 544),
+                Thumb("https://lh3.googleusercontent.com/sample-cover=w120-h120-l90-rj", 120, 120),
+            ),
+        )
+        val candidates = com.dmusic.app.core.integrations.DiscordRpcClient.candidateCoverUrls(offlineTrack)
+        assertTrue(candidates.none { it.startsWith("file://") })
+        assertTrue(candidates.any { it.contains("lh3.googleusercontent.com") })
+        assertTrue(candidates.any { it == "https://i.ytimg.com/vi/9pdj4iJD08s/hqdefault.jpg" })
+        assertNull(com.dmusic.app.core.integrations.DiscordRpcClient.normalizeExternalAssetPath("failed"))
+        assertNull(com.dmusic.app.core.integrations.DiscordRpcClient.normalizeExternalAssetPath(""))
+        assertEquals(
+            "mp:external/abc123/https/i.ytimg.com/vi/9pdj4iJD08s/hqdefault.jpg",
+            com.dmusic.app.core.integrations.DiscordRpcClient.normalizeExternalAssetPath("external/abc123/https/i.ytimg.com/vi/9pdj4iJD08s/hqdefault.jpg"),
+        )
     }
 
     @Test

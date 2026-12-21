@@ -2,6 +2,12 @@
 
 Catatan perubahan untuk setiap rilis **D'Music**. Ringkasan versi terbaru juga tampil langsung di dialog pembaruan dalam aplikasi dan di [GitHub Releases](https://github.com/danzyyy19/d-music/releases).
 
+## [v0.4.4] - 2026-12-22
+
+### Perbaikan bug & penyempurnaan UI
+- **Sampul album & stabilitas koneksi Discord Rich Presence:** Memperbaiki permintaan `external-assets` agar mengirim header `User-Agent: Discord-Android`, `X-Super-Properties` lengkap (termasuk UUID sesi klien), dan body `application/json` murni; memilih URL HTTPS asli (melewati jalur `file://` pada lagu offline) dengan cadangan `i.ytimg.com/vi/<id>/hqdefault.jpg`; menolak respons `"failed"`; menyediakan fallback app ID dan percobaan ulang otomatis 3 detik. Sekaligus memperbaiki putusnya sesi dengan kode `4003 Not authenticated` setelah `READY` melalui Gateway v9, `client_state`, pembatalan `pushJob` saat rekoneksi, dan penjaga generasi pada setiap paket keluar.
+- **Setelan bergaya native bersih tanpa kotak kartu/bento:** Menghapus grid bento 2x2, bingkai kartu pada setiap grup, kotak abu-abu di belakang ikon, serta emoji pada subjudul notifikasi; menggantinya dengan halaman utama Setelan yang ringkas (9 kategori datar sejajar) beserta sub-halaman khusus (`Tampilan & tema`, `Widget & notifikasi` dengan studio widget layar penuh dan bilah segmen berkontras tinggi, `Audio & equalizer`, `Pemutaran`, `Lirik & terjemahan`, `Offline & penyimpanan`, `Koneksi & sosial`, `Bahasa & jaringan`, dan `Tentang D'Music`).
+
 ## [v0.4.3] - 2026-12-22
 
 ### Fitur baru

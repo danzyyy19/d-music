@@ -407,77 +407,58 @@ internal fun DMusicOptionChip(
 }
 
 /**
- * Quick 2x2 Studio shortcut tile for top of Settings (Theme, Widget, Notification, Equalizer).
+ * Clean flat segmented bar (outer 10dp, 3dp inset, inner 7dp — strict nested radius, zero chip soup).
  */
 @Composable
-internal fun SettingsStudioTile(
-    icon: ImageVector,
-    title: String,
-    value: String,
-    accentDot: Color? = null,
-    onClick: () -> Unit,
+internal fun <T> DMusicSegmentedBar(
+    options: List<T>,
+    selected: T,
+    labelOf: (T) -> String,
+    onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val visuals = LocalAppVisuals.current
-    Column(
+    Row(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(visuals.surface.copy(alpha = 0.96f))
-            .border(0.8.dp, visuals.text.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(visuals.text.copy(alpha = 0.06f))
+            .padding(3.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        options.forEach { item ->
+            val picked = item == selected
+            val thumbBg = if (visuals.isLight) Color.White else visuals.text.copy(alpha = 0.14f)
             Box(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(visuals.text.copy(alpha = 0.07f)),
+                    .weight(1f)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (picked) thumbBg else Color.Transparent)
+                    .then(
+                        if (picked) Modifier.border(0.6.dp, visuals.text.copy(alpha = 0.12f), RoundedCornerShape(7.dp))
+                        else Modifier,
+                    )
+                    .clickable { onSelect(item) }
+                    .padding(vertical = 8.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, null, tint = visuals.text, modifier = Modifier.size(17.dp))
-            }
-            if (accentDot != null) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(accentDot),
+                Text(
+                    text = labelOf(item),
+                    color = if (picked) visuals.text else visuals.textDim,
+                    fontSize = 12.sp,
+                    fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                color = visuals.text,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = value,
-                color = visuals.textDim,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
 
 /**
- * Live Home Screen Widget Studio Dialog:
- * Preview all 4 crafted widget presets using the user's real currently playing song and cover art,
- * adjust surface/corner/favorite controls, and pin directly to the Android Home Screen in 1 tap.
+ * Full-width inline Home Screen Widget Studio embedded cleanly inside Settings › Widget & notifikasi.
  */
 @Composable
-internal fun WidgetCustomizerDialog(
+internal fun WidgetStudioSection(
     settings: UserSettings,
     currentTrack: Track?,
     onSetStyle: (WidgetStylePreset) -> Unit,
@@ -485,218 +466,138 @@ internal fun WidgetCustomizerDialog(
     onSetCorner: (WidgetCornerStyle) -> Unit,
     onSetShowFavorite: (Boolean) -> Unit,
     onPinWidget: (WidgetStylePreset) -> Unit,
-    onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = visuals.surface,
+        // Live stage showing the actual widget on a calm dark wallpaper strip
+        Box(
             modifier = Modifier
-                .fillMaxWidth(0.93f)
-                .heightIn(max = 680.dp)
-                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(22.dp)),
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF101218))
+                .border(0.6.dp, visuals.text.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                .padding(16.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(18.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Widget Layar Utama",
-                            color = visuals.text,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "Gaya ${settings.widgetStylePreset.label} · ${settings.widgetStylePreset.sizeHint}",
-                            color = visuals.textDim,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim, modifier = Modifier.size(18.dp))
-                    }
-                }
+            LiveWidgetPreviewCanvas(
+                style = settings.widgetStylePreset,
+                surfaceMode = settings.widgetSurfaceMode,
+                cornerStyle = settings.widgetCornerStyle,
+                showFavorite = settings.widgetShowFavorite,
+                track = currentTrack,
+                accent = visuals.accent,
+            )
+        }
 
-                // Live interactive Home Screen wallpaper stage showing the real widget
-                Box(
+        // Model selector as clean flat list rows (zero bento boxes!)
+        Column {
+            Text(
+                text = "Model widget",
+                color = visuals.textDim,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+            WidgetStylePreset.entries.forEach { preset ->
+                val picked = settings.widgetStylePreset == preset
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    Color(0xFF141821),
-                                    Color(0xFF1A1E29),
-                                    Color(0xFF12151C),
-                                )
-                            )
-                        )
-                        .border(0.8.dp, visuals.text.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
-                        .padding(16.dp),
-                    contentAlignment = Alignment.Center,
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (picked) visuals.text.copy(alpha = 0.06f) else Color.Transparent)
+                        .clickable { onSetStyle(preset) }
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    LiveWidgetPreviewCanvas(
-                        style = settings.widgetStylePreset,
-                        surfaceMode = settings.widgetSurfaceMode,
-                        cornerStyle = settings.widgetCornerStyle,
-                        showFavorite = settings.widgetShowFavorite,
-                        track = currentTrack,
-                        accent = visuals.accent,
-                    )
-                }
-
-                // 4 Crafted Widget Style Cards (2x2 Grid)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Pilih model widget", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    val presets = WidgetStylePreset.entries
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        presets.chunked(2).forEach { rowItems ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                rowItems.forEach { preset ->
-                                    val picked = settings.widgetStylePreset == preset
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(
-                                                if (picked) visuals.accent.copy(alpha = 0.14f)
-                                                else visuals.text.copy(alpha = 0.05f),
-                                            )
-                                            .border(
-                                                width = if (picked) 1.1.dp else 0.8.dp,
-                                                color = if (picked) visuals.accent.copy(alpha = 0.65f) else visuals.text.copy(alpha = 0.08f),
-                                                shape = RoundedCornerShape(12.dp),
-                                            )
-                                            .clickable { onSetStyle(preset) }
-                                            .padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                text = preset.label,
-                                                color = visuals.text,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            Text(
-                                                text = preset.sizeHint,
-                                                color = if (picked) visuals.accent else visuals.textFaint,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Medium,
-                                            )
-                                        }
-                                        Text(
-                                            text = preset.subtitle,
-                                            color = visuals.textDim,
-                                            fontSize = 11.sp,
-                                            lineHeight = 14.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Surface tone selector
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Permukaan & warna", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        WidgetSurfaceMode.entries.forEach { mode ->
-                            DMusicOptionChip(
-                                label = mode.label,
-                                selected = settings.widgetSurfaceMode == mode,
-                                onClick = { onSetSurface(mode) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
-
-                // Corner radius selector
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Bentuk sudut", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        WidgetCornerStyle.entries.forEach { corner ->
-                            DMusicOptionChip(
-                                label = corner.label,
-                                selected = settings.widgetCornerStyle == corner,
-                                onClick = { onSetCorner(corner) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
-
-                // Favorite button toggle (applicable on 4x2 cards)
-                if (settings.widgetStylePreset == WidgetStylePreset.EditorialCard || settings.widgetStylePreset == WidgetStylePreset.PosterFull) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(visuals.text.copy(alpha = 0.04f))
-                            .clickable { onSetShowFavorite(!settings.widgetShowFavorite) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Tombol favorit di widget", color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text("Sukai lagu langsung dari layar utama", color = visuals.textDim, fontSize = 11.sp)
-                        }
-                        DMusicToggle(
-                            checked = settings.widgetShowFavorite,
-                            onCheckedChange = onSetShowFavorite,
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = preset.label,
+                            color = if (picked) visuals.text else visuals.text.copy(alpha = 0.88f),
+                            fontSize = 14.sp,
+                            fontWeight = if (picked) FontWeight.Medium else FontWeight.Normal,
+                        )
+                        Text(
+                            text = preset.subtitle,
+                            color = visuals.textDim,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    Text(
+                        text = preset.sizeHint,
+                        color = visuals.textFaint,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(end = 10.dp),
+                    )
+                    if (picked) {
+                        Icon(Icons.Rounded.Check, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                    } else {
+                        Spacer(Modifier.size(18.dp))
+                    }
                 }
+            }
+        }
 
-                DMusicPrimaryButton(
-                    text = "Pasang ke Layar Utama",
-                    icon = Icons.Rounded.Widgets,
-                    onClick = { onPinWidget(settings.widgetStylePreset) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Permukaan", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            DMusicSegmentedBar(
+                options = WidgetSurfaceMode.entries,
+                selected = settings.widgetSurfaceMode,
+                labelOf = { it.label },
+                onSelect = onSetSurface,
+            )
+        }
 
-                Text(
-                    text = "Setiap perubahan gaya di sini langsung memperbarui widget D'Music yang sudah terpasang di layar utama.",
-                    color = visuals.textFaint,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Bentuk sudut", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            DMusicSegmentedBar(
+                options = WidgetCornerStyle.entries,
+                selected = settings.widgetCornerStyle,
+                labelOf = { it.label },
+                onSelect = onSetCorner,
+            )
+        }
+
+        if (settings.widgetStylePreset == WidgetStylePreset.EditorialCard || settings.widgetStylePreset == WidgetStylePreset.PosterFull) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSetShowFavorite(!settings.widgetShowFavorite) }
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Tombol favorit di widget", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text("Sukai lagu langsung dari layar utama", color = visuals.textDim, fontSize = 12.sp)
+                }
+                DMusicToggle(
+                    checked = settings.widgetShowFavorite,
+                    onCheckedChange = onSetShowFavorite,
                 )
             }
         }
+
+        DMusicPrimaryButton(
+            text = "Pasang ${settings.widgetStylePreset.label} ke Layar Utama",
+            icon = Icons.Rounded.Widgets,
+            onClick = { onPinWidget(settings.widgetStylePreset) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Text(
+            text = "Perubahan gaya langsung memperbarui widget D'Music yang sudah terpasang di layar utama.",
+            color = visuals.textFaint,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+        )
     }
 }
 

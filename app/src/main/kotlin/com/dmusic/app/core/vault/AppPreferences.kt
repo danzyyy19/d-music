@@ -102,7 +102,7 @@ enum class NotificationArtStyle(val label: String, val subtitle: String) {
 }
 
 enum class NotificationActionChoice(val label: String) {
-    Like("Favorit (♥)"),
+    Like("Favorit"),
     Shuffle("Acak"),
     Repeat("Ulangi"),
     Rewind10("Mundur 10d"),

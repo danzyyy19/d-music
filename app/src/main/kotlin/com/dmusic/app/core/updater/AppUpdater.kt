@@ -494,6 +494,10 @@ class AppUpdater(
         const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
         val BUNDLED_CHANGELOG: String = """
+            v0.4.4 - Sampul Album Discord RPC & Setelan Native Bersih
+            • Memperbaiki sampul album di Discord Rich Presence yang sebelumnya menampilkan ikon default: permintaan external-assets kini menyertakan header Discord Android (X-Super-Properties + application/json murni), melewati jalur file:// lokal pada lagu unduhan dengan fallback i.ytimg.com, menolak path "failed", mendukung fallback app ID, dan mencoba ulang otomatis saat proxy dingin
+            • Merombak ulang halaman Setelan menjadi navigasi native datar tanpa kotak kartu maupun grid bento: halaman utama ringkas berisi 9 kategori sejajar rapi yang masuk ke sub-halaman khusus (termasuk studio Widget Layar Utama layar penuh) dengan dukungan tombol Kembali
+
             v0.4.3 - Widget Layar Utama, Desain Ulang Setelan & Perbaikan Login Discord 401
             • Widget Layar Utama baru dengan 4 gaya (Kartu Album 4x2, Kapsul Ringkas 4x1, Piringan Vinyl 2x2, Poster Penuh 4x2), 4 pilihan permukaan (Warna Sampul, Gelap Grafit, Terang Kertas, Transparan), 3 pilihan sudut, pratinjau langsung memakai lagu aktif, dan pemasangan 1 ketuk ke layar utama
             • Desain ulang menyeluruh halaman Setelan dan dialog: mengganti sakelar, slider, tombol, dan kolom input bawaan dengan kontrol studio D'Music yang rapi, kontras otomatis untuk warna sampul terang, kartu pintasan 2x2 (Tema, Widget, Notifikasi, Equalizer), serta pratinjau notifikasi media menggunakan lagu aktif

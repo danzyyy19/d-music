@@ -1,11 +1,15 @@
 package com.dmusic.app.core.integrations
 
 import android.content.Context
+import android.os.Build
 import android.util.Base64
 import android.util.Log
 import com.dmusic.app.core.model.Track
+import com.dmusic.app.core.model.sizedImageUrl
 import com.dmusic.app.core.network.executeCancellable
 import com.dmusic.app.core.vault.UserSettings
+import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -85,9 +89,29 @@ class DiscordRpcClient(
     // REST client with bounded timeouts for `/users/@me` and `/external-assets`
     private val apiHttp = http.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .callTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(18, TimeUnit.SECONDS)
         .build()
+
+    private val superPropertiesBase64: String by lazy {
+        val sp = buildJsonObject {
+            put("os", "Android")
+            put("browser", "Discord Android")
+            put("device", Build.DEVICE ?: "Android")
+            put("system_locale", Locale.getDefault().toString())
+            put("client_version", "314.13 - Stable")
+            put("release_channel", "googleRelease")
+            put("device_vendor_id", UUID.randomUUID().toString())
+            put("client_uuid", UUID.randomUUID().toString())
+            put("client_launch_id", UUID.randomUUID().toString())
+            put("os_version", Build.VERSION.RELEASE ?: "14")
+            put("os_sdk_version", Build.VERSION.SDK_INT.toString())
+            put("client_build_number", 314013)
+            put("client_event_source", JsonNull)
+            put("design_id", 0)
+        }.toString()
+        Base64.encodeToString(sp.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+    }
 
     // Dedicated long-lived WebSocket client: MUST have callTimeout=0 and readTimeout=0!
     private val wsHttp = http.newBuilder()
@@ -98,7 +122,9 @@ class DiscordRpcClient(
         .pingInterval(25, TimeUnit.SECONDS)
         .build()
 
-    private val externalAssetCache = ConcurrentHashMap<String, String>()
+    private data class ResolvedDiscordAsset(val largeImage: String, val appId: String)
+
+    private val externalAssetCache = ConcurrentHashMap<String, ResolvedDiscordAsset>()
     private val connGen = AtomicLong(0L)
 
     @Volatile private var ws: WebSocket? = null
@@ -250,6 +276,7 @@ class DiscordRpcClient(
         handshakeTimeoutJob?.cancel()
         reconnectJob?.cancel()
         heartbeatJob?.cancel()
+        pushJob?.cancel()
         runCatching { ws?.close(1000, "reconnect") }
         ws = null
         sequenceNum = null
@@ -310,13 +337,14 @@ class DiscordRpcClient(
         val req = Request.Builder()
             .url("https://discord.com/api/v9/users/@me")
             .header("Authorization", token)
-            .header("User-Agent", DISCORD_UA)
+            .header("User-Agent", DISCORD_ANDROID_UA)
+            .header("X-Super-Properties", superPropertiesBase64)
             .header("Accept", "application/json")
-            .header("Accept-Language", "id-ID,id;q=0.9,en-US;q=0.8")
             .get()
             .build()
         return try {
             apiHttp.executeCancellable(req).use { resp ->
+                runCatching { Log.d(TAG, "validateTokenRest HTTP ${resp.code}") }
                 when (resp.code) {
                     in 200..299 -> {
                         val raw = resp.body?.string().orEmpty()
@@ -364,7 +392,7 @@ class DiscordRpcClient(
 
         val req = Request.Builder()
             .url(GATEWAY_URL)
-            .header("User-Agent", DISCORD_UA)
+            .header("User-Agent", DISCORD_ANDROID_UA)
             .build()
 
         val socket = wsHttp.newWebSocket(req, object : WebSocketListener() {
@@ -457,13 +485,14 @@ class DiscordRpcClient(
         obj["s"]?.jsonPrimitive?.longOrNull?.let { sequenceNum = it }
         val op = obj["op"]?.jsonPrimitive?.intOrNull ?: return
         val eventName = obj["t"]?.jsonPrimitive?.contentOrNull
+        runCatching { Log.d(TAG, "RX op=$op t=$eventName len=${raw.length} gen=$gen") }
 
         when (op) {
             10 -> { // HELLO
                 val intervalMs = obj["d"]?.jsonObject?.get("heartbeat_interval")?.jsonPrimitive?.longOrNull ?: 41_250L
                 runCatching { Log.d(TAG, "Discord HELLO received interval=${intervalMs}ms") }
+                sendIdentify(gen, webSocket, token)
                 startHeartbeat(gen, webSocket, intervalMs)
-                sendIdentify(webSocket, token)
             }
             0 -> { // DISPATCH
                 if (eventName == "READY") {
@@ -475,7 +504,7 @@ class DiscordRpcClient(
                 }
             }
             1 -> { // Heartbeat request
-                sendHeartbeat(webSocket)
+                sendHeartbeat(gen, webSocket)
             }
             7, 9 -> { // Reconnect / Invalid session -> close cleanly, onClosed triggers single reconnect
                 runCatching { Log.w(TAG, "Discord Gateway requested reconnect (op=$op)") }
@@ -498,7 +527,7 @@ class DiscordRpcClient(
                 statusMessage = if (!display.isNullOrBlank()) "Terhubung sebagai $display" else "Terhubung ke Discord",
             )
         }
-        schedulePresencePush(delayMs = 250L)
+        schedulePresencePush(delayMs = 350L)
     }
 
     private fun startHeartbeat(gen: Long, webSocket: WebSocket, intervalMs: Long) {
@@ -506,32 +535,44 @@ class DiscordRpcClient(
         heartbeatJob = scope.launch {
             delay((intervalMs / 2L).coerceIn(2_000L, 15_000L))
             while (isActive && connGen.get() == gen) {
-                sendHeartbeat(webSocket)
+                sendHeartbeat(gen, webSocket)
                 delay(intervalMs.coerceAtLeast(10_000L))
             }
         }
     }
 
-    private fun sendHeartbeat(webSocket: WebSocket) {
+    private fun sendHeartbeat(gen: Long, webSocket: WebSocket) {
+        if (connGen.get() != gen) return
         val payload = buildJsonObject {
             put("op", 1)
             val seq = sequenceNum
             if (seq != null) put("d", seq) else put("d", JsonNull)
         }
+        runCatching { Log.d(TAG, "TX op=1 gen=$gen") }
         webSocket.send(payload.toString())
     }
 
-    private fun sendIdentify(webSocket: WebSocket, token: String) {
+    private fun sendIdentify(gen: Long, webSocket: WebSocket, token: String) {
+        if (connGen.get() != gen) return
         val payload = buildJsonObject {
             put("op", 2)
             put("d", buildJsonObject {
                 put("token", token)
                 put("capabilities", 16381)
-                put("large_threshold", 50)
+                put("large_threshold", 100)
                 put("properties", buildJsonObject {
                     put("os", "Android")
                     put("browser", "Discord Android")
-                    put("device", "Android")
+                    put("device", Build.DEVICE ?: "Android")
+                })
+                put("client_state", buildJsonObject {
+                    put("guild_versions", buildJsonObject {})
+                    put("highest_last_message_id", "0")
+                    put("read_state_version", 0)
+                    put("user_guild_settings_version", -1)
+                    put("user_settings_version", -1)
+                    put("private_channels_version", "0")
+                    put("api_code_version", 0)
                 })
                 put("compress", false)
                 put("presence", buildJsonObject {
@@ -542,6 +583,7 @@ class DiscordRpcClient(
                 })
             })
         }
+        runCatching { Log.d(TAG, "TX op=2 (Identify) gen=$gen") }
         webSocket.send(payload.toString())
     }
 
@@ -559,10 +601,11 @@ class DiscordRpcClient(
     }
 
     private fun schedulePresencePush(delayMs: Long = 450L) {
+        val gen = connGen.get()
         pushJob?.cancel()
         pushJob = scope.launch {
             delay(delayMs)
-            if (!_state.value.connected) return@launch
+            if (connGen.get() != gen || !_state.value.connected) return@launch
 
             val snap = latestPresence
             val settings = latestSettings
@@ -572,26 +615,48 @@ class DiscordRpcClient(
             }
 
             val token = loadToken() ?: return@launch
-            val coverUrl = snap.track.bestThumbUrl(544)
-            val resolvedAsset = if (!coverUrl.isNullOrBlank() && coverUrl.startsWith("http")) {
-                resolveExternalAsset(token, coverUrl)
-            } else null
+            val candidates = candidateCoverUrls(snap.track)
+            var resolved = candidates.firstNotNullOfOrNull { externalAssetCache[it] }
+                ?: resolveTrackArtwork(token, candidates)
 
             // Re-read current live WebSocket AFTER suspending external-assets resolution!
             val liveWs = ws ?: return@launch
-            if (!_state.value.connected) return@launch
+            if (connGen.get() != gen || !_state.value.connected) return@launch
 
             val packet = buildPresencePayload(
                 snapshot = snap,
                 appName = settings.discordAppName,
                 showButtons = settings.discordShowButtons,
-                resolvedLargeImage = resolvedAsset,
+                resolvedLargeImage = resolved?.largeImage,
+                applicationId = resolved?.appId ?: APPLICATION_ID,
             )
+            runCatching { Log.d(TAG, "TX op=3 (Presence) gen=$gen hasImg=${resolved != null} appId=${resolved?.appId ?: APPLICATION_ID}") }
             liveWs.send(packet.toString())
+
+            // If cover failed transiently (e.g. cold proxy fetch or brief 429), retry once after 3s and re-push!
+            if (resolved == null && candidates.isNotEmpty()) {
+                delay(3_000L)
+                if (connGen.get() != gen || !_state.value.connected || latestPresence?.track?.id != snap.track.id) return@launch
+                resolved = resolveTrackArtwork(token, candidates)
+                val retryWs = ws ?: return@launch
+                if (resolved != null && connGen.get() == gen && _state.value.connected && latestPresence?.track?.id == snap.track.id) {
+                    val refreshedSnap = latestPresence ?: snap
+                    val updatedPacket = buildPresencePayload(
+                        snapshot = refreshedSnap,
+                        appName = latestSettings.discordAppName,
+                        showButtons = latestSettings.discordShowButtons,
+                        resolvedLargeImage = resolved.largeImage,
+                        applicationId = resolved.appId,
+                    )
+                    runCatching { Log.d(TAG, "TX op=3 (Presence retry) gen=$gen hasImg=true appId=${resolved.appId}") }
+                    retryWs.send(updatedPacket.toString())
+                }
+            }
         }
     }
 
     private fun clearActivityNow() {
+        if (!_state.value.connected) return
         val activeWs = ws ?: return
         val packet = buildJsonObject {
             put("op", 3)
@@ -605,40 +670,129 @@ class DiscordRpcClient(
         runCatching { activeWs.send(packet.toString()) }
     }
 
-    private suspend fun resolveExternalAsset(token: String, imageUrl: String): String? {
-        externalAssetCache[imageUrl]?.let { return it }
-        if (externalAssetCache.size > 80) externalAssetCache.clear()
-        val body = buildJsonObject {
-            put("urls", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(imageUrl)) })
+    private suspend fun resolveTrackArtwork(token: String, candidates: List<String>): ResolvedDiscordAsset? {
+        if (candidates.isEmpty()) return null
+        if (externalAssetCache.size > 120) externalAssetCache.clear()
+
+        val appIds = listOf(APPLICATION_ID, SECONDARY_ASSET_APP_ID, FALLBACK_ASSET_APP_ID)
+        for (appId in appIds) {
+            for (url in candidates) {
+                externalAssetCache[url]?.let { return it }
+                val res = requestExternalAsset(token, appId, url, useAndroidHeaders = true)
+                    .let { first ->
+                        if (first.asset == null && first.httpCode in setOf(400, 401, 403)) {
+                            requestExternalAsset(token, appId, url, useAndroidHeaders = false)
+                        } else first
+                    }
+                if (res.asset != null) {
+                    val resolved = ResolvedDiscordAsset(res.asset, appId)
+                    // Cache under both the resolved candidate and the primary URL for instant hits next time
+                    externalAssetCache[url] = resolved
+                    externalAssetCache[candidates.first()] = resolved
+                    return resolved
+                }
+                // If this appId itself was rejected (401/403/404), immediately try fallback appId instead of hammering it
+                if (res.httpCode == 401 || res.httpCode == 403 || res.httpCode == 404) {
+                    break
+                }
+            }
         }
-        val req = Request.Builder()
-            .url("https://discord.com/api/v9/applications/$APPLICATION_ID/external-assets")
+        return null
+    }
+
+    private data class ExternalAssetResult(val asset: String?, val httpCode: Int)
+
+    private suspend fun requestExternalAsset(
+        token: String,
+        appId: String,
+        imageUrl: String,
+        useAndroidHeaders: Boolean = true,
+    ): ExternalAssetResult {
+        val bodyBytes = buildJsonObject {
+            put("urls", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(imageUrl)) })
+        }.toString().toByteArray(Charsets.UTF_8)
+        val reqBuilder = Request.Builder()
+            .url("https://discord.com/api/v9/applications/$appId/external-assets")
             .header("Authorization", token)
-            .header("User-Agent", DISCORD_UA)
-            .post(body.toString().toRequestBody(JSON_MEDIA))
-            .build()
+            .header("Accept", "application/json")
+            .post(bodyBytes.toRequestBody(PURE_JSON_MEDIA))
+        if (useAndroidHeaders) {
+            reqBuilder
+                .header("User-Agent", DISCORD_ANDROID_UA)
+                .header("X-Super-Properties", superPropertiesBase64)
+        } else {
+            reqBuilder.header("User-Agent", DISCORD_UA)
+        }
+        val req = reqBuilder.build()
         return runCatching {
             apiHttp.executeCancellable(req).use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonArray
-                val path = arr.firstOrNull()?.jsonObject?.get("external_asset_path")?.jsonPrimitive?.contentOrNull
-                    ?.takeIf { it.isNotBlank() } ?: return@use null
-                val mp = if (path.startsWith("mp:")) path else "mp:$path"
-                externalAssetCache[imageUrl] = mp
-                mp
+                val code = resp.code
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful || rawBody.isBlank()) {
+                    val errSummary = runCatching {
+                        val o = json.parseToJsonElement(rawBody).jsonObject
+                        val errCode = o["code"]?.jsonPrimitive?.contentOrNull
+                        val errMsg = o["message"]?.jsonPrimitive?.contentOrNull
+                        "code=$errCode msg=$errMsg"
+                    }.getOrElse { rawBody.take(120) }
+                    runCatching { Log.w(TAG, "external-assets appId=$appId androidHdr=$useAndroidHeaders HTTP $code ($errSummary)") }
+                    return@use ExternalAssetResult(null, code)
+                }
+                val arr = json.parseToJsonElement(rawBody).jsonArray
+                val rawPath = arr.firstOrNull()?.jsonObject?.get("external_asset_path")?.jsonPrimitive?.contentOrNull
+                val mp = normalizeExternalAssetPath(rawPath)
+                runCatching { Log.i(TAG, "external-assets appId=$appId androidHdr=$useAndroidHeaders HTTP $code ok=${mp != null}") }
+                ExternalAssetResult(mp, code)
             }
         }.onFailure {
-            runCatching { Log.w(TAG, "Discord external-assets failed: ${it.message}") }
-        }.getOrNull()
+            runCatching { Log.w(TAG, "external-assets appId=$appId error: ${it.message}") }
+        }.getOrDefault(ExternalAssetResult(null, 0))
     }
 
     companion object {
         private const val TAG = "DMusicDiscord"
         private const val KEY_TOKEN = "discord_token_b64_v1"
         const val APPLICATION_ID = "1521756469433991299"
-        private const val GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
+        private const val SECONDARY_ASSET_APP_ID = "1411019391843172514"
+        private const val FALLBACK_ASSET_APP_ID = "962990036020756480"
+        private const val GATEWAY_URL = "wss://gateway.discord.gg/?v=9&encoding=json"
         private const val DISCORD_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.6998.135 Mobile Safari/537.36"
-        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private const val DISCORD_ANDROID_UA = "Discord-Android/314013;RNA"
+        private val PURE_JSON_MEDIA = "application/json".toMediaType()
+
+        /**
+         * Builds prioritized remote HTTP(S) artwork candidates for Discord external-assets proxy.
+         * Explicitly skips local `file://` download paths so offline-cached tracks still display album art on Discord!
+         */
+        internal fun candidateCoverUrls(track: Track): List<String> {
+            val out = LinkedHashSet<String>()
+            val httpThumbs = track.thumbs
+                .map { it.url.trim() }
+                .filter { it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true) }
+            val primaryRaw = httpThumbs.lastOrNull() ?: httpThumbs.firstOrNull()
+            if (primaryRaw != null) {
+                val sized = sizedImageUrl(primaryRaw, 544)
+                if (sized.startsWith("http", ignoreCase = true)) out.add(sized)
+                out.add(primaryRaw)
+            }
+            if (track.localUri == null && track.id.length == 11) {
+                out.add("https://i.ytimg.com/vi/${track.id}/hqdefault.jpg")
+                out.add("https://i.ytimg.com/vi/${track.id}/mqdefault.jpg")
+            }
+            return out.toList()
+        }
+
+        /** Rejects Discord `"failed"` or malformed asset paths and guarantees valid `mp:` prefix within Discord limits. */
+        internal fun normalizeExternalAssetPath(rawPath: String?): String? {
+            val clean = rawPath?.trim()?.takeIf { it.isNotBlank() } ?: return null
+            if (clean.equals("failed", ignoreCase = true)) return null
+            val mp = when {
+                clean.startsWith("mp:external/") || clean.startsWith("mp:attachments/") -> clean
+                clean.startsWith("external/") || clean.startsWith("attachments/") -> "mp:$clean"
+                else -> return null
+            }
+            return mp.takeIf { it.length <= 300 }
+        }
 
         internal fun sanitizeToken(raw: String): String {
             var s = raw.trim()
@@ -669,6 +823,7 @@ class DiscordRpcClient(
             appName: String,
             showButtons: Boolean,
             resolvedLargeImage: String?,
+            applicationId: String = APPLICATION_ID,
         ): JsonObject {
             val nowMs = System.currentTimeMillis()
             val track = snapshot.track
@@ -682,7 +837,8 @@ class DiscordRpcClient(
             val activity = buildJsonObject {
                 put("name", displayName)
                 put("type", 2) // LISTENING
-                put("application_id", APPLICATION_ID)
+                put("application_id", applicationId)
+                put("created_at", nowMs)
                 put("details", normalizeDiscordField(track.title))
                 put("state", normalizeDiscordField(track.artistLine))
                 if (snapshot.isPlaying) {
