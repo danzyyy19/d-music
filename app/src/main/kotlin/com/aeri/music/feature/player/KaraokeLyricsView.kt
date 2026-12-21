@@ -13,6 +13,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -538,122 +540,131 @@ private fun SyncedLyricsList(
         else lyrics.lines.indexOfLast { effectiveMs >= it.startMs }
     }
 
-    var lastUserScrollMs by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
-            lastUserScrollMs = System.currentTimeMillis()
+    // ONLY pause auto-centering on genuine user finger drags — NEVER on our own animateScrollBy!
+    // (Previously isScrollInProgress fired on programmatic scrolls, blocking auto-scroll for 4.5s
+    // and causing lyrics to march downward and then slam back up.)
+    var lastUserDragMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(listState.interactionSource) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start || interaction is DragInteraction.Stop) {
+                lastUserDragMs = System.currentTimeMillis()
+            }
         }
     }
 
     LaunchedEffect(activeIndex) {
-        if (activeIndex >= 0 && System.currentTimeMillis() - lastUserScrollMs > 4500L) {
+        if (activeIndex >= 0 && System.currentTimeMillis() - lastUserDragMs > 4000L) {
             val layoutInfo = listState.layoutInfo
-            val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
-            // Keep the active lyric gliding smoothly into the calm upper-third focal zone (~28% from top)
-            val targetOffset = (viewportHeight * 0.28f).toInt()
+            val viewportCenter = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2
             val visibleItem = layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeIndex }
             if (visibleItem != null) {
-                val delta = (visibleItem.offset - targetOffset).toFloat()
-                if (kotlin.math.abs(delta) > 6f) {
+                // Keep the sung line's vertical midpoint smoothly locked in the exact center of the screen!
+                val itemCenter = visibleItem.offset + (visibleItem.size / 2)
+                val delta = (itemCenter - viewportCenter).toFloat()
+                if (kotlin.math.abs(delta) > 4f) {
                     listState.animateScrollBy(
                         value = delta,
                         animationSpec = tween(
-                            durationMillis = 560,
-                            easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f),
+                            durationMillis = 520,
+                            easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f),
                         ),
                     )
                 }
             } else {
+                val halfView = ((layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset) / 2).coerceAtLeast(120)
                 listState.animateScrollToItem(
                     index = activeIndex,
-                    scrollOffset = -targetOffset,
+                    scrollOffset = -(halfView - 40),
                 )
             }
         }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            top = if (fullscreenMode) 110.dp else 56.dp,
-            bottom = 160.dp,
-            start = if (fullscreenMode) 26.dp else 22.dp,
-            end = if (fullscreenMode) 26.dp else 22.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(
-            when (settings.lyricDisplayMode) {
-                LyricDisplayMode.MinimalCenter -> 28.dp
-                LyricDisplayMode.AppleFocus -> 24.dp
-                else -> 22.dp
-            }
-        ),
-    ) {
-        itemsIndexed(
-            items = lyrics.lines,
-            key = { idx, line -> "${idx}_${line.startMs}_${line.isInstrumental}" },
-            contentType = { _, line -> if (line.isInstrumental) "inst" else "line" },
-        ) { index, line ->
-            val distance = if (activeIndex < 0) 0 else index - activeIndex
-            val isActive = index == activeIndex && lyrics.sync != LyricSync.None
-            val isPast = activeIndex >= 0 && index < activeIndex
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val centerPad = (maxHeight * 0.42f).coerceAtLeast(140.dp)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                top = centerPad,
+                bottom = centerPad,
+                start = if (fullscreenMode) 26.dp else 22.dp,
+                end = if (fullscreenMode) 26.dp else 22.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(
+                when (settings.lyricDisplayMode) {
+                    LyricDisplayMode.MinimalCenter -> 28.dp
+                    LyricDisplayMode.AppleFocus -> 24.dp
+                    else -> 22.dp
+                }
+            ),
+        ) {
+            itemsIndexed(
+                items = lyrics.lines,
+                key = { idx, line -> "${idx}_${line.startMs}_${line.isInstrumental}" },
+                contentType = { _, line -> if (line.isInstrumental) "inst" else "line" },
+            ) { index, line ->
+                val distance = if (activeIndex < 0) 0 else index - activeIndex
+                val isActive = index == activeIndex && lyrics.sync != LyricSync.None
+                val isPast = activeIndex >= 0 && index < activeIndex
 
-            if (line.isInstrumental) {
-                if (isActive && preset.instrumentalStyle != InstrumentalStyle.Hidden) {
-                    val progress = ((effectiveMs - line.startMs).toFloat() / line.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    InstrumentalBreakRow(
-                        style = when (settings.lyricDisplayMode) {
-                            LyricDisplayMode.AppleFocus -> InstrumentalStyle.Dots
-                            else -> preset.instrumentalStyle
+                if (line.isInstrumental) {
+                    if (isActive && preset.instrumentalStyle != InstrumentalStyle.Hidden) {
+                        val progress = ((effectiveMs - line.startMs).toFloat() / line.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        InstrumentalBreakRow(
+                            style = when (settings.lyricDisplayMode) {
+                                LyricDisplayMode.AppleFocus -> InstrumentalStyle.Dots
+                                else -> preset.instrumentalStyle
+                            },
+                            progress = progress,
+                            accent = visuals.accent,
+                            centered = settings.lyricDisplayMode == LyricDisplayMode.MinimalCenter || preset.lyricAlign == LyricAlignMode.Center,
+                        )
+                    }
+                } else {
+                    LyricLineRow(
+                        line = line,
+                        sync = lyrics.sync,
+                        effectiveMs = effectiveMs,
+                        isActive = isActive,
+                        isPast = isPast,
+                        distance = distance,
+                        fullscreenBoost = if (fullscreenMode) 1.14f else 1.0f,
+                        settings = settings,
+                        onClick = {
+                            if (lyrics.sync != LyricSync.None) {
+                                lastUserDragMs = 0L
+                                onSeekTo(line.startMs.toLong())
+                            }
                         },
-                        progress = progress,
-                        accent = visuals.accent,
-                        centered = settings.lyricDisplayMode == LyricDisplayMode.MinimalCenter || preset.lyricAlign == LyricAlignMode.Center,
                     )
                 }
-            } else {
-                LyricLineRow(
-                    line = line,
-                    sync = lyrics.sync,
-                    effectiveMs = effectiveMs,
-                    isActive = isActive,
-                    isPast = isPast,
-                    distance = distance,
-                    fullscreenBoost = if (fullscreenMode) 1.14f else 1.0f,
-                    settings = settings,
-                    onClick = {
-                        if (lyrics.sync != LyricSync.None) {
-                            lastUserScrollMs = 0L
-                            onSeekTo(line.startMs.toLong())
-                        }
-                    },
-                )
             }
-        }
 
-        item(key = "credits", contentType = "credits") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (lyrics.songwriters.isNotEmpty()) {
-                    Text(
-                        text = "Written by ${lyrics.songwriters.joinToString(", ")}",
-                        color = Color.White.copy(alpha = 0.42f),
-                        fontSize = 12.sp,
-                        fontFamily = visuals.lyricFont,
-                    )
-                }
-                lyrics.unisonCredit?.let { credit ->
-                    val creditText = credit.submitterName?.let { "Lyrics via Unison • Submitted by $it" }
-                        ?: "Lyrics via Unison"
-                    Text(
-                        text = creditText,
-                        color = Color.White.copy(alpha = 0.36f),
-                        fontSize = 11.sp,
-                    )
+            item(key = "credits", contentType = "credits") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (lyrics.songwriters.isNotEmpty()) {
+                        Text(
+                            text = "Written by ${lyrics.songwriters.joinToString(", ")}",
+                            color = Color.White.copy(alpha = 0.42f),
+                            fontSize = 12.sp,
+                            fontFamily = visuals.lyricFont,
+                        )
+                    }
+                    lyrics.unisonCredit?.let { credit ->
+                        val creditText = credit.submitterName?.let { "Lyrics via Unison • Submitted by $it" }
+                            ?: "Lyrics via Unison"
+                        Text(
+                            text = creditText,
+                            color = Color.White.copy(alpha = 0.36f),
+                            fontSize = 11.sp,
+                        )
+                    }
                 }
             }
         }

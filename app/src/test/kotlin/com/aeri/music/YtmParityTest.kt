@@ -11,16 +11,19 @@ import com.aeri.music.core.designsystem.parseHexColor
 import com.aeri.music.core.innertube.InnerTubePlayerClient
 import com.aeri.music.core.innertube.YtmApiClient
 import com.aeri.music.core.innertube.YtmParser
+import com.aeri.music.core.innertube.YtmRepository
 import com.aeri.music.core.jam.JamClient
 import com.aeri.music.core.lyrics.LyricsParser
 import com.aeri.music.core.lyrics.LyricsRepository
 import com.aeri.music.core.model.GoogleSession
+import com.aeri.music.core.model.Link
 import com.aeri.music.core.model.LyricLine
 import com.aeri.music.core.model.LyricPart
 import com.aeri.music.core.model.LyricProvider
 import com.aeri.music.core.model.LyricSync
 import com.aeri.music.core.model.LyricsData
 import com.aeri.music.core.model.Thumb
+import com.aeri.music.core.model.Track
 import com.aeri.music.core.model.pickThumb
 import com.aeri.music.core.model.sizedImageUrl
 import com.aeri.music.core.player.TenBandEqAudioProcessor
@@ -263,5 +266,57 @@ class YtmParityTest {
         assertEquals(0.5, TenBandEqAudioProcessor.softLimit(0.5), 1e-6)
         assertTrue(TenBandEqAudioProcessor.softLimit(2.5) in 0.95..0.999)
         assertTrue(TenBandEqAudioProcessor.softLimit(-2.5) in -0.999..-0.95)
+    }
+
+    @Test
+    fun officialMusicVideoMatcherRejectsShortTrailersCoversAndUgc() {
+        val song = Track(
+            id = "song0000001",
+            title = "Innocence",
+            artists = listOf(Link("Eir Aoi", "UC123")),
+            durationSec = 277, // 4:37
+            musicVideo = false,
+        )
+        val officialFullMv = Track(
+            id = "mv000000001",
+            title = "Eir Aoi - Innocence (Official Music Video)",
+            artists = listOf(Link("Eir Aoi", "UC123")),
+            durationSec = 285, // 4:45
+            musicVideo = true,
+        )
+        val shortTrailer = Track(
+            id = "mv000000002",
+            title = "Innocence (Short Ver.)",
+            artists = listOf(Link("Eir Aoi", "UC123")),
+            durationSec = 97, // 1:37
+            musicVideo = true,
+        )
+        val unofficialCover = Track(
+            id = "mv000000003",
+            title = "Innocence (Piano Cover)",
+            artists = listOf(Link("Eir Aoi", "UC123")),
+            durationSec = 275,
+            musicVideo = true,
+        )
+        val ugcUpload = Track(
+            id = "mv000000004",
+            title = "Innocence",
+            artists = listOf(Link("Eir Aoi", "UC123")),
+            durationSec = 277,
+            musicVideo = false, // UGC, NOT MUSIC_VIDEO_TYPE_OMV
+        )
+        val wrongArtist = Track(
+            id = "mv000000005",
+            title = "Innocence (Official Music Video)",
+            artists = listOf(Link("Someone Else", "UC999")),
+            durationSec = 277,
+            musicVideo = true,
+        )
+
+        assertTrue(YtmRepository.isOfficialVideoMatch(officialFullMv, song))
+        assertFalse(YtmRepository.isOfficialVideoMatch(shortTrailer, song))
+        assertFalse(YtmRepository.isOfficialVideoMatch(unofficialCover, song))
+        assertFalse(YtmRepository.isOfficialVideoMatch(ugcUpload, song))
+        assertFalse(YtmRepository.isOfficialVideoMatch(wrongArtist, song))
     }
 }

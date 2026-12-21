@@ -1,6 +1,8 @@
 package com.aeri.music.feature.settings
 
 import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -42,8 +44,10 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.FormatAlignCenter
 import androidx.compose.material.icons.rounded.FormatBold
@@ -210,8 +214,15 @@ fun SettingsAndThemesScreen(
 ) {
     val visuals = LocalAeriVisuals.current
     val strings = LocalDanzyStrings.current
+    val context = LocalContext.current
     val availableCovers = rememberAvailableThemeCovers()
     var activePicker by remember { mutableStateOf<ActiveSettingsPicker?>(null) }
+
+    val openUrl: (String) -> Unit = { url ->
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
 
     val totalMb = remember(downloads) { downloads.sumOf { it.sizeBytes } / (1024f * 1024f) }
 
@@ -599,11 +610,59 @@ fun SettingsAndThemesScreen(
                 GroupDivider()
                 NavRow(
                     icon = Icons.Rounded.Info,
-                    title = "Ringkasan pembaruan (Changelog)",
+                    title = "Catatan rilis & pembaruan (GitHub)",
                     value = "v$currentVersion",
+                ) {
+                    openUrl(updateState.latestKnown?.htmlUrl ?: AppUpdater.RELEASES_PAGE)
+                }
+                GroupDivider()
+                NavRow(
+                    icon = Icons.Rounded.Code,
+                    title = "Lihat ringkasan lokal",
+                    value = "Changelog",
                 ) {
                     activePicker = ActiveSettingsPicker.Changelog
                 }
+                GroupDivider()
+                NavRow(
+                    icon = Icons.Rounded.Favorite,
+                    title = "Dukung developer di Saweria",
+                    value = "saweria.co/danzyyy19",
+                ) {
+                    openUrl("https://saweria.co/danzyyy19")
+                }
+            }
+        }
+
+        // 10. Clean Copyright Footer
+        item(key = "copyright_footer") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "D'Music v$currentVersion",
+                    color = visuals.textDim,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "Copyright © 2026 danzyyy · All rights reserved",
+                    color = visuals.textFaint,
+                    fontSize = 11.sp,
+                )
+                Text(
+                    text = "github.com/danzyyy19/d-music",
+                    color = visuals.accent.copy(alpha = 0.85f),
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { openUrl("https://github.com/danzyyy19/d-music") }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
             }
         }
     }
@@ -723,6 +782,7 @@ fun SettingsAndThemesScreen(
         ActiveSettingsPicker.Changelog -> ChangelogDialog(
             version = updateState.latestKnown?.tagName ?: "v$currentVersion",
             changelog = updateState.latestKnown?.changelog ?: AppUpdater.BUNDLED_CHANGELOG,
+            onOpenGitHub = { openUrl(updateState.latestKnown?.htmlUrl ?: AppUpdater.RELEASES_PAGE) },
             onDismiss = { activePicker = null },
         )
         null -> Unit
@@ -1227,6 +1287,7 @@ private fun DialogHeader(title: String, onDismiss: () -> Unit) {
 fun ChangelogDialog(
     version: String,
     changelog: String,
+    onOpenGitHub: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAeriVisuals.current
@@ -1241,7 +1302,7 @@ fun ChangelogDialog(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 DialogHeader("Ringkasan Rilis $version", onDismiss)
                 Column(
-                    modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                 ) {
                     Text(
                         text = changelog,
@@ -1250,13 +1311,22 @@ fun ChangelogDialog(
                         lineHeight = 20.sp,
                     )
                 }
-                Button(
-                    onClick = onDismiss,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Tutup", color = Color.White, fontWeight = FontWeight.Medium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = onOpenGitHub,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Buka GitHub", color = visuals.text, fontSize = 13.sp)
+                    }
+                    Button(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Tutup", color = Color.White, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
         }

@@ -118,6 +118,7 @@ class PlayerController(
     private var videoCandidates: List<InnerTubePlayerClient.VideoStreamUrl> = emptyList()
     private var videoCandidateIndex: Int = 0
     private var videoResumePosMs: Long = 0L
+    private var videoOffsetMs: Long = 0L
     private var videoWasPlaying: Boolean = true
 
     private val _state = MutableStateFlow(PlaybackUiState())
@@ -421,9 +422,11 @@ class PlayerController(
         val wasPlaying = player.isPlaying || player.playWhenReady
 
         if (st.videoMode) {
+            val audioPos = (resumePos - videoOffsetMs).coerceAtLeast(0L)
             videoCandidates = emptyList()
+            videoOffsetMs = 0L
             _state.update { it.copy(videoMode = false, videoLoading = false) }
-            playTrackAt(st.currentIndex, startAtMs = resumePos, autoPlay = wasPlaying)
+            playTrackAt(st.currentIndex, startAtMs = audioPos, autoPlay = wasPlaying)
             return
         }
 
@@ -436,14 +439,22 @@ class PlayerController(
         videoWasPlaying = wasPlaying
         _state.update { it.copy(videoLoading = true, error = null) }
         scope.launch {
-            val candidates = ytm.resolveVideoCandidates(track, maxHeight = 720)
-            if (candidates.isEmpty()) {
-                _state.update { it.copy(videoLoading = false, error = "Video tidak tersedia untuk lagu ini") }
+            val resolved = ytm.resolveVideoCandidates(track, maxHeight = 720)
+            if (resolved == null) {
+                _state.update {
+                    it.copy(
+                        videoLoading = false,
+                        error = "Video musik official tidak tersedia untuk lagu ini",
+                    )
+                }
                 return@launch
             }
+            val (officialMv, candidates) = resolved
+            videoOffsetMs = officialMv.offsetMs
             videoCandidates = candidates
             videoCandidateIndex = 0
-            loadVideoCandidate(track, candidates[0], resumePos, wasPlaying)
+            val targetPos = (resumePos + officialMv.offsetMs).coerceAtLeast(0L)
+            loadVideoCandidate(track, candidates[0], targetPos, wasPlaying)
         }
     }
 

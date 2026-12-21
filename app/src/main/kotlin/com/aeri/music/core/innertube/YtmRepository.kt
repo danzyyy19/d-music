@@ -17,8 +17,10 @@ import com.aeri.music.core.model.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -201,73 +203,203 @@ class YtmRepository(
         return runCatching { playerClient.visionOsVideoStream(videoId, vd, maxHeight) }.getOrNull()
     }
 
+    data class ResolvedMusicVideo(
+        val videoId: String,
+        val offsetMs: Long = 0L,
+    )
+
     /**
-     * Resolves the real 16:9 Official Music Video ID for an Audio Art Track on YouTube Music:
-     * 1. Checks `/youtubei/v1/next` (`playlistId = RDAMVM<id>`) for `counterpartRenderer`
-     * 2. Falls back to YouTube Music Video Search (`params = EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D`)
-     *    using `"<title> <artist>"` so Art Tracks (which only have a static 1:1 album cover video)
-     *    always switch to the REAL moving Official Music Video!
+     * Exact 1:1 port of ytm-rs's Official Music Video resolver (`paired_video` + `searched_video`):
+     * 1. If the playing track is already an Official Music Video (`track.musicVideo`), use it directly.
+     * 2. Check YouTube Music's own official Song↔MV pair (`counterpartRenderer` + `segmentMap` offset)
+     *    when signed in.
+     * 3. Search YouTube Music Videos (`MUSIC_VIDEO_TYPE_OMV` ONLY — strictly rejects UGC/fan uploads,
+     *    covers, live recordings, short trailers, and wrong artists!).
+     * 4. Returns null if no official full MV exists, instead of playing an unofficial/wrong video.
      */
-    suspend fun resolveMusicVideoId(track: Track): String {
-        val videoId = track.id
-        // 1. Official counterpart from YouTube Music watch panel
-        val next = runCatching {
-            api.call(
-                "next",
+    suspend fun resolveOfficialMusicVideo(track: Track): ResolvedMusicVideo? {
+        if (track.musicVideo) return ResolvedMusicVideo(track.id, 0L)
+
+        // 1. Official YouTube Music watch-panel counterpart (works for signed-in Premium accounts)
+        if (api.currentSession() != null) {
+            val next = runCatching {
+                api.call(
+                    "next",
+                    buildJsonObject {
+                        put("videoId", track.id)
+                        put("isAudioOnly", true)
+                        put("enablePersistentPlaylistPanel", true)
+                    },
+                    auth = true,
+                )
+            }.getOrNull()
+            if (next != null) {
+                parsePairedOfficialVideo(next, track.id)?.let { return it }
+            }
+        }
+
+        // 2. Signed-out YouTube Music Videos search filtered strictly to Official Music Videos (OMV)
+        val leadArtist = track.artists.firstOrNull()?.name.orEmpty()
+            .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        if (leadArtist.isBlank()) return null
+
+        val cleanSongTitle = track.title.trim()
+        val searchResp = runCatching {
+            api.callInEnglish(
+                "search",
                 buildJsonObject {
-                    put("videoId", videoId)
-                    put("playlistId", "RDAMVM$videoId")
-                    put("enablePersistentPlaylistPanel", true)
-                    put("isAudioOnly", true)
+                    put("query", "$cleanSongTitle $leadArtist")
+                    put("params", "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D") // Videos filter
                 },
                 auth = false,
             )
-        }.getOrNull()
-        if (next != null) {
-            val text = next.toString()
-            val idx = text.indexOf("\"counterpartRenderer\"")
-            if (idx >= 0) {
-                val sub = text.substring(idx, (idx + 1400).coerceAtMost(text.length))
-                val m = Regex(""""videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""").find(sub)
-                val mvId = m?.groupValues?.getOrNull(1)
-                if (!mvId.isNullOrBlank() && mvId != videoId) return mvId
-            }
-        }
+        }.getOrNull() ?: return null
 
-        // 2. YouTube Music Video Search (finds real Official MV for Topic / Art Tracks!)
-        val artist = track.artists.firstOrNull()?.name.orEmpty()
-            .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
-            .trim()
-        val query = listOf(track.title.trim(), artist).filter { it.isNotBlank() }.joinToString(" ")
-        if (query.isNotBlank()) {
-            val searchResp = runCatching {
-                api.call(
-                    "search",
-                    buildJsonObject {
-                        put("query", query)
-                        put("params", "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D") // Videos filter
-                    },
-                    auth = false,
-                )
-            }.getOrNull()
-            if (searchResp != null) {
-                val matches = Regex(""""videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""").findAll(searchResp.toString())
-                    .map { it.groupValues[1] }
-                    .distinct()
-                    .filter { it != videoId }
-                    .toList()
-                matches.firstOrNull()?.let { return it }
-            }
-        }
-        return videoId
+        val hits = YtmParser.parseSearchTrackPage(searchResp).tracks
+        val matched = hits.take(8).firstOrNull { hit -> isOfficialVideoMatch(hit, track) }
+        return matched?.let { ResolvedMusicVideo(it.id, 0L) }
     }
 
-    suspend fun resolveVideoCandidates(track: Track, maxHeight: Int = 720): List<InnerTubePlayerClient.VideoStreamUrl> {
+    suspend fun resolveVideoCandidates(
+        track: Track,
+        maxHeight: Int = 720,
+    ): Pair<ResolvedMusicVideo, List<InnerTubePlayerClient.VideoStreamUrl>>? {
+        val official = resolveOfficialMusicVideo(track) ?: return null
         val vd = api.visitorData(fresh = false)
-        val targetId = resolveMusicVideoId(track)
-        val primary = runCatching { playerClient.resolveVideoCandidates(targetId, vd, maxHeight) }.getOrDefault(emptyList())
-        if (primary.isNotEmpty() || targetId == track.id) return primary
-        return runCatching { playerClient.resolveVideoCandidates(track.id, vd, maxHeight) }.getOrDefault(emptyList())
+        val candidates = runCatching {
+            playerClient.resolveVideoCandidates(official.videoId, vd, maxHeight)
+        }.getOrDefault(emptyList())
+        if (candidates.isEmpty()) return null
+        return official to candidates
+    }
+
+    companion object {
+        private val VARIANT_WORDS = setOf(
+            "live", "cover", "remix", "acoustic", "karaoke", "nightcore", "instrumental",
+            "piano", "guitar", "drum", "bass", "reaction", "tutorial", "amv", "fmv",
+            "teaser", "trailer", "short", "sped", "slowed", "reverb", "8d", "mashup",
+            "parody", "concert", "fancam", "dance", "practice", "choreography", "lyric", "lyrics",
+        )
+
+        private val VIDEO_SUFFIX_REGEX = Regex(
+            """\s*[\(\[【「『]?\s*(?:official\s*(?:music\s*)?video|official\s*mv|music\s*video|m/v|mv|hd|4k|uhd|hq|full\s*ver\.?|ver\.?)\s*[\)\]】」』]?""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        internal fun parsePairedOfficialVideo(root: JsonObject, songId: String): ResolvedMusicVideo? {
+            val contents = root["contents"]?.jsonObject
+                ?.get("singleColumnMusicWatchNextResultsRenderer")?.jsonObject
+                ?.get("tabbedRenderer")?.jsonObject
+                ?.get("watchNextTabbedResultsRenderer")?.jsonObject
+                ?.get("tabs")?.jsonArray?.firstOrNull()?.jsonObject
+                ?.get("tabRenderer")?.jsonObject
+                ?.get("content")?.jsonObject
+                ?.get("musicQueueRenderer")?.jsonObject
+                ?.get("content")?.jsonObject
+                ?.get("playlistPanelRenderer")?.jsonObject
+                ?.get("contents")?.jsonArray
+                ?: return null
+
+            for (item in contents) {
+                val wrapper = item.jsonObject["playlistPanelVideoWrapperRenderer"]?.jsonObject ?: continue
+                val primaryId = wrapper["primaryRenderer"]?.jsonObject
+                    ?.get("playlistPanelVideoRenderer")?.jsonObject
+                    ?.get("videoId")?.jsonPrimitive?.contentOrNull
+                if (primaryId != songId) continue
+
+                for (cp in wrapper["counterpart"]?.jsonArray.orEmpty()) {
+                    val cpObj = cp.jsonObject
+                    val renderer = cpObj["counterpartRenderer"]?.jsonObject
+                        ?.get("playlistPanelVideoRenderer")?.jsonObject ?: continue
+                    val cpId = renderer["videoId"]?.jsonPrimitive?.contentOrNull ?: continue
+                    if (cpId == songId) continue
+                    val navStr = renderer["navigationEndpoint"]?.toString().orEmpty()
+                    if (!navStr.contains("MUSIC_VIDEO_TYPE_OMV")) continue
+
+                    val seg = cpObj["segmentMap"]?.jsonObject?.get("segment")?.jsonArray?.firstOrNull()?.jsonObject
+                    val videoStart = seg?.get("counterpartVideoStartTimeMilliseconds")?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                    val songStart = seg?.get("primaryVideoStartTimeMilliseconds")?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                    val offsetMs = if (videoStart != null && songStart != null) videoStart - songStart else 0L
+                    return ResolvedMusicVideo(cpId, offsetMs)
+                }
+            }
+            return null
+        }
+
+        /**
+         * Strict Official Music Video matching mirroring ytm-rs's `sure_video` & `same_song`:
+         * - Must be marked Official Music Video (`MUSIC_VIDEO_TYPE_OMV`), NEVER UGC/fan upload
+         * - Artist must match (same channel ID or normalized artist name)
+         * - Core song title must match, and no extra cover/live/short/remix qualifiers
+         * - Duration must be compatible with full song (rejects 1:37 Short Ver. trailers for 4:37 songs!)
+         */
+        internal fun isOfficialVideoMatch(video: Track, song: Track): Boolean {
+            if (!video.musicVideo) return false
+            if (video.id == song.id) return true
+
+            // 1. Duration check (rejects short trailers & full concerts)
+            val sDur = song.durationSec
+            val vDur = video.durationSec
+            if (sDur != null && sDur > 0 && vDur != null && vDur > 0) {
+                val minAllowed = (sDur * 0.70).toInt().coerceAtLeast(sDur - 35)
+                val maxAllowed = sDur + maxOf(90, sDur / 2)
+                if (vDur < minAllowed || vDur > maxAllowed) return false
+            }
+
+            // 2. Artist match
+            if (video.artists.isEmpty() || song.artists.isEmpty()) return false
+            val artistMatched = song.artists.any { sa ->
+                video.artists.any { va -> sameArtistName(va.id, va.name, sa.id, sa.name) }
+            }
+            if (!artistMatched) return false
+
+            // 3. Variant / qualifier safety (reject Cover / Live / Short / Acoustic / Nightcore / Lyric video unless song has it)
+            val songVariants = extractVariants(song.title)
+            val videoVariants = extractVariants(video.title)
+            if ((videoVariants - songVariants).isNotEmpty()) return false
+
+            // 4. Core title match (strip "Artist - " prefix and "(Official Music Video)" suffix)
+            val songNorm = normalizeTitleForMatch(song.title, song.artists.map { it.name })
+            val videoNorm = normalizeTitleForMatch(video.title, video.artists.map { it.name } + song.artists.map { it.name })
+            if (songNorm.isBlank() || videoNorm.isBlank()) return false
+
+            return videoNorm == songNorm ||
+                videoNorm.startsWith(songNorm) ||
+                songNorm.startsWith(videoNorm)
+        }
+
+        private fun sameArtistName(idA: String?, nameA: String, idB: String?, nameB: String): Boolean {
+            if (!idA.isNullOrBlank() && idA == idB) return true
+            val a = cleanNorm(nameA.replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), ""))
+            val b = cleanNorm(nameB.replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), ""))
+            if (a.isBlank() || b.isBlank()) return false
+            return a == b || a.contains(b) || b.contains(a)
+        }
+
+        private fun extractVariants(title: String): Set<String> {
+            val tokens = title.lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotBlank() }
+            return tokens.filter { it in VARIANT_WORDS }.toSet()
+        }
+
+        private fun normalizeTitleForMatch(raw: String, artistNames: List<String>): String {
+            var s = raw
+            // Strip leading "Artist - " if video title starts with the artist name
+            val dashIdx = s.indexOf(" - ")
+            if (dashIdx > 0) {
+                val lead = cleanNorm(s.substring(0, dashIdx))
+                if (artistNames.any { cleanNorm(it) == lead && lead.isNotBlank() }) {
+                    s = s.substring(dashIdx + 3)
+                }
+            }
+            s = VIDEO_SUFFIX_REGEX.replace(s, "")
+            // Strip parenthetical featuring tags for base title comparison
+            s = s.replace(Regex("""\s*[\(\[](?:feat\.?|ft\.?|featuring|with)[^\)\]]*[\)\]]""", RegexOption.IGNORE_CASE), "")
+            return cleanNorm(s)
+        }
+
+        private fun cleanNorm(s: String): String =
+            s.lowercase().replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
     }
 
     /**
