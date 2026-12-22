@@ -182,6 +182,8 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
     val relatedState by vm.related.collectAsStateWithLifecycle()
     val commentsState by vm.comments.collectAsStateWithLifecycle()
     val recognizePhase by vm.recognizePhase.collectAsStateWithLifecycle()
+    val humPhase by vm.humPhase.collectAsStateWithLifecycle()
+    val healthSnapshot by vm.healthSnapshot.collectAsStateWithLifecycle()
     val spotifyTransferState by vm.spotifyTransfer.collectAsStateWithLifecycle()
     val communityThemesState by vm.communityThemes.collectAsStateWithLifecycle()
     val themesFromFlow by vm.themesFlow.collectAsStateWithLifecycle()
@@ -762,6 +764,15 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                                             importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                         },
                                         onOpenCarMode = { carModeOpen = true },
+                                        healthSnapshot = healthSnapshot,
+                                        onRefreshHealth = vm::refreshAppHealth,
+                                        onSetSmoothAudioDucking = vm::setSmoothAudioDucking,
+                                        onSetAudioCacheLimitMb = vm::setAudioCacheLimitMb,
+                                        onClearAudioCache = vm::clearAudioDiskCache,
+                                        onClearImageCache = vm::clearImageDiskCache,
+                                        onClearLyricsCache = vm::clearLyricsDiskCache,
+                                        onClearOkHttpCache = vm::clearOkHttpDiskCache,
+                                        onOptimizeHealthNow = vm::optimizeAppHealthNow,
                                     )
                                 }
                             }
@@ -1103,22 +1114,30 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                 if (recognizeOpen) {
                     SongRecognitionDialog(
                         phase = recognizePhase,
+                        humPhase = humPhase,
+                        currentTrack = playback.currentTrack,
                         onStartAgain = vm::startSongRecognition,
+                        onStartHumPitch = vm::startHumPitchRecognition,
+                        onCancelHumPitch = vm::cancelHumPitchRecognition,
+                        onSaveContourForCurrent = vm::saveHumContourForCurrentTrack,
                         onIdentifyLyricsPhrase = vm::identifySongFromLyricsPhrase,
                         onIdentifyLyricsHypotheses = vm::identifySongFromLyricsHypotheses,
                         onCancel = vm::cancelSongRecognition,
                         onPlayTrack = { track ->
                             vm.resetSongRecognition()
+                            vm.resetHumPitchRecognition()
                             vm.container.playerController.playTrackWithSmartRadio(track)
                             nowPlayingOpen = true
                         },
                         onSearchQuery = { q ->
                             vm.resetSongRecognition()
+                            vm.resetHumPitchRecognition()
                             selectedTab = RootTab.Search
                             vm.submitSearch(q)
                         },
                         onDismiss = {
                             vm.cancelSongRecognition()
+                            vm.cancelHumPitchRecognition()
                             recognizeOpen = false
                         },
                     )

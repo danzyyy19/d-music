@@ -20,6 +20,21 @@ class MusicApplication : Application(), SingletonImageLoader.Factory {
         container = AppContainer(this)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::container.isInitialized) {
+            container.healthManager.onTrimMemory(level)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (::container.isInitialized) {
+            container.healthManager.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        }
+    }
+
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         val imageHttp = container.imageHttpClient
         return ImageLoader.Builder(context)

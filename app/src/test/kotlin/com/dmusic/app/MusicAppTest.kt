@@ -1284,4 +1284,76 @@ class MusicAppTest {
         assertTrue("Expected dialogs to be audited", dialogCount >= 30)
         assertEquals("Every modal Dialog must set dismissOnClickOutside = false", emptyList<String>(), offenders)
     }
+
+    @Test
+    fun v070DualCrossfadeAudioDuckingYinPitchAutoTreeAndReleaseAssets() {
+        // 1. Equal-power crossfade preserves constant loudness (out² + in² == 1.0 across [0..1])
+        for (step in 0..20) {
+            val p = step / 20f
+            val (outGain, inGain) = com.dmusic.app.core.player.SmoothAudioFocusManager.computeEqualPowerCrossfade(p)
+            val powerSum = outGain * outGain + inGain * inGain
+            assertEquals("Equal-power invariant failed at p=$p", 1.0f, powerSum, 0.002f)
+        }
+        assertEquals(1.0f, com.dmusic.app.core.player.SmoothAudioFocusManager.computeCosineRamp(1.0f, 0.24f, 0f), 0.001f)
+        assertEquals(0.24f, com.dmusic.app.core.player.SmoothAudioFocusManager.computeCosineRamp(1.0f, 0.24f, 1f), 0.001f)
+        assertEquals(0.62f, com.dmusic.app.core.player.SmoothAudioFocusManager.computeCosineRamp(1.0f, 0.24f, 0.5f), 0.001f)
+
+        // 2. YIN F0 estimator accurately identifies synthesized 440 Hz (A4) sine wave within ±3 Hz
+        val sr = com.dmusic.app.core.recognize.HumPitchRecognizer.SAMPLE_RATE
+        val frame440 = FloatArray(com.dmusic.app.core.recognize.HumPitchRecognizer.FRAME_SIZE) { i ->
+            (kotlin.math.sin(2.0 * Math.PI * 440.0 * i / sr) * 0.7).toFloat()
+        }
+        val (hz, conf) = com.dmusic.app.core.recognize.HumPitchRecognizer.estimatePitchYin(frame440, sr)
+        assertTrue("Expected ~440 Hz from YIN, got $hz Hz (conf=$conf)", kotlin.math.abs(hz - 440f) < 3.0f)
+        assertTrue("Expected high YIN periodicity confidence, got $conf", conf > 0.90f)
+        assertEquals("A4", com.dmusic.app.core.recognize.HumPitchRecognizer.midiToNoteName(69))
+
+        // 3. YIN contour extraction + DTW similarity is transposition-invariant (same melody in C4 vs G4)
+        fun synthMelody(midiNotes: List<Int>, noteDurSec: Double = 0.28): ShortArray {
+            val samplesPerNote = (sr * noteDurSec).toInt()
+            val out = ShortArray(midiNotes.size * samplesPerNote)
+            var idx = 0
+            for (midi in midiNotes) {
+                val freq = 440.0 * Math.pow(2.0, (midi - 69) / 12.0)
+                for (n in 0 until samplesPerNote) {
+                    val env = if (n < 160) n / 160.0 else if (n > samplesPerNote - 160) (samplesPerNote - n) / 160.0 else 1.0
+                    out[idx++] = (kotlin.math.sin(2.0 * Math.PI * freq * n / sr) * env * 22000.0).toInt().toShort()
+                }
+            }
+            return out
+        }
+        val melodyC = com.dmusic.app.core.recognize.HumPitchRecognizer.extractContour(
+            synthMelody(listOf(60, 62, 64, 67, 64, 62, 60))
+        )
+        val melodyG = com.dmusic.app.core.recognize.HumPitchRecognizer.extractContour(
+            synthMelody(listOf(67, 69, 71, 74, 71, 69, 67))
+        )
+        assertEquals(melodyC.intervals, melodyG.intervals)
+        assertEquals(melodyC.parsonsCode, melodyG.parsonsCode)
+        val sim = com.dmusic.app.core.recognize.HumPitchRecognizer.dtwIntervalSimilarity(melodyC.intervals, melodyG.intervals)
+        assertTrue("Transposed melody DTW similarity should be > 0.98, got $sim", sim > 0.98f)
+
+        // 4. Android Auto pagination + SimpleCache helpers + Health byte formatter
+        assertEquals(listOf(2, 3), com.dmusic.app.core.player.AndroidAutoLibraryTree.paginate(listOf(0, 1, 2, 3, 4), page = 1, pageSize = 2))
+        assertEquals(emptyList<Int>(), com.dmusic.app.core.player.AndroidAutoLibraryTree.paginate(listOf(0, 1), page = 5, pageSize = 2))
+        assertEquals("dmusic_audio_v1_abc123", com.dmusic.app.core.player.AudioDiskCacheManager.cacheKeyForTrack("abc123"))
+        assertEquals("Mati", com.dmusic.app.core.player.AudioDiskCacheManager.formatQuotaLabel(0))
+        assertEquals("250 MB", com.dmusic.app.core.player.AudioDiskCacheManager.formatQuotaLabel(250))
+        assertEquals("1 GB", com.dmusic.app.core.player.AudioDiskCacheManager.formatQuotaLabel(1024))
+        assertEquals("1.0 MB", com.dmusic.app.core.health.AppHealthManager.formatBytes(1024L * 1024L))
+
+        // 5. Release R8 ProGuard, ART Baseline Profile & Android Auto manifest/XML assets exist and are valid
+        val projectRoot = java.io.File(System.getProperty("user.dir") ?: ".")
+        val appDir = if (java.io.File(projectRoot, "src/main/AndroidManifest.xml").exists()) projectRoot
+        else java.io.File(projectRoot, "app")
+        val proguard = java.io.File(appDir, "proguard-rules.pro")
+        val baseline = java.io.File(appDir, "src/main/baseline-prof.txt")
+        val autoDesc = java.io.File(appDir, "src/main/res/xml/automotive_app_desc.xml")
+        val manifest = java.io.File(appDir, "src/main/AndroidManifest.xml").readText()
+        assertTrue("proguard-rules.pro must exist", proguard.exists() && proguard.readText().contains("kotlinx.serialization"))
+        assertTrue("baseline-prof.txt must exist", baseline.exists() && baseline.readText().contains("MainActivity"))
+        assertTrue("automotive_app_desc.xml must declare media", autoDesc.exists() && autoDesc.readText().contains("name=\"media\""))
+        assertTrue("AndroidManifest.xml must declare Android Auto metadata", manifest.contains("com.google.android.gms.car.application"))
+        assertTrue("AndroidManifest.xml must declare MediaLibraryService", manifest.contains("androidx.media3.session.MediaLibraryService"))
+    }
 }

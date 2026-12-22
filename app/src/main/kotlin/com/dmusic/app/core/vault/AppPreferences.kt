@@ -216,6 +216,8 @@ data class UserSettings(
     val btAutoEqEnabled: Boolean = true,
     val btDeviceEqProfilesJson: String = "{}",
     val crossfadeSec: Int = 0,
+    val smoothAudioDucking: Boolean = true,
+    val audioCacheLimitMb: Int = 250, // 0 = Off, 100..2048 MB SimpleCache LRU quota
     // Network & Proxy
     val proxyMode: ProxyMode = ProxyMode.System,
     val proxyCustomUrl: String = "",
@@ -306,6 +308,8 @@ class AppPreferences(private val context: Context) {
         val BT_AUTO_EQ = booleanPreferencesKey("bt_auto_eq")
         val BT_EQ_PROFILES = stringPreferencesKey("bt_eq_profiles_json")
         val CROSSFADE_SEC = intPreferencesKey("crossfade_sec")
+        val SMOOTH_AUDIO_DUCKING = booleanPreferencesKey("smooth_audio_ducking")
+        val AUDIO_CACHE_LIMIT_MB = intPreferencesKey("audio_cache_limit_mb")
         val PROXY_MODE = stringPreferencesKey("proxy_mode")
         val PROXY_CUSTOM_URL = stringPreferencesKey("proxy_custom_url")
         val BACKUP_STREAM_HLS = booleanPreferencesKey("backup_stream_hls")
@@ -406,6 +410,8 @@ class AppPreferences(private val context: Context) {
             btAutoEqEnabled = p[Keys.BT_AUTO_EQ] ?: true,
             btDeviceEqProfilesJson = p[Keys.BT_EQ_PROFILES]?.takeIf { it.isNotBlank() } ?: "{}",
             crossfadeSec = (p[Keys.CROSSFADE_SEC] ?: 0).coerceIn(0, 12),
+            smoothAudioDucking = p[Keys.SMOOTH_AUDIO_DUCKING] ?: true,
+            audioCacheLimitMb = (p[Keys.AUDIO_CACHE_LIMIT_MB] ?: 250).coerceIn(0, 2048),
             proxyMode = ProxyMode.entries.firstOrNull { it.name == p[Keys.PROXY_MODE] } ?: ProxyMode.System,
             proxyCustomUrl = p[Keys.PROXY_CUSTOM_URL] ?: "",
             backupStreamHls = p[Keys.BACKUP_STREAM_HLS] ?: false,
@@ -556,6 +562,8 @@ class AppPreferences(private val context: Context) {
         p[Keys.BT_AUTO_EQ] = s.btAutoEqEnabled
         p[Keys.BT_EQ_PROFILES] = s.btDeviceEqProfilesJson.ifBlank { "{}" }
         p[Keys.CROSSFADE_SEC] = s.crossfadeSec.coerceIn(0, 12)
+        p[Keys.SMOOTH_AUDIO_DUCKING] = s.smoothAudioDucking
+        p[Keys.AUDIO_CACHE_LIMIT_MB] = s.audioCacheLimitMb.coerceIn(0, 2048)
         p[Keys.NOTIF_ART_STYLE] = s.notifArtStyle.name
         p[Keys.NOTIF_ACTION_LEFT] = s.notifActionLeft.name
         p[Keys.NOTIF_ACTION_RIGHT] = s.notifActionRight.name
@@ -596,6 +604,8 @@ class AppPreferences(private val context: Context) {
         it[Keys.DISCORD_SHOW_BUTTONS] = showButtons
     }
     suspend fun setCrossfadeSec(sec: Int) = context.danzyDataStore.edit { it[Keys.CROSSFADE_SEC] = sec.coerceIn(0, 12) }
+    suspend fun setSmoothAudioDucking(on: Boolean) = context.danzyDataStore.edit { it[Keys.SMOOTH_AUDIO_DUCKING] = on }
+    suspend fun setAudioCacheLimitMb(mb: Int) = context.danzyDataStore.edit { it[Keys.AUDIO_CACHE_LIMIT_MB] = mb.coerceIn(0, 2048) }
     suspend fun setDownloadOpus(on: Boolean) = context.danzyDataStore.edit { it[Keys.DOWNLOAD_OPUS] = on }
     suspend fun setDownloadFolder(uri: String, label: String) = context.danzyDataStore.edit {
         it[Keys.DOWNLOAD_FOLDER_URI] = uri.trim()

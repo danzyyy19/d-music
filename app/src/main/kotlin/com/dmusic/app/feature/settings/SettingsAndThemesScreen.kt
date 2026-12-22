@@ -60,6 +60,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Code
@@ -83,13 +84,16 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Search
@@ -102,6 +106,7 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VpnKey
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.Widgets
 import coil3.compose.SubcomposeAsyncImage
@@ -161,12 +166,15 @@ import com.dmusic.app.core.designsystem.AppBrandLogo
 import com.dmusic.app.core.designsystem.LocalAppVisuals
 import com.dmusic.app.core.designsystem.LocalAppStrings
 import com.dmusic.app.core.designsystem.TranslationLanguages
+import com.dmusic.app.core.health.AppHealthManager
+import com.dmusic.app.core.health.AppHealthSnapshot
 import com.dmusic.app.core.integrations.DiscordRpcUiState
 import com.dmusic.app.core.integrations.DiscordTokenVerification
 import com.dmusic.app.core.jam.JamUiState
 import com.dmusic.app.core.model.GoogleSession
 import com.dmusic.app.core.network.ProxyMode
 import com.dmusic.app.core.network.ProxyUrlParser
+import com.dmusic.app.core.player.AudioDiskCacheManager
 import com.dmusic.app.core.player.AudioOutputDevice
 import com.dmusic.app.core.player.DeviceEqProfile
 import com.dmusic.app.core.player.TenBandEqAudioProcessor
@@ -201,6 +209,7 @@ private enum class SettingsPage(val title: String) {
     Playback("Pemutaran"),
     Lyrics("Lirik & terjemahan"),
     Offline("Offline & penyimpanan"),
+    Health("Kesehatan & memori"),
     Connections("Koneksi & sosial"),
     LanguageAndNetwork("Bahasa & jaringan"),
     About("Tentang D'Music"),
@@ -219,6 +228,7 @@ private enum class ActiveSettingsPicker {
     LyricWeight,
     LyricAlign,
     TranslationLang,
+    AudioCacheQuota,
     Equalizer,
     DiscordRpc,
     DiscordLogin,
@@ -340,6 +350,15 @@ fun SettingsAndThemesScreen(
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
     onOpenCarMode: () -> Unit = {},
+    healthSnapshot: AppHealthSnapshot = AppHealthSnapshot(),
+    onRefreshHealth: () -> Unit = {},
+    onSetSmoothAudioDucking: (Boolean) -> Unit = {},
+    onSetAudioCacheLimitMb: (Int) -> Unit = {},
+    onClearAudioCache: () -> Unit = {},
+    onClearImageCache: () -> Unit = {},
+    onClearLyricsCache: () -> Unit = {},
+    onClearOkHttpCache: () -> Unit = {},
+    onOptimizeHealthNow: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val visuals = LocalAppVisuals.current
@@ -361,6 +380,12 @@ fun SettingsAndThemesScreen(
 
     BackHandler(enabled = activePage != SettingsPage.Root) {
         activePage = SettingsPage.Root
+    }
+
+    LaunchedEffect(activePage) {
+        if (activePage == SettingsPage.Root || activePage == SettingsPage.Offline || activePage == SettingsPage.Health) {
+            onRefreshHealth()
+        }
     }
 
     val discordShort = when {
@@ -553,8 +578,16 @@ fun SettingsAndThemesScreen(
                         HubCategoryRow(
                             icon = Icons.Rounded.CloudOff,
                             title = strings.offlineStorage,
-                            subtitle = "${downloads.size} lagu · ${"%.1f".format(totalMb)} MB${if (settings.offlineMode) " · Offline" else ""}",
+                            subtitle = "${downloads.size} lagu · ${"%.1f".format(totalMb)} MB · Cache ${AudioDiskCacheManager.formatQuotaLabel(settings.audioCacheLimitMb)}",
                             onClick = { activePage = SettingsPage.Offline },
+                        )
+                    }
+                    item(key = "cat_health") {
+                        HubCategoryRow(
+                            icon = Icons.Rounded.MonitorHeart,
+                            title = "Kesehatan & memori",
+                            subtitle = "RAM ${"%.0f".format(healthSnapshot.heapUsedMb)} MB · Cache ${AppHealthManager.formatBytes(healthSnapshot.totalCacheBytes)}",
+                            onClick = { activePage = SettingsPage.Health },
                         )
                     }
                     item(key = "cat_connections") {
@@ -848,12 +881,20 @@ fun SettingsAndThemesScreen(
                     }
                     item(key = "aud_crossfade") {
                         FlatSliderRow(
-                            label = "Crossfade antar lagu",
+                            label = "Crossfade dual-player halus",
                             valueText = if (settings.crossfadeSec == 0) "Mati" else "${settings.crossfadeSec} detik",
                             value = settings.crossfadeSec.toFloat(),
                             range = 0f..12f,
                             steps = 11,
                             onValueChange = { onSetCrossfadeSec(it.toInt()) },
+                        )
+                    }
+                    item(key = "aud_ducking") {
+                        FlatSwitchRow(
+                            "Audio Focus Ducking halus",
+                            "Turunkan & naikkan volume secara mulus saat navigasi Maps atau notifikasi berbunyi",
+                            settings.smoothAudioDucking,
+                            onSetSmoothAudioDucking,
                         )
                     }
                     item(key = "aud_div") { FlatDivider() }
@@ -1127,6 +1168,24 @@ fun SettingsAndThemesScreen(
                         }
                     }
                     item(key = "off_div") { FlatDivider() }
+                    item(key = "off_audio_cache") {
+                        FlatNavRow(
+                            title = "Cache audio disk (SimpleCache)",
+                            value = AudioDiskCacheManager.formatQuotaLabel(settings.audioCacheLimitMb),
+                            subtitle = "Lagu yang baru diputar disimpan otomatis agar terbuka 0ms & hemat data (${AppHealthManager.formatBytes(healthSnapshot.audioCacheUsedBytes)} terpakai)",
+                        ) {
+                            activePicker = ActiveSettingsPicker.AudioCacheQuota
+                        }
+                    }
+                    item(key = "off_health_jump") {
+                        FlatNavRow(
+                            title = "Diagnostik memori & bersihkan cache",
+                            value = AppHealthManager.formatBytes(healthSnapshot.totalCacheBytes),
+                            subtitle = "Pantau RAM, cache sampul, lirik & jaringan OkHttp secara real-time",
+                        ) {
+                            activePage = SettingsPage.Health
+                        }
+                    }
                     item(key = "off_usage") {
                         Column(
                             modifier = Modifier
@@ -1172,6 +1231,164 @@ fun SettingsAndThemesScreen(
                         ) {
                             Text("Hapus riwayat & statistik putar", color = visuals.danger, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         }
+                    }
+                }
+            }
+
+            SettingsPage.Health -> {
+                val tnumStyle = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+                SettingsSubPageScaffold(
+                    title = page.title,
+                    onBack = { activePage = SettingsPage.Root },
+                ) {
+                    item(key = "hlth_ram_card") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Rounded.Memory, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                                    Text("Memori JVM (RAM)", color = visuals.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "${"%.1f".format(healthSnapshot.heapUsedMb)} / ${"%.0f".format(healthSnapshot.heapMaxMb)} MB",
+                                        color = visuals.textDim,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = tnumStyle,
+                                    )
+                                    IconButton(onClick = onRefreshHealth, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Rounded.Refresh, "Segarkan", tint = visuals.textDim, modifier = Modifier.size(17.dp))
+                                    }
+                                }
+                            }
+                            LinearProgressIndicator(
+                                progress = { healthSnapshot.heapUsageRatio.coerceIn(0.03f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                                color = if (healthSnapshot.heapUsageRatio > 0.80f) visuals.danger else visuals.accent,
+                                trackColor = visuals.text.copy(alpha = 0.10f),
+                            )
+                            Text(
+                                text = "Auto-Recovery: ${healthSnapshot.autoRecoveryCount}× · ${healthSnapshot.lastRecoveryNote}",
+                                color = visuals.textDim,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                            DMusicPrimaryButton(
+                                text = "Optimalkan Memori & Jaringan Sekarang",
+                                icon = Icons.Rounded.CleaningServices,
+                                onClick = onOptimizeHealthNow,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        FlatDivider()
+                    }
+
+                    item(key = "hlth_cache_hdr") { SubSectionTitle("Rincian cache terkelola") }
+
+                    item(key = "hlth_audio_cache") {
+                        HealthCacheRow(
+                            title = "Cache Audio Disk (SimpleCache)",
+                            detail = "${AppHealthManager.formatBytes(healthSnapshot.audioCacheUsedBytes)} / ${AudioDiskCacheManager.formatQuotaLabel(settings.audioCacheLimitMb)} · ${healthSnapshot.audioCacheTrackCount} berkas",
+                            actionLabel = "Bersihkan",
+                            onAction = onClearAudioCache,
+                            onRowClick = { activePicker = ActiveSettingsPicker.AudioCacheQuota },
+                        )
+                    }
+                    item(key = "hlth_image_cache") {
+                        HealthCacheRow(
+                            title = "Cache Sampul Album (Coil 3)",
+                            detail = "${AppHealthManager.formatBytes(healthSnapshot.imageCacheBytes)} / 128 MB",
+                            actionLabel = "Bersihkan",
+                            onAction = onClearImageCache,
+                        )
+                    }
+                    item(key = "hlth_lyrics_cache") {
+                        HealthCacheRow(
+                            title = "Cache Lirik & Terjemahan",
+                            detail = AppHealthManager.formatBytes(healthSnapshot.lyricsCacheBytes),
+                            actionLabel = "Bersihkan",
+                            onAction = onClearLyricsCache,
+                        )
+                    }
+                    item(key = "hlth_okhttp_cache") {
+                        HealthCacheRow(
+                            title = "Cache Jaringan OkHttp (32 MB)",
+                            detail = "${AppHealthManager.formatBytes(healthSnapshot.okhttpCacheBytes)} · ${healthSnapshot.activeConnections} soket (${healthSnapshot.idleConnections} idle) · ${healthSnapshot.dnsCachedHosts} DNS",
+                            actionLabel = "Bersihkan",
+                            onAction = onClearOkHttpCache,
+                        )
+                    }
+
+                    item(key = "hlth_perm_div") { FlatDivider() }
+                    item(key = "hlth_perm_hdr") { SubSectionTitle("Kesehatan latar belakang & Android Auto") }
+
+                    item(key = "hlth_perm_battery") {
+                        HealthStatusRow(
+                            title = "Bebas penghemat baterai",
+                            ok = healthSnapshot.batteryUnrestricted,
+                            okText = "Bebas",
+                            warnText = "Atur sekarang",
+                            subtitle = if (healthSnapshot.batteryUnrestricted) "Aman saat layar mati, menyetir & Android Auto" else "Ketuk agar OS tidak menutup pemutar musik saat sleep",
+                            onClick = {
+                                runCatching {
+                                    @Suppress("BatteryLife")
+                                    context.startActivity(
+                                        Intent(
+                                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                            Uri.parse("package:${context.packageName}"),
+                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            },
+                        )
+                    }
+                    item(key = "hlth_perm_overlay") {
+                        HealthStatusRow(
+                            title = "Izin Overlay (Dynamic Island)",
+                            ok = healthSnapshot.overlayGranted,
+                            okText = "Diizinkan",
+                            warnText = "Belum",
+                            subtitle = "Diperlukan untuk menampilkan pil lirik Dynamic Island di atas aplikasi lain",
+                            onClick = {
+                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                Uri.parse("package:${context.packageName}"),
+                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    item(key = "hlth_perm_notif") {
+                        HealthStatusRow(
+                            title = "Notifikasi media & kontrol layar kunci",
+                            ok = healthSnapshot.notificationsGranted,
+                            okText = "Aktif",
+                            warnText = "Periksa",
+                            subtitle = "Menjaga layanan foreground MediaLibraryService & Android Auto tetap stabil",
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -1440,6 +1657,24 @@ fun SettingsAndThemesScreen(
             onSelect = { onSetTranslationLang(it); activePicker = null },
             onDismiss = { activePicker = null },
         )
+        ActiveSettingsPicker.AudioCacheQuota -> SingleChoicePickerDialog(
+            title = "Batas cache audio disk",
+            options = AudioDiskCacheManager.QUOTA_PRESETS_MB,
+            selected = settings.audioCacheLimitMb,
+            labelOf = { AudioDiskCacheManager.formatQuotaLabel(it) },
+            subtitleOf = { mb ->
+                when (mb) {
+                    0 -> "Streaming langsung tanpa menyimpan cache sementara"
+                    100 -> "Hemat ruang (~20 lagu terbaru)"
+                    250 -> "Rekomendasi (~50 lagu terbaru)"
+                    500 -> "Cukup besar (~100 lagu terbaru)"
+                    1024 -> "Besar (~200 lagu, instan saat diputar ulang)"
+                    else -> "Maksimal (~400 lagu tersimpan di cache LRU)"
+                }
+            },
+            onSelect = { onSetAudioCacheLimitMb(it); activePicker = null },
+            onDismiss = { activePicker = null },
+        )
         ActiveSettingsPicker.Equalizer -> com.dmusic.app.feature.player.EqualizerDialog(
             enabled = settings.eqEnabled,
             presetName = settings.eqPresetName,
@@ -1688,6 +1923,91 @@ private fun FlatNavRow(
             null,
             tint = visuals.textFaint,
             modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun HealthCacheRow(
+    title: String,
+    detail: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+    onRowClick: (() -> Unit)? = null,
+) {
+    val visuals = LocalAppVisuals.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onRowClick != null) Modifier.clickable(onClick = onRowClick) else Modifier)
+            .padding(horizontal = 20.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = visuals.text, fontSize = 15.sp, fontWeight = FontWeight.Normal)
+            Text(
+                text = detail,
+                color = visuals.textDim,
+                fontSize = 12.sp,
+                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = actionLabel,
+            color = visuals.accent,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(visuals.accent.copy(alpha = 0.10f))
+                .clickable(onClick = onAction)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun HealthStatusRow(
+    title: String,
+    ok: Boolean,
+    okText: String,
+    warnText: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    val badgeColor = if (ok) {
+        if (visuals.isLight) Color(0xFF15803D) else Color(0xFF34D399)
+    } else {
+        if (visuals.isLight) Color(0xFFB45309) else Color(0xFFFBBF24)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+            contentDescription = null,
+            tint = badgeColor,
+            modifier = Modifier.size(19.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = visuals.text, fontSize = 15.sp, fontWeight = FontWeight.Normal)
+            Text(subtitle, color = visuals.textDim, fontSize = 12.sp, lineHeight = 17.sp)
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = if (ok) okText else warnText,
+            color = badgeColor,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
         )
     }
 }

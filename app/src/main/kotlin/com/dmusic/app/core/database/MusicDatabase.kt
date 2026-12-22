@@ -98,6 +98,18 @@ data class OfflinePlaylistBackupRow(
     val videoIds: List<String> = emptyList(),
 )
 
+data class SavedMelodyFingerprint(
+    val id: Long = 0L,
+    val videoId: String,
+    val title: String,
+    val artists: String,
+    val thumbUrl: String? = null,
+    val intervals: List<Int>,
+    val parsonsCode: String,
+    val bpm: Int = 0,
+    val createdAtMs: Long = 0L,
+)
+
 data class HistoryEntry(
     val id: Long,
     val track: Track,
@@ -256,6 +268,22 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_search_items_time ON search_history_items(searched_at_ms DESC)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS melody_fingerprints (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                video_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                artists TEXT NOT NULL,
+                thumb_url TEXT,
+                intervals_csv TEXT NOT NULL,
+                parsons_code TEXT NOT NULL,
+                bpm INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_melody_video ON melody_fingerprints(video_id)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -274,6 +302,61 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
                 )
             }
         }
+    }
+
+    // ------------------------------------------------------------------ Acoustic Hum Melody Fingerprints
+
+    @Synchronized
+    fun saveMelodyFingerprint(
+        track: Track,
+        intervals: List<Int>,
+        parsonsCode: String,
+        bpm: Int,
+    ) {
+        if (intervals.size < 3) return
+        val csv = intervals.joinToString(",")
+        writableDatabase.delete("melody_fingerprints", "video_id = ? AND parsons_code = ?", arrayOf(track.id, parsonsCode))
+        val cv = ContentValues().apply {
+            put("video_id", track.id)
+            put("title", track.title)
+            put("artists", track.artistLine)
+            put("thumb_url", track.bestThumbUrl(300))
+            put("intervals_csv", csv)
+            put("parsons_code", parsonsCode)
+            put("bpm", bpm.coerceIn(0, 260))
+            put("created_at_ms", System.currentTimeMillis())
+        }
+        writableDatabase.insert("melody_fingerprints", null, cv)
+    }
+
+    @Synchronized
+    fun listMelodyFingerprints(): List<SavedMelodyFingerprint> {
+        val out = mutableListOf<SavedMelodyFingerprint>()
+        readableDatabase.rawQuery(
+            "SELECT id, video_id, title, artists, thumb_url, intervals_csv, parsons_code, bpm, created_at_ms FROM melody_fingerprints ORDER BY created_at_ms DESC LIMIT 500",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val csv = c.getString(5).orEmpty()
+                val ints = csv.split(',').mapNotNull { it.trim().toIntOrNull() }
+                if (ints.size >= 3) {
+                    out.add(
+                        SavedMelodyFingerprint(
+                            id = c.getLong(0),
+                            videoId = c.getString(1),
+                            title = c.getString(2),
+                            artists = c.getString(3),
+                            thumbUrl = c.getString(4),
+                            intervals = ints,
+                            parsonsCode = c.getString(6).orEmpty(),
+                            bpm = c.getInt(7),
+                            createdAtMs = c.getLong(8),
+                        )
+                    )
+                }
+            }
+        }
+        return out
     }
 
     // ------------------------------------------------------------------ Downloads
@@ -1178,7 +1261,7 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
 
     companion object {
         private const val DB_NAME = "danzy_music.db"
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
         private const val BACKUP_FILE_NAME = "dmusic_history_backup.json"
 
         private val MONTH_NAMES_ID = arrayOf(

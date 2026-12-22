@@ -28,16 +28,19 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.CommandButton
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
-import com.dmusic.app.MusicApplication
 import com.dmusic.app.MainActivity
+import com.dmusic.app.MusicApplication
 import com.dmusic.app.R
 import com.dmusic.app.core.network.StreamResolverClient
 import com.dmusic.app.core.vault.NotificationActionChoice
 import com.dmusic.app.core.vault.UserSettings
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -48,21 +51,27 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.CopyOnWriteArraySet
 
 /**
- * Foreground background-playback service powered by Jetpack Media3 (`MediaSessionService` + `ExoPlayer`),
- * with:
- * - Custom 10-band Peaking Biquad Equalizer (`TenBandEqAudioProcessor`)
- * - Customizable Android Media Notification buttons (Like, Shuffle, Repeat, -10s, +10s, Stop)
- * - Live customized Notification Album Art styles & subtitle modes without interrupting playback!
+ * Full Android Auto `MediaLibraryService` & Dual-Deck Background Audio Engine:
+ * - Browsable Android Auto & Google Assistant media tree (Terakhir Diputar, Offline, Playlist, Sering Diputar + Voice Search)
+ * - Dual ExoPlayer Decks (Deck A + Deck B) sharing `AudioDiskCacheManager` (`SimpleCache`) and synced 10-Band EQ
+ *   for true equal-power seamless crossfade with 0ms discontinuity via `MediaLibrarySession.setPlayer(...)`
+ * - Smooth cosine Audio Focus Ducking managed by `SmoothAudioFocusManager`
+ * - Custom Media Notification buttons, styled 2:1 Samsung One UI artwork, Lockscreen Player, & Dynamic Island Lyrics
  */
-class MusicPlaybackService : MediaSessionService() {
-    private var mediaSession: MediaSession? = null
-    private var player: ExoPlayer? = null
+class MusicPlaybackService : MediaLibraryService() {
+    private var mediaLibrarySession: MediaLibrarySession? = null
+    private var activePlayer: ExoPlayer? = null
+    private var secondaryPlayer: ExoPlayer? = null
+    private var activeSessionWrapper: Player? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val autoTree = AndroidAutoLibraryTree()
 
     @Volatile
     private var latestStyledMeta: MediaMetadata? = null
@@ -75,13 +84,10 @@ class MusicPlaybackService : MediaSessionService() {
     private val sessionListeners = CopyOnWriteArraySet<Player.Listener>()
 
     @OptIn(UnstableApi::class)
-    override fun onCreate() {
-        super.onCreate()
-        val app = application as MusicApplication
-        val eqProcessor = app.container.eqProcessor
-        val controller = app.container.playerController
-        val preferences = app.container.preferences
-
+    private fun buildExoDeck(
+        eqProc: TenBandEqAudioProcessor,
+        app: MusicApplication,
+    ): ExoPlayer {
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -89,20 +95,19 @@ class MusicPlaybackService : MediaSessionService() {
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    .setAudioProcessors(arrayOf(eqProcessor))
+                    .setAudioProcessors(arrayOf(eqProc))
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .build()
             }
         }
 
-        val dataSourceFactory = ChunkedStreamDataSource.Factory(
+        val upstreamFactory = ChunkedStreamDataSource.Factory(
             httpClient = app.container.httpClient,
             userAgent = StreamResolverClient.VISIONOS_UA,
         )
+        val cachedDataSourceFactory = app.container.audioDiskCache.wrapDataSourceFactory(upstreamFactory)
 
-        // Full-song resilient buffer: starts in just 350ms, then caches up to 5 minutes ahead (~4 MB Opus)
-        // so driving through tunnels or brief cellular dead zones NEVER interrupts the active song!
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 60_000,
@@ -113,29 +118,27 @@ class MusicPlaybackService : MediaSessionService() {
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        // Fast fail-over policy for expired/IP-bound YouTube 403/410 URLs (0ms wasted -> immediate fresh URL re-resolve)
-        // while keeping bounded retries on transient socket blips!
-        val loadErrorPolicy = createLoadErrorHandlingPolicy()
-
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
-            .setLoadErrorHandlingPolicy(loadErrorPolicy)
+        val mediaSourceFactory = DefaultMediaSourceFactory(cachedDataSourceFactory)
+            .setLoadErrorHandlingPolicy(createLoadErrorHandlingPolicy())
 
-        val exo = ExoPlayer.Builder(this, renderersFactory)
+        // handleAudioFocus = false -> delegated cleanly to SmoothAudioFocusManager for velvety cosine ducking!
+        return ExoPlayer.Builder(this, renderersFactory)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory)
-            .setAudioAttributes(audioAttrs, true)
+            .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ false)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+    }
 
-        // Wrap ExoPlayer so Android System Media Notification ALWAYS shows Previous + Play/Pause + Next
-        // AND reflects live styled notification metadata without restarting playback!
-        val sessionPlayer = object : ForwardingPlayer(exo) {
+    @OptIn(UnstableApi::class)
+    private fun wrapDeckForSession(deck: ExoPlayer, controller: PlayerController): ForwardingPlayer {
+        return object : ForwardingPlayer(deck) {
             override fun addListener(listener: Player.Listener) {
                 sessionListeners.add(listener)
                 super.addListener(listener)
@@ -186,8 +189,27 @@ class MusicPlaybackService : MediaSessionService() {
             override fun seekToPrevious() = controller.skipPrevious()
             override fun seekToPreviousMediaItem() = controller.skipPrevious()
         }
+    }
 
-        val callback = object : MediaSession.Callback {
+    @OptIn(UnstableApi::class)
+    override fun onCreate() {
+        super.onCreate()
+        val app = application as MusicApplication
+        val controller = app.container.playerController
+        val preferences = app.container.preferences
+        val database = app.container.database
+        val downloadManager = app.container.downloadManager
+        val musicRepo = app.container.musicRepository
+
+        val deckA = buildExoDeck(app.container.eqProcessor, app)
+        val deckB = buildExoDeck(app.container.eqProcessorSecondary, app)
+        activePlayer = deckA
+        secondaryPlayer = deckB
+
+        val initialWrapper = wrapDeckForSession(deckA, controller)
+        activeSessionWrapper = initialWrapper
+
+        val libraryCallback = object : MediaLibrarySession.Callback {
             override fun onConnect(
                 session: MediaSession,
                 controllerInfo: MediaSession.ControllerInfo,
@@ -221,9 +243,16 @@ class MusicPlaybackService : MediaSessionService() {
                     CMD_FORWARD_10 -> controller.seekTo(controller.positionMs.value + 10_000L)
                     CMD_STOP_CLOSE -> {
                         controller.onStoppedFromNotification()
-                        exo.pause()
-                        exo.stop()
-                        exo.clearMediaItems()
+                        activePlayer?.apply {
+                            pause()
+                            stop()
+                            clearMediaItems()
+                        }
+                        secondaryPlayer?.apply {
+                            pause()
+                            stop()
+                            clearMediaItems()
+                        }
                         @Suppress("DEPRECATION")
                         stopForeground(true)
                         stopSelf()
@@ -237,11 +266,149 @@ class MusicPlaybackService : MediaSessionService() {
                 controllerInfo: MediaSession.ControllerInfo,
             ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
                 controller.resumeFromColdStart()
-                val cur = exo.currentMediaItem
+                val cur = activePlayer?.currentMediaItem
                 val items = if (cur != null) listOf(cur) else emptyList()
                 return Futures.immediateFuture(
-                    MediaSession.MediaItemsWithStartPosition(items, 0, exo.currentPosition.coerceAtLeast(0L))
+                    MediaSession.MediaItemsWithStartPosition(items, 0, activePlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L)
                 )
+            }
+
+            // -------------------------------------------------- Android Auto Browsable Media Tree
+
+            override fun onGetLibraryRoot(
+                session: MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                params: LibraryParams?,
+            ): ListenableFuture<LibraryResult<MediaItem>> {
+                return Futures.immediateFuture(LibraryResult.ofItem(autoTree.rootItem(), params))
+            }
+
+            override fun onGetChildren(
+                session: MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                parentId: String,
+                page: Int,
+                pageSize: Int,
+                params: LibraryParams?,
+            ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = serviceScope.future {
+                val allItems = withContext(Dispatchers.IO) {
+                    val stats = runCatching { database.getListeningStats() }.getOrDefault(com.dmusic.app.core.database.ListeningStats())
+                    autoTree.childrenFor(
+                        parentId = parentId,
+                        stats = stats,
+                        downloads = downloadManager.downloads.value,
+                        offlinePlaylists = downloadManager.offlinePlaylists.value,
+                    )
+                }
+                val paged = AndroidAutoLibraryTree.paginate(allItems, page, pageSize.coerceIn(1, 100))
+                LibraryResult.ofItemList(ImmutableList.copyOf(paged), params)
+            }
+
+            override fun onGetItem(
+                session: MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                mediaId: String,
+            ): ListenableFuture<LibraryResult<MediaItem>> {
+                val ctx = autoTree.lookupTrackContext(mediaId)
+                return if (ctx != null) {
+                    Futures.immediateFuture(LibraryResult.ofItem(autoTree.playableItem(ctx.track, ctx.queue), null))
+                } else {
+                    Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+                }
+            }
+
+            override fun onSearch(
+                session: MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                query: String,
+                params: LibraryParams?,
+            ): ListenableFuture<LibraryResult<Void>> = serviceScope.future {
+                val clean = query.trim()
+                if (clean.isEmpty()) {
+                    return@future LibraryResult.ofVoid(params)
+                }
+                val found = withContext(Dispatchers.IO) {
+                    val localMatches = downloadManager.downloads.value
+                        .map { it.track }
+                        .filter { it.title.contains(clean, true) || it.artistLine.contains(clean, true) }
+                    val remoteMatches = if (app.container.networkMonitor.isOnline) {
+                        runCatching { musicRepo.searchSongsRaw(clean).tracks.take(15) }.getOrDefault(emptyList())
+                    } else emptyList()
+                    (localMatches + remoteMatches).distinctBy { it.id }.take(20)
+                }
+                val items = autoTree.registerSearchResults(clean, found)
+                session.notifySearchResultChanged(browser, clean, items.size, params)
+                LibraryResult.ofVoid(params)
+            }
+
+            override fun onGetSearchResult(
+                session: MediaLibrarySession,
+                browser: MediaSession.ControllerInfo,
+                query: String,
+                page: Int,
+                pageSize: Int,
+                params: LibraryParams?,
+            ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+                val all = autoTree.getSearchResults(query)
+                val paged = AndroidAutoLibraryTree.paginate(all, page, pageSize.coerceIn(1, 50))
+                return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(paged), params))
+            }
+
+            override fun onSetMediaItems(
+                mediaSession: MediaSession,
+                controllerInfo: MediaSession.ControllerInfo,
+                mediaItems: MutableList<MediaItem>,
+                startIndex: Int,
+                startPositionMs: Long,
+            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                val picked = mediaItems.getOrNull(startIndex.coerceAtLeast(0)) ?: mediaItems.firstOrNull()
+                if (picked != null) {
+                    val ctx = autoTree.lookupTrackContext(picked.mediaId)
+                    if (ctx != null) {
+                        controller.playTrack(ctx.track, ctx.queue)
+                        return Futures.immediateFuture(
+                            MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L)
+                        )
+                    }
+                    // Voice assistant query ("Ok Google, play ... on D'Music")
+                    val voiceQuery = picked.requestMetadata.searchQuery
+                        ?.takeIf { it.isNotBlank() }
+                        ?: picked.mediaMetadata.title?.toString()?.takeIf { it.isNotBlank() }
+                    if (!voiceQuery.isNullOrBlank()) {
+                        serviceScope.launch {
+                            val match = withContext(Dispatchers.IO) {
+                                downloadManager.downloads.value.firstOrNull {
+                                    it.track.title.contains(voiceQuery, true) || it.track.artistLine.contains(voiceQuery, true)
+                                }?.track ?: runCatching {
+                                    musicRepo.searchSongsRaw(voiceQuery).tracks.firstOrNull()
+                                }.getOrNull()
+                            }
+                            if (match != null) {
+                                controller.playTrackWithSmartRadio(match)
+                            }
+                        }
+                        return Futures.immediateFuture(
+                            MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L)
+                        )
+                    }
+                }
+                return super.onSetMediaItems(mediaSession, controllerInfo, mediaItems, startIndex, startPositionMs)
+            }
+
+            override fun onAddMediaItems(
+                mediaSession: MediaSession,
+                controllerInfo: MediaSession.ControllerInfo,
+                mediaItems: MutableList<MediaItem>,
+            ): ListenableFuture<MutableList<MediaItem>> {
+                val first = mediaItems.firstOrNull()
+                if (first != null) {
+                    val ctx = autoTree.lookupTrackContext(first.mediaId)
+                    if (ctx != null) {
+                        controller.playTrack(ctx.track, ctx.queue)
+                        return Futures.immediateFuture(mutableListOf())
+                    }
+                }
+                return Futures.immediateFuture(mediaItems)
             }
         }
 
@@ -255,13 +422,29 @@ class MusicPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        player = exo
-        val session = MediaSession.Builder(this, sessionPlayer)
+        val session = MediaLibrarySession.Builder(this, initialWrapper, libraryCallback)
             .setSessionActivity(sessionActivity)
-            .setCallback(callback)
             .build()
-        mediaSession = session
-        controller.attachPlayer(exo)
+        mediaLibrarySession = session
+
+        // Attach Dual Decks (A + B) and live session player swap handler for zero-glitch equal-power crossfade!
+        controller.attachPlayer(
+            player = deckA,
+            secondary = deckB,
+            onSwapActiveDeck = { newPrimary ->
+                val oldPrimary = activePlayer
+                activePlayer = newPrimary
+                if (oldPrimary != null && oldPrimary !== newPrimary) {
+                    secondaryPlayer = oldPrimary
+                }
+                val nextWrapper = wrapDeckForSession(newPrimary, controller)
+                activeSessionWrapper = nextWrapper
+                runCatching { session.setPlayer(nextWrapper) }
+                runCatching {
+                    onUpdateNotification(session, /* startInForegroundRequired = */ controller.shouldStayInForeground())
+                }
+            },
+        )
 
         // Track Lockscreen Player preference and global lyric offset
         serviceScope.launch {
@@ -327,6 +510,7 @@ class MusicPlaybackService : MediaSessionService() {
                     }
                 }
         }
+
         val screenRecv = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent?.action != Intent.ACTION_SCREEN_OFF) return
@@ -389,31 +573,32 @@ class MusicPlaybackService : MediaSessionService() {
                 latestStyledMeta = meta
                 if (meta != null) {
                     val expectedTrackId = controller.state.value.currentTrack?.id
-                    // 1. Update ExoPlayer's live MediaItem metadata in-place (seamless, zero audio interruption)
-                    //    GUARDED by matching mediaId so async artwork renders NEVER corrupt a gaplessly advanced next track!
+                    val liveExo = activePlayer
                     runCatching {
-                        val curItem = exo.currentMediaItem
-                        if (curItem != null &&
-                            exo.mediaItemCount > 0 &&
+                        val curItem = liveExo?.currentMediaItem
+                        if (liveExo != null &&
+                            curItem != null &&
+                            liveExo.mediaItemCount > 0 &&
                             !controller.state.value.videoMode &&
                             (expectedTrackId == null || curItem.mediaId == expectedTrackId)
                         ) {
-                            val idx = exo.currentMediaItemIndex.coerceIn(0, exo.mediaItemCount - 1)
-                            exo.replaceMediaItem(idx, curItem.buildUpon().setMediaMetadata(meta).build())
+                            val idx = liveExo.currentMediaItemIndex.coerceIn(0, liveExo.mediaItemCount - 1)
+                            liveExo.replaceMediaItem(idx, curItem.buildUpon().setMediaMetadata(meta).build())
                         }
                     }.onFailure {
                         runCatching { Log.w("DMusicNotif", "replaceMediaItem skipped: ${it.message}") }
                     }
 
-                    // 2. Also fire BOTH onMediaMetadataChanged AND onEvents(EVENT_MEDIA_METADATA_CHANGED)
-                    //    (Media3 1.5/1.6 MediaSessionImpl listens to onEvents!) + request notification refresh.
-                    val events = Player.Events(
-                        FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build()
-                    )
-                    sessionListeners.forEach { listener ->
-                        runCatching {
-                            listener.onMediaMetadataChanged(meta)
-                            listener.onEvents(sessionPlayer, events)
+                    val wrapper = activeSessionWrapper
+                    if (wrapper != null) {
+                        val events = Player.Events(
+                            FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build()
+                        )
+                        sessionListeners.forEach { listener ->
+                            runCatching {
+                                listener.onMediaMetadataChanged(meta)
+                                listener.onEvents(wrapper, events)
+                            }
                         }
                     }
                     runCatching {
@@ -485,7 +670,7 @@ class MusicPlaybackService : MediaSessionService() {
         return list
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = mediaLibrarySession
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
@@ -505,9 +690,14 @@ class MusicPlaybackService : MediaSessionService() {
         pc?.flushHistoryNow()
         val shouldStop = pc?.shouldStopOnTaskRemoved() ?: false
         val keepAlive = pc?.shouldStayInForeground() == true
-        val p = player
+        val p = activePlayer
         if (shouldStop || (!keepAlive && (p == null || !p.playWhenReady || p.mediaItemCount == 0))) {
             p?.run {
+                pause()
+                stop()
+                clearMediaItems()
+            }
+            secondaryPlayer?.run {
                 pause()
                 stop()
                 clearMediaItems()
@@ -525,10 +715,13 @@ class MusicPlaybackService : MediaSessionService() {
         dynamicIslandOverlay = null
         serviceScope.cancel()
         (application as? MusicApplication)?.container?.playerController?.detachPlayer()
-        mediaSession?.release()
-        player?.release()
-        mediaSession = null
-        player = null
+        mediaLibrarySession?.release()
+        activePlayer?.release()
+        secondaryPlayer?.release()
+        mediaLibrarySession = null
+        activePlayer = null
+        secondaryPlayer = null
+        activeSessionWrapper = null
         super.onDestroy()
     }
 

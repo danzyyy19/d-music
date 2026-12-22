@@ -7,6 +7,7 @@ import com.dmusic.app.core.designsystem.ThemeCatalog
 import com.dmusic.app.core.designsystem.ThemeMarketplaceClient
 import com.dmusic.app.core.designsystem.ThemePreset
 import com.dmusic.app.core.downloads.OfflineDownloadManager
+import com.dmusic.app.core.health.AppHealthManager
 import com.dmusic.app.core.integrations.DiscordRpcClient
 import com.dmusic.app.core.integrations.Scrobbler
 import com.dmusic.app.core.jam.JamClient
@@ -18,9 +19,11 @@ import com.dmusic.app.core.network.MusicRepository
 import com.dmusic.app.core.network.NetworkFactory
 import com.dmusic.app.core.network.NetworkMonitor
 import com.dmusic.app.core.network.StreamResolverClient
+import com.dmusic.app.core.player.AudioDiskCacheManager
 import com.dmusic.app.core.player.BluetoothEqManager
 import com.dmusic.app.core.player.PlayerController
 import com.dmusic.app.core.player.TenBandEqAudioProcessor
+import com.dmusic.app.core.recognize.HumPitchRecognizer
 import com.dmusic.app.core.recognize.SongRecognizer
 import com.dmusic.app.core.transfer.SpotifyTransferClient
 import com.dmusic.app.core.updater.AppUpdater
@@ -30,6 +33,7 @@ import com.dmusic.app.core.vault.SessionVault
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import okhttp3.Cache
 import okhttp3.OkHttpClient
 
 class AppContainer(context: Context) {
@@ -38,20 +42,24 @@ class AppContainer(context: Context) {
     val proxyController: DynamicProxyController = DynamicProxyController()
     val networkMonitor: NetworkMonitor = NetworkMonitor(appContext)
 
+    val okHttpDiskCache: Cache = NetworkFactory.createOkHttpDiskCache(appContext)
+
     // 3 isolated OkHttp Dispatchers & ConnectionPools sharing one ResilientDns cache:
     // - httpClient: interactive Search, InnerTube API & Audio/Video Streaming
     // - imageHttpClient: Coil 3 album art (30s keep-alive + 15s HTTP/2 ping -> zero NAT-expired blank covers!)
-    // - backgroundHttpClient: Lyrics, Translation, Scrobble, Discord, Updater & Themes
+    // - backgroundHttpClient: Lyrics, Translation, Scrobble, Discord, Updater & Themes (backed by 32MB OkHttp disk cache)
     val httpClient: OkHttpClient = NetworkFactory.createHttpClient(proxyController)
     val imageHttpClient: OkHttpClient = NetworkFactory.createImageHttpClient(proxyController)
-    val backgroundHttpClient: OkHttpClient = NetworkFactory.createBackgroundHttpClient(proxyController)
+    val backgroundHttpClient: OkHttpClient = NetworkFactory.createBackgroundHttpClient(proxyController, okHttpDiskCache)
 
     val database: MusicDatabase = MusicDatabase(appContext)
     val sessionVault: SessionVault = SessionVault(appContext)
     val preferences: AppPreferences = AppPreferences(appContext)
     val backupManager: AppBackupManager = AppBackupManager(appContext, preferences, database)
     val bluetoothEqManager: BluetoothEqManager = BluetoothEqManager(appContext)
+    val audioDiskCache: AudioDiskCacheManager = AudioDiskCacheManager(appContext)
     val eqProcessor: TenBandEqAudioProcessor = TenBandEqAudioProcessor()
+    val eqProcessorSecondary: TenBandEqAudioProcessor = TenBandEqAudioProcessor()
     val musicApi: MusicApiClient = MusicApiClient(appContext, httpClient, sessionVault)
     val playerClient: StreamResolverClient = StreamResolverClient(httpClient)
     val cipherSolver: EjsCipherSolver = EjsCipherSolver(appContext, backgroundHttpClient)
@@ -66,8 +74,16 @@ class AppContainer(context: Context) {
     val discordRpc: DiscordRpcClient = DiscordRpcClient(appContext, backgroundHttpClient)
     val updater: AppUpdater = AppUpdater(appContext, backgroundHttpClient)
     val songRecognizer: SongRecognizer = SongRecognizer(backgroundHttpClient, musicRepository)
+    val humPitchRecognizer: HumPitchRecognizer = HumPitchRecognizer(database, musicRepository)
     val spotifyTransfer: SpotifyTransferClient = SpotifyTransferClient(backgroundHttpClient, musicRepository)
     val themeMarketplace: ThemeMarketplaceClient = ThemeMarketplaceClient(appContext, backgroundHttpClient)
+    val healthManager: AppHealthManager = AppHealthManager(
+        context = appContext,
+        audioCache = audioDiskCache,
+        okHttpCache = okHttpDiskCache,
+        httpClients = listOf(httpClient, imageHttpClient, backgroundHttpClient),
+        networkMonitor = networkMonitor,
+    )
 
     val playerController: PlayerController = PlayerController(
         context = appContext,
@@ -80,6 +96,8 @@ class AppContainer(context: Context) {
         scrobbler = scrobbler,
         discordRpc = discordRpc,
         eqProcessor = eqProcessor,
+        eqProcessorSecondary = eqProcessorSecondary,
+        audioDiskCache = audioDiskCache,
     )
 
     val jamClient: JamClient = JamClient(

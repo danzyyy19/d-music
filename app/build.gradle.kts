@@ -11,8 +11,8 @@ android {
     applicationId = "com.danzy.music"
     minSdk = 26
     targetSdk = 35
-    versionCode = 17
-    versionName = "0.6.1"
+    versionCode = 18
+    versionName = "0.7.0"
   }
 
   signingConfigs {
@@ -22,6 +22,21 @@ android {
       keyAlias = "androiddebugkey"
       keyPassword = "android"
     }
+    create("release") {
+      val envPath = System.getenv("DMUSIC_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+      if (envPath != null && file(envPath).exists()) {
+        storeFile = file(envPath)
+        storePassword = System.getenv("DMUSIC_KEYSTORE_PASSWORD") ?: ""
+        keyAlias = System.getenv("DMUSIC_KEY_ALIAS") ?: ""
+        keyPassword = System.getenv("DMUSIC_KEY_PASSWORD") ?: ""
+      } else {
+        // Consistent signing key fallback preserves seamless OTA updates from v0.6.x without reinstall
+        storeFile = file("debug.keystore")
+        storePassword = "android"
+        keyAlias = "androiddebugkey"
+        keyPassword = "android"
+      }
+    }
   }
 
   buildTypes {
@@ -29,6 +44,7 @@ android {
       signingConfig = signingConfigs.getByName("debug")
     }
     release {
+      signingConfig = signingConfigs.getByName("release")
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -70,6 +86,7 @@ dependencies {
   implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.palette.ktx)
   implementation(libs.androidx.javascriptengine)
+  implementation(libs.androidx.profileinstaller)
 
   // Jetpack Compose
   implementation(libs.androidx.compose.ui)
@@ -80,10 +97,11 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
 
-  // Media3 (ExoPlayer + HLS + MediaSession + OkHttp)
+  // Media3 (ExoPlayer + HLS + MediaSession + Database + OkHttp)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.exoplayer.hls)
   implementation(libs.androidx.media3.session)
+  implementation(libs.androidx.media3.database)
   implementation(libs.androidx.media3.datasource.okhttp)
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.cast)

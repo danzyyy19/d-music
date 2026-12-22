@@ -1,5 +1,6 @@
 package com.dmusic.app.feature.browse
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,11 +22,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import com.dmusic.app.core.local.LocalAudioFolder
@@ -47,7 +50,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,12 +70,19 @@ import com.dmusic.app.core.model.AccountChannel
 import com.dmusic.app.core.model.Track
 import com.dmusic.app.core.network.ProxyMode
 import com.dmusic.app.core.network.ProxyUrlParser
+import com.dmusic.app.core.recognize.HumRecognizePhase
+import com.dmusic.app.core.recognize.MelodyContour
 import com.dmusic.app.core.recognize.RecognizePhase
 
 @Composable
 fun SongRecognitionDialog(
     phase: RecognizePhase,
+    humPhase: HumRecognizePhase = HumRecognizePhase.Idle,
+    currentTrack: Track? = null,
     onStartAgain: () -> Unit,
+    onStartHumPitch: () -> Unit = {},
+    onCancelHumPitch: () -> Unit = {},
+    onSaveContourForCurrent: (MelodyContour) -> Unit = {},
     onIdentifyLyricsPhrase: (String) -> Unit = {},
     onIdentifyLyricsHypotheses: (List<String>) -> Unit = { list -> list.firstOrNull()?.let(onIdentifyLyricsPhrase) },
     onCancel: () -> Unit,
@@ -78,7 +93,7 @@ fun SongRecognitionDialog(
     val visuals = LocalAppVisuals.current
     val strings = com.dmusic.app.core.designsystem.LocalAppStrings.current
     val context = androidx.compose.ui.platform.LocalContext.current
-    var mode by remember { mutableStateOf(0) } // 0 = Dengar Musik (Shazam), 1 = Nyanyi & Senandung (100% Di Dalam D'Music!)
+    var mode by remember { mutableStateOf(0) } // 0 = Dengar Musik, 1 = Nyanyi Lirik, 2 = Senandung Nada (YIN Pitch)
     var lyricDraft by remember { mutableStateOf("") }
     var voiceStatus by remember { mutableStateOf<String?>(null) }
     var inAppListening by remember { mutableStateOf(false) }
@@ -95,7 +110,10 @@ fun SongRecognitionDialog(
     }
 
     androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose { stopInAppSingRecognizer() }
+        onDispose {
+            stopInAppSingRecognizer()
+            onCancelHumPitch()
+        }
     }
 
     fun startInAppSingRecognizer() {
@@ -207,6 +225,7 @@ fun SongRecognitionDialog(
     Dialog(
         onDismissRequest = {
             stopInAppSingRecognizer()
+            onCancelHumPitch()
             onCancel()
             onDismiss()
         },
@@ -233,19 +252,26 @@ fun SongRecognitionDialog(
                         Icon(Icons.Rounded.Mic, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
                         Text(strings.recognizeSongTitle, color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    IconButton(onClick = { stopInAppSingRecognizer(); onCancel(); onDismiss() }, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = { stopInAppSingRecognizer(); onCancelHumPitch(); onCancel(); onDismiss() }, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Rounded.Close, strings.close, tint = visuals.textDim)
                     }
                 }
 
-                // Mode Switcher: Dengar Musik (Shazam) vs Senandung & Nyanyi (100% langsung di dalam D'Music)
+                // 3-Mode Switcher: Dengar Musik (Shazam) · Nyanyi Lirik · Senandung Nada (YIN Pitch Contour)
                 com.dmusic.app.feature.settings.DMusicSegmentedBar(
-                    options = listOf(0, 1),
+                    options = listOf(0, 1, 2),
                     selected = mode,
-                    labelOf = { if (it == 0) "Dengar Musik" else strings.humOrSingLyrics },
+                    labelOf = {
+                        when (it) {
+                            0 -> "Dengar"
+                            1 -> "Lirik"
+                            else -> "Senandung"
+                        }
+                    },
                     onSelect = { nextMode ->
                         if (mode != nextMode) {
                             stopInAppSingRecognizer()
+                            onCancelHumPitch()
                             onCancel()
                             mode = nextMode
                             voiceStatus = null
@@ -255,6 +281,245 @@ fun SongRecognitionDialog(
                 )
 
                 when {
+                    mode == 2 -> {
+                        when (humPhase) {
+                            is HumRecognizePhase.Idle -> {
+                                Text(
+                                    "Senandungkan nada (\"hmm-hmm\" atau bersiul) selama 7 detik — algoritma YIN Pitch Contour mengenali melodi bahkan saat offline.",
+                                    color = visuals.textDim,
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp,
+                                )
+                                Button(
+                                    onClick = onStartHumPitch,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(Icons.Rounded.MusicNote, null, tint = visuals.onAccent, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Mulai Senandung Nada", color = visuals.onAccent, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            is HumRecognizePhase.Listening -> {
+                                // Live YIN Pitch Contour Oscilloscope Canvas
+                                val accentColor = visuals.accent
+                                val guideColor = visuals.text.copy(alpha = 0.08f)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(86.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(visuals.text.copy(alpha = 0.04f))
+                                        .border(0.7.dp, visuals.text.copy(alpha = 0.09f), RoundedCornerShape(14.dp)),
+                                ) {
+                                    Canvas(modifier = Modifier.matchParentSize().padding(horizontal = 10.dp, vertical = 10.dp)) {
+                                        val w = size.width
+                                        val h = size.height
+                                        // Subtle musical staff reference lines
+                                        listOf(0.2f, 0.5f, 0.8f).forEach { frac ->
+                                            drawLine(
+                                                color = guideColor,
+                                                start = Offset(0f, h * frac),
+                                                end = Offset(w, h * frac),
+                                                strokeWidth = 1f,
+                                            )
+                                        }
+                                        val pts = humPhase.pitchTrail
+                                        if (pts.size >= 2) {
+                                            val stepX = w / (pts.size - 1).coerceAtLeast(1)
+                                            val path = Path()
+                                            var started = false
+                                            pts.forEachIndexed { idx, v ->
+                                                if (v > 0.01f) {
+                                                    val x = idx * stepX
+                                                    val y = (1f - v.coerceIn(0f, 1f)) * h
+                                                    if (!started) {
+                                                        path.moveTo(x, y)
+                                                        started = true
+                                                    } else {
+                                                        path.lineTo(x, y)
+                                                    }
+                                                } else {
+                                                    started = false
+                                                }
+                                            }
+                                            drawPath(
+                                                path = path,
+                                                color = accentColor,
+                                                style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(8.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(visuals.surface.copy(alpha = 0.86f))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = if (humPhase.currentHz > 0f) "${humPhase.currentNote} · ${humPhase.currentHz.toInt()} Hz" else "Menunggu nada...",
+                                            color = if (humPhase.voicedDetected) visuals.accent else visuals.textDim,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Menangkap kontur nada... (${humPhase.elapsedSec}/7 dtk)",
+                                    color = visuals.text,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                                )
+                                OutlinedButton(
+                                    onClick = onCancelHumPitch,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Batalkan", color = visuals.text)
+                                }
+                            }
+                            is HumRecognizePhase.Analyzing -> {
+                                CircularProgressIndicator(color = visuals.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(32.dp))
+                                Text("Mencocokkan kontur melodi (DTW)...", color = visuals.text, fontSize = 14.sp)
+                            }
+                            is HumRecognizePhase.Result -> {
+                                val contour = humPhase.contour
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(visuals.text.copy(alpha = 0.04f))
+                                        .border(0.7.dp, visuals.text.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = "Melodi: ${contour.noteNames.take(8).joinToString(" → ")}",
+                                        color = visuals.text,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "Tempo ~${contour.estimatedBpm} BPM · Pola ${contour.parsonsCode.take(14)}",
+                                        color = visuals.textDim,
+                                        fontSize = 11.sp,
+                                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                                    )
+                                }
+                                if (humPhase.matches.isEmpty()) {
+                                    Text(
+                                        "Belum ada pola melodi cocok di bank lokal. Putar lagu favorit lalu simpan melodinya di bawah agar bisa dikenali instan bahkan saat offline.",
+                                        color = visuals.textDim,
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                    )
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        items(humPhase.matches, key = { "${it.title}_${it.artist}_${it.sourceLabel}" }) { cand ->
+                                            val pct = (cand.score * 100f).toInt().coerceIn(1, 99)
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(visuals.text.copy(alpha = 0.045f))
+                                                    .clickable {
+                                                        val resolved = cand.track
+                                                        if (resolved != null) {
+                                                            onPlayTrack(resolved)
+                                                        } else {
+                                                            onSearchQuery("${cand.title} ${cand.artist}")
+                                                        }
+                                                        onDismiss()
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                val thumb = cand.track?.bestThumbUrl(96)
+                                                if (!thumb.isNullOrBlank()) {
+                                                    AsyncImage(
+                                                        model = thumb,
+                                                        contentDescription = cand.title,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)),
+                                                    )
+                                                } else {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(38.dp)
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(visuals.accent.copy(alpha = 0.14f)),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Icon(Icons.Rounded.MusicNote, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                                                    }
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(cand.title, color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text("${cand.artist} · ${cand.sourceLabel}", color = visuals.textDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                Text(
+                                                    text = "$pct%",
+                                                    color = visuals.accent,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (currentTrack != null && contour.intervals.size >= 3) {
+                                    OutlinedButton(
+                                        onClick = { onSaveContourForCurrent(contour) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(Icons.Rounded.BookmarkAdd, null, tint = visuals.accent, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            "Simpan nada untuk \"${currentTrack.title}\"",
+                                            color = visuals.text,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Button(
+                                    onClick = onStartHumPitch,
+                                    colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Senandung Lagi", color = visuals.onAccent, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            is HumRecognizePhase.Failed -> {
+                                Text(humPhase.message, color = visuals.danger, fontSize = 13.sp)
+                                Button(
+                                    onClick = onStartHumPitch,
+                                    colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(strings.retry, color = visuals.onAccent, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
                     mode == 1 && inAppListening -> {
                         Row(
                             modifier = Modifier.height(52.dp).fillMaxWidth(),

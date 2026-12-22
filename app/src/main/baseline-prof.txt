@@ -1,0 +1,42 @@
+# D'Music ART Startup & Hot-Path Baseline Profile
+# Ahead-of-time compiled by ART via androidx.profileinstaller on install/update
+# for faster cold startup, zero first-frame Compose jank, and instant playback startup.
+
+HSPLcom/dmusic/app/MusicApplication;->**(**)**
+HSPLcom/dmusic/app/AppContainer;->**(**)**
+HSPLcom/dmusic/app/MainActivity;->**(**)**
+HSPLcom/dmusic/app/MusicAppViewModel;->**(**)**
+HSPLcom/dmusic/app/LockScreenActivity;->**(**)**
+HSPLcom/dmusic/app/core/vault/AppPreferences;->**(**)**
+HSPLcom/dmusic/app/core/vault/SessionVault;->**(**)**
+HSPLcom/dmusic/app/core/database/MusicDatabase;->**(**)**
+HSPLcom/dmusic/app/core/designsystem/ThemeCatalog;->**(**)**
+HSPLcom/dmusic/app/core/designsystem/AppThemeKt;->**(**)**
+HSPLcom/dmusic/app/core/designsystem/AnimatedBackdropKt;->**(**)**
+HSPLcom/dmusic/app/core/network/NetworkFactory;->**(**)**
+HSPLcom/dmusic/app/core/network/ResilientDns;->**(**)**
+HSPLcom/dmusic/app/core/network/NetworkMonitor;->**(**)**
+HSPLcom/dmusic/app/core/network/MusicApiClient;->**(**)**
+HSPLcom/dmusic/app/core/network/MusicRepository;->**(**)**
+HSPLcom/dmusic/app/core/network/StreamResolverClient;->**(**)**
+HSPLcom/dmusic/app/core/player/MusicPlaybackService;->**(**)**
+HSPLcom/dmusic/app/core/player/PlayerController;->**(**)**
+HSPLcom/dmusic/app/core/player/AudioDiskCacheManager;->**(**)**
+HSPLcom/dmusic/app/core/player/TenBandEqAudioProcessor;->**(**)**
+HSPLcom/dmusic/app/core/player/SmoothAudioFocusManager;->**(**)**
+HSPLcom/dmusic/app/core/player/BluetoothEqManager;->**(**)**
+HSPLcom/dmusic/app/core/player/ChunkedStreamDataSource;->**(**)**
+HSPLcom/dmusic/app/core/lyrics/LyricsRepository;->**(**)**
+HSPLcom/dmusic/app/core/lyrics/LyricsParser;->**(**)**
+HSPLcom/dmusic/app/core/health/AppHealthManager;->**(**)**
+HSPLcom/dmusic/app/feature/browse/BrowseScreensKt;->**(**)**
+HSPLcom/dmusic/app/feature/player/NowPlayingScreenKt;->**(**)**
+HSPLcom/dmusic/app/feature/player/KaraokeLyricsViewKt;->**(**)**
+HSPLcom/dmusic/app/feature/components/MusicComponentsKt;->**(**)**
+HSPLcom/dmusic/app/feature/settings/SettingsAndThemesScreenKt;->**(**)**
+HSPLandroidx/media3/exoplayer/ExoPlayerImpl;->**(**)**
+HSPLandroidx/media3/datasource/cache/SimpleCache;->**(**)**
+HSPLandroidx/media3/datasource/cache/CacheDataSource;->**(**)**
+HSPLandroidx/media3/session/MediaLibraryService;->**(**)**
+HSPLokhttp3/OkHttpClient;->**(**)**
+HSPLcoil3/RealImageLoader;->**(**)**

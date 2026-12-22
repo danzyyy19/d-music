@@ -158,12 +158,16 @@ class PlayerController(
     private val scrobbler: Scrobbler,
     private val discordRpc: DiscordRpcClient,
     private val eqProcessor: TenBandEqAudioProcessor,
+    private val eqProcessorSecondary: TenBandEqAudioProcessor = TenBandEqAudioProcessor(),
+    private val audioDiskCache: AudioDiskCacheManager = AudioDiskCacheManager(context),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val powerManager: PowerManager? by lazy {
         context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     }
     private var exoPlayer: ExoPlayer? = null
+    private var secondaryExoPlayer: ExoPlayer? = null
+    private var onSwapActiveDeckCallback: ((ExoPlayer) -> Unit)? = null
     private val _exoPlayerFlow = MutableStateFlow<ExoPlayer?>(null)
     val exoPlayerFlow: StateFlow<ExoPlayer?> = _exoPlayerFlow.asStateFlow()
     private var controller: MediaController? = null
@@ -177,6 +181,41 @@ class PlayerController(
     private var smartShuffleJob: Job? = null
     private var recoveryJob: Job? = null
     private var prequeueJob: Job? = null
+    private var crossfadePrepJob: Job? = null
+    private var dualCrossfadeJob: Job? = null
+
+    @Volatile
+    private var audioFocusDuckGain: Float = 1.0f
+    @Volatile
+    private var dualCrossfadeActive: Boolean = false
+    @Volatile
+    private var crossfadePreparedTrack: Track? = null
+    @Volatile
+    private var crossfadePreparedIndex: Int = -1
+    @Volatile
+    private var crossfadePreparedStream: ResolvedStream? = null
+
+    private val audioFocusManager: SmoothAudioFocusManager by lazy {
+        SmoothAudioFocusManager(
+            context = context,
+            onDuckGainChanged = { gain ->
+                audioFocusDuckGain = gain
+                if (!dualCrossfadeActive) {
+                    exoPlayer?.volume = (baseGain * gain).coerceIn(0.01f, 1.0f)
+                }
+            },
+            onPauseForFocusLoss = { transient ->
+                if (!transient) userIntendedPlaying = false
+                cancelDualCrossfade()
+                exoPlayer?.pause()
+            },
+            onResumeAfterTransientLoss = {
+                if (userIntendedPlaying) {
+                    exoPlayer?.play()
+                }
+            },
+        )
+    }
 
     // Generation guard & loading lock: guarantees previous-track callbacks NEVER leak into next-track state!
     @Volatile
@@ -334,15 +373,20 @@ class PlayerController(
         forceBroadcastJamState()
     }
 
+    private fun syncEqProcessors(
+        enabled: Boolean = currentSettings.eqEnabled,
+        bandsDb: List<Float> = currentSettings.eqBandsDb,
+    ) {
+        val hifi = currentSettings.hifiEnhancer
+        val sing = _state.value.singEnabled
+        val singLvl = _state.value.singVocalLevel
+        eqProcessor.update(enabled, bandsDb, hifi, sing, singLvl)
+        eqProcessorSecondary.update(enabled, bandsDb, hifi, sing, singLvl)
+    }
+
     /** Real-time 0ms EQ preview while user drags sliders (before DataStore commits on release). */
     fun previewEq(enabled: Boolean, bandsDb: List<Float>) {
-        eqProcessor.update(
-            isEnabled = enabled,
-            bandsDb = bandsDb,
-            isHifiEnhancer = currentSettings.hifiEnhancer,
-            isVocalRemover = _state.value.singEnabled,
-            vocalKeepLevel = _state.value.singVocalLevel,
-        )
+        syncEqProcessors(enabled = enabled, bandsDb = bandsDb)
     }
 
     private fun preloadTrackArtwork(track: Track?) {
@@ -612,7 +656,27 @@ class PlayerController(
         }
     }
 
+    private fun cancelDualCrossfade() {
+        crossfadePrepJob?.cancel()
+        crossfadePrepJob = null
+        dualCrossfadeJob?.cancel()
+        dualCrossfadeJob = null
+        dualCrossfadeActive = false
+        crossfadePreparedTrack = null
+        crossfadePreparedIndex = -1
+        crossfadePreparedStream = null
+        secondaryExoPlayer?.let { sec ->
+            runCatching {
+                sec.playWhenReady = false
+                sec.stop()
+                sec.clearMediaItems()
+                sec.volume = 0f
+            }
+        }
+    }
+
     private fun clearPrequeuedNextInExo() {
+        cancelDualCrossfade()
         prequeueJob?.cancel()
         prequeueJob = null
         prequeuedNextTrackId = null
@@ -633,6 +697,7 @@ class PlayerController(
         resolved: ResolvedStream?,
         offlinePath: String?,
         localUri: String? = track.localUri,
+        forceCacheKeyOnly: Boolean = false,
     ): MediaSource {
         val meta = buildMeta(track)
         val errPolicy = MusicPlaybackService.createLoadErrorHandlingPolicy()
@@ -657,6 +722,20 @@ class PlayerController(
                     .setLoadErrorHandlingPolicy(errPolicy)
                     .createMediaSource(item)
             }
+            forceCacheKeyOnly -> {
+                val cacheKey = AudioDiskCacheManager.cacheKeyForTrack(track.id)
+                val item = MediaItem.Builder()
+                    .setMediaId(track.id)
+                    .setUri("https://cached.dmusic.local/${track.id}")
+                    .setCustomCacheKey(cacheKey)
+                    .setMediaMetadata(meta)
+                    .build()
+                val upstream = ChunkedStreamDataSource.Factory(http, StreamResolverClient.VISIONOS_UA)
+                val cachedDs = audioDiskCache.wrapDataSourceFactory(upstream)
+                ProgressiveMediaSource.Factory(cachedDs)
+                    .setLoadErrorHandlingPolicy(errPolicy)
+                    .createMediaSource(item)
+            }
             resolved != null && resolved.isHls -> {
                 val item = MediaItem.Builder()
                     .setMediaId(track.id)
@@ -670,17 +749,279 @@ class PlayerController(
                     .createMediaSource(item)
             }
             resolved != null -> {
+                val cacheKey = AudioDiskCacheManager.cacheKeyForTrack(track.id)
                 val item = MediaItem.Builder()
                     .setMediaId(track.id)
                     .setUri(resolved.url)
+                    .setCustomCacheKey(cacheKey)
                     .setMediaMetadata(meta)
                     .build()
                 val chunkedDs = ChunkedStreamDataSource.Factory(http, resolved.userAgent)
-                ProgressiveMediaSource.Factory(chunkedDs)
+                val cachedDs = audioDiskCache.wrapDataSourceFactory(chunkedDs)
+                ProgressiveMediaSource.Factory(cachedDs)
                     .setLoadErrorHandlingPolicy(errPolicy)
                     .createMediaSource(item)
             }
             else -> error("No audio source available for ${track.id}")
+        }
+    }
+
+    /**
+     * Pre-loads the next song onto the standby secondary ExoPlayer deck ~16s before current track ends
+     * so True Equal-Power Dual-Player Crossfade launches with 0ms buffering delay!
+     */
+    @OptIn(UnstableApi::class)
+    private fun prepareNextTrackForDualCrossfade() {
+        val sec = secondaryExoPlayer ?: return
+        val st = _state.value
+        if (currentSettings.crossfadeSec <= 0 || st.videoMode || st.repeatMode == RepeatMode.One || st.sleepEndOfTrack) return
+        val nextIdx = when {
+            st.currentIndex + 1 < st.queue.size -> st.currentIndex + 1
+            st.repeatMode == RepeatMode.All && st.queue.size > 1 -> 0
+            else -> return
+        }
+        val nextTrack = st.queue.getOrNull(nextIdx) ?: return
+        if (crossfadePreparedTrack?.id == nextTrack.id && crossfadePreparedIndex == nextIdx) return
+        if (crossfadePrepJob?.isActive == true || dualCrossfadeActive) return
+
+        val gen = playbackGeneration
+        crossfadePrepJob = scope.launch {
+            preloadTrackArtwork(nextTrack)
+            val resolvedTriple: Triple<ResolvedStream?, String?, Boolean>? = withContext(Dispatchers.IO) {
+                when {
+                    !nextTrack.localUri.isNullOrBlank() -> Triple(
+                        ResolvedStream(
+                            url = nextTrack.localUri,
+                            userAgent = "Local",
+                            durationMs = (nextTrack.durationSec ?: 0) * 1000L,
+                            codec = AudioCodec.Unknown,
+                            origin = StreamOrigin.Local,
+                        ),
+                        null,
+                        true,
+                    )
+                    else -> {
+                        val dl = downloadManager.getDownloadedFile(nextTrack.id)
+                        if (dl != null) {
+                            Triple(
+                                ResolvedStream(
+                                    url = dl.audioPath,
+                                    userAgent = "Local",
+                                    sizeBytes = dl.sizeBytes,
+                                    durationMs = (nextTrack.durationSec ?: 0) * 1000L,
+                                    codec = if (dl.format.equals("OPUS", true)) AudioCodec.Opus else AudioCodec.Aac,
+                                    bitrateBps = dl.bitrateKbps * 1000L,
+                                    origin = StreamOrigin.Local,
+                                ),
+                                dl.audioPath,
+                                false,
+                            )
+                        } else if (currentSettings.offlineMode || !networkMonitor.isOnline) {
+                            if (audioDiskCache.isTrackCached(nextTrack.id)) {
+                                Triple(
+                                    ResolvedStream(
+                                        url = "https://cached.dmusic.local/${nextTrack.id}",
+                                        userAgent = "Cache",
+                                        durationMs = (nextTrack.durationSec ?: 0) * 1000L,
+                                        codec = AudioCodec.Opus,
+                                        origin = StreamOrigin.Local,
+                                    ),
+                                    null,
+                                    false,
+                                )
+                            } else null
+                        } else {
+                            val cached = prefetchedStreams[nextTrack.id]
+                                ?.takeIf { System.currentTimeMillis() - it.second < 14 * 60_000L }?.first
+                            val stream = cached ?: runCatching {
+                                ytm.resolveStream(
+                                    videoId = nextTrack.id,
+                                    highQualityPremium = currentSettings.highQualityPremium,
+                                    backupStreamHls = currentSettings.backupStreamHls,
+                                )
+                            }.getOrNull()
+                            if (stream != null) {
+                                prefetchedStreams[nextTrack.id] = stream to System.currentTimeMillis()
+                                Triple(stream, null, false)
+                            } else null
+                        }
+                    }
+                }
+            }
+            if (resolvedTriple == null || gen != playbackGeneration || isLoadingNewTrack || dualCrossfadeActive) return@launch
+            val (nextStream, offlinePath, isLocal) = resolvedTriple
+            val useCacheOnly = nextStream?.userAgent == "Cache"
+            runCatching {
+                val source = buildAudioMediaSource(
+                    track = nextTrack,
+                    resolved = if (useCacheOnly) null else nextStream,
+                    offlinePath = offlinePath,
+                    localUri = if (isLocal) nextTrack.localUri else null,
+                    forceCacheKeyOnly = useCacheOnly,
+                )
+                sec.playWhenReady = false
+                sec.volume = 0f
+                sec.skipSilenceEnabled = currentSettings.skipSilence
+                sec.playbackParameters = exoPlayer?.playbackParameters ?: PlaybackParameters.DEFAULT
+                sec.setMediaSource(source)
+                sec.prepare()
+                crossfadePreparedTrack = nextTrack
+                crossfadePreparedIndex = nextIdx
+                crossfadePreparedStream = nextStream
+                runCatching { Log.d(TAG, "Dual-deck crossfade pre-buffered: ${nextTrack.title}") }
+            }
+        }
+    }
+
+    /**
+     * Executes true simultaneous DJ-grade Equal-Power Dual-Player Crossfade between active deck
+     * and pre-buffered secondary deck, then atomically swaps decks with ZERO audio glitch!
+     */
+    private fun startTrueDualPlayerCrossfade(durationMs: Long) {
+        val outgoing = exoPlayer ?: return
+        val incoming = secondaryExoPlayer ?: return
+        val nextTrack = crossfadePreparedTrack ?: return
+        val nextIdx = crossfadePreparedIndex
+        val nextStream = crossfadePreparedStream
+        if (dualCrossfadeActive || nextIdx !in _state.value.queue.indices) return
+
+        dualCrossfadeActive = true
+        crossfadeTriggered = true
+        val gen = playbackGeneration
+        val nextBaseGain = if (!currentSettings.volumeNormalization || nextStream?.loudnessDb == null) {
+            1.0f
+        } else if (nextStream.loudnessDb > 0f) {
+            10f.pow(-nextStream.loudnessDb / 20f).coerceIn(0.25f, 1.0f)
+        } else 1.0f
+
+        incoming.volume = 0f
+        incoming.playWhenReady = true
+
+        dualCrossfadeJob?.cancel()
+        dualCrossfadeJob = scope.launch {
+            val startElapsed = SystemClock.elapsedRealtime()
+            val fadeDur = durationMs.coerceIn(800L, 12_000L)
+            while (isActive && dualCrossfadeActive && gen == playbackGeneration) {
+                val elapsed = SystemClock.elapsedRealtime() - startElapsed
+                val p = (elapsed.toFloat() / fadeDur.toFloat()).coerceIn(0f, 1f)
+                val (outMul, inMul) = SmoothAudioFocusManager.computeEqualPowerCrossfade(p)
+                val duck = audioFocusDuckGain
+                outgoing.volume = (baseGain * outMul * duck).coerceIn(0f, 1f)
+                incoming.volume = (nextBaseGain * inMul * duck).coerceIn(0f, 1f)
+                if (p >= 1f) break
+                delay(33L)
+            }
+            if (!dualCrossfadeActive || gen != playbackGeneration) return@launch
+
+            // Finalize atomic deck swap: incoming becomes primary with 0ms discontinuity!
+            dualCrossfadeActive = false
+            val oldDur = _state.value.durationMs
+            accumulateHeardTime(outgoing, overrideEndPosMs = oldDur.takeIf { it > 0L })
+            flushHistory("done")
+
+            outgoing.removeListener(listener)
+            runCatching {
+                outgoing.playWhenReady = false
+                outgoing.stop()
+                outgoing.clearMediaItems()
+                outgoing.volume = 0f
+            }
+
+            // Swap active <-> standby decks seamlessly
+            exoPlayer = incoming
+            secondaryExoPlayer = outgoing
+            _exoPlayerFlow.value = incoming
+            incoming.addListener(listener)
+            baseGain = nextBaseGain
+            incoming.volume = (baseGain * audioFocusDuckGain).coerceIn(0.01f, 1.0f)
+            onSwapActiveDeckCallback?.invoke(incoming)
+
+            val newGen = ++playbackGeneration
+            crossfadePreparedTrack = null
+            crossfadePreparedIndex = -1
+            crossfadePreparedStream = null
+            crossfadeTriggered = false
+            nextPrefetchRefreshed = false
+            trackStartedWallMs = System.currentTimeMillis()
+            trackHeardMs = incoming.currentPosition.coerceAtLeast(0L)
+            lastTickWallMs = trackStartedWallMs
+            lastTickElapsedMs = SystemClock.elapsedRealtime()
+            lastTickPlayerPosMs = incoming.currentPosition.coerceAtLeast(0L)
+            isPlayerCurrentlyPlaying = incoming.isPlaying
+            currentHistoryRowId = null
+            lastHistoryCheckpointMs = 0L
+            scrobbledCurrent = false
+
+            val durMs = incoming.duration.takeIf { it > 0L }
+                ?: nextStream?.durationMs?.takeIf { it > 0L }
+                ?: (nextTrack.durationSec ?: 0) * 1000L
+            val curPos = incoming.currentPosition.coerceAtLeast(0L)
+            _positionMs.value = curPos
+            _notificationMetadata.value = buildMeta(nextTrack)
+            _state.update {
+                it.copy(
+                    currentIndex = nextIdx,
+                    currentTrack = nextTrack,
+                    isPlaying = incoming.isPlaying,
+                    isBuffering = incoming.playbackState == Player.STATE_BUFFERING,
+                    isWaitingForNetwork = false,
+                    positionMs = curPos,
+                    durationMs = durMs,
+                    streamInfo = nextStream ?: it.streamInfo,
+                    error = null,
+                    loopAMs = null,
+                    loopBMs = null,
+                    lyricsBundle = LyricsBundle(loading = true),
+                    selectedLyricIndex = 0,
+                    songLyricOffsetMs = null,
+                    sponsorSegments = emptyList(),
+                    heatmap = null,
+                )
+            }
+            applyPlaybackParameters()
+            refreshNotificationMetadata()
+            saveResumeSnapshot()
+            pushDiscordAndJamState()
+
+            // Load lyrics & metadata for newly promoted deck
+            lyricsJob?.cancel()
+            lyricsExtrasJob?.cancel()
+            heatmapJob?.cancel()
+            launch {
+                launch(Dispatchers.IO) {
+                    val savedOffset = db.getLyricOffsetMs(nextTrack.id)
+                    if (newGen == playbackGeneration) {
+                        _state.update { cur -> if (cur.currentTrack?.id == nextTrack.id) cur.copy(songLyricOffsetMs = savedOffset) else cur }
+                    }
+                }
+                val savedOfflineLyrics = withContext(Dispatchers.IO) {
+                    downloadManager.loadOfflineLyrics(nextTrack.id, durMs.toInt())
+                }
+                if (newGen == playbackGeneration) {
+                    if (savedOfflineLyrics != null) {
+                        _state.update { cur ->
+                            if (cur.currentTrack?.id == nextTrack.id) {
+                                cur.copy(lyricsBundle = LyricsBundle(sources = listOf(savedOfflineLyrics), loading = false))
+                            } else cur
+                        }
+                    } else if (!currentSettings.offlineMode) {
+                        fetchLyricsFor(nextTrack, durMs.toInt())
+                    } else {
+                        _state.update { cur ->
+                            if (cur.currentTrack?.id == nextTrack.id) cur.copy(lyricsBundle = LyricsBundle(loading = false)) else cur
+                        }
+                    }
+                }
+                if (!currentSettings.offlineMode && nextTrack.localUri == null) {
+                    launch { scrobbler.updateNowPlaying(nextTrack, currentSettings) }
+                }
+            }
+            val stNow = _state.value
+            if (currentSettings.autoplayRadio && !currentSettings.offlineMode && nextTrack.localUri == null && stNow.queue.size - 1 - nextIdx <= 2) {
+                fetchSmartAutoplayFor(nextTrack)
+            }
+            preloadTrackArtwork(stNow.queue.getOrNull(nextIdx + 1))
+            scheduleNextTrackPrefetch()
         }
     }
 
@@ -1284,13 +1625,10 @@ class PlayerController(
         val prev = currentSettings
         currentSettings = settings
         exoPlayer?.skipSilenceEnabled = settings.skipSilence
-        eqProcessor.update(
-            isEnabled = settings.eqEnabled,
-            bandsDb = settings.eqBandsDb,
-            isHifiEnhancer = settings.hifiEnhancer,
-            isVocalRemover = _state.value.singEnabled,
-            vocalKeepLevel = _state.value.singVocalLevel,
-        )
+        secondaryExoPlayer?.skipSilenceEnabled = settings.skipSilence
+        audioFocusManager.smoothDuckingEnabled = settings.smoothAudioDucking
+        audioDiskCache.updateQuotaMb(settings.audioCacheLimitMb)
+        syncEqProcessors(enabled = settings.eqEnabled, bandsDb = settings.eqBandsDb)
         applyNormalization(_state.value.streamInfo?.loudnessDb)
         if (prev.showRomanization != settings.showRomanization ||
             prev.showTranslation != settings.showTranslation ||
@@ -1355,19 +1693,21 @@ class PlayerController(
         }
     }
 
-    internal fun attachPlayer(player: ExoPlayer) {
+    internal fun attachPlayer(
+        player: ExoPlayer,
+        secondary: ExoPlayer? = null,
+        onSwapActiveDeck: ((ExoPlayer) -> Unit)? = null,
+    ) {
         exoPlayer?.removeListener(listener)
         exoPlayer = player
+        secondaryExoPlayer = secondary
+        onSwapActiveDeckCallback = onSwapActiveDeck
         _exoPlayerFlow.value = player
         player.addListener(listener)
         player.skipSilenceEnabled = currentSettings.skipSilence
-        eqProcessor.update(
-            isEnabled = currentSettings.eqEnabled,
-            bandsDb = currentSettings.eqBandsDb,
-            isHifiEnhancer = currentSettings.hifiEnhancer,
-            isVocalRemover = _state.value.singEnabled,
-            vocalKeepLevel = _state.value.singVocalLevel,
-        )
+        secondary?.skipSilenceEnabled = currentSettings.skipSilence
+        audioFocusManager.smoothDuckingEnabled = currentSettings.smoothAudioDucking
+        syncEqProcessors()
         applyPlaybackParameters()
         startPositionTicker()
     }
@@ -1376,9 +1716,11 @@ class PlayerController(
         accumulateHeardTime(exoPlayer)
         isPlayerCurrentlyPlaying = false
         userIntendedPlaying = false
+        cancelDualCrossfade()
         cancelNetworkRecovery(clearError = false)
         prequeueJob?.cancel()
         prequeuedNextTrackId = null
+        audioFocusManager.abandonFocus()
         flushHistory("quit", synchronous = true)
         saveResumeSnapshot(synchronous = true)
         releaseTransitionLocks()
@@ -1387,6 +1729,8 @@ class PlayerController(
         serviceConnectJob = null
         exoPlayer?.removeListener(listener)
         exoPlayer = null
+        secondaryExoPlayer = null
+        onSwapActiveDeckCallback = null
         _exoPlayerFlow.value = null
         controller?.let { runCatching { it.release() } }
         controller = null
@@ -1642,10 +1986,13 @@ class PlayerController(
         }
         if (p.isPlaying || p.playWhenReady) {
             userIntendedPlaying = false
+            cancelDualCrossfade()
             p.pause()
+            audioFocusManager.abandonFocus()
             releaseTransitionLocks()
         } else {
             ensureServiceStarted(promoteForeground = true)
+            audioFocusManager.requestFocus()
             userIntendedPlaying = true
             acquireTransitionLocks()
             if (p.playbackState == Player.STATE_ENDED || p.playbackState == Player.STATE_IDLE) {
@@ -1915,12 +2262,14 @@ class PlayerController(
         val next = !_state.value.singEnabled
         _state.update { it.copy(singEnabled = next) }
         eqProcessor.updateSing(next, _state.value.singVocalLevel)
+        eqProcessorSecondary.updateSing(next, _state.value.singVocalLevel)
     }
 
     fun setSingVocalLevel(level: Float) {
         val clamped = level.coerceIn(0f, 1f)
         _state.update { it.copy(singVocalLevel = clamped, singEnabled = true) }
         eqProcessor.updateSing(true, clamped)
+        eqProcessorSecondary.updateSing(true, clamped)
     }
 
     // ------------------------------------------------------------------ Per-Song Lyric Offset
@@ -2309,6 +2658,7 @@ class PlayerController(
                     val source = buildAudioMediaSource(track, resolved = null, offlinePath = null, localUri = track.localUri)
                     isLoadingNewTrack = false
                     cancelNetworkRecovery()
+                    if (autoPlay) audioFocusManager.requestFocus()
                     player.setMediaSource(source)
                     if (startAtMs > 0) player.seekTo(startAtMs)
                     player.prepare()
@@ -2349,6 +2699,7 @@ class PlayerController(
                     val source = buildAudioMediaSource(track, resolved = null, offlinePath = offline.audioPath, localUri = null)
                     isLoadingNewTrack = false
                     cancelNetworkRecovery()
+                    if (autoPlay) audioFocusManager.requestFocus()
                     player.setMediaSource(source)
                     if (startAtMs > 0) player.seekTo(startAtMs)
                     player.prepare()
@@ -2388,18 +2739,49 @@ class PlayerController(
                     return@launch
                 }
 
-                if (currentSettings.offlineMode) {
-                    if (gen == playbackGeneration) {
+                if (currentSettings.offlineMode || !networkMonitor.isOnline) {
+                    // Instant 0ms offline playback if this track was previously cached in ExoPlayer SimpleCache!
+                    val isCachedOnDisk = withContext(Dispatchers.IO) { audioDiskCache.isTrackCached(track.id) }
+                    if (isCachedOnDisk) {
+                        val player = playerDef.await() ?: run {
+                            if (gen == playbackGeneration) {
+                                isLoadingNewTrack = false
+                                _state.update { it.copy(isBuffering = false, error = "Layanan audio belum siap") }
+                            }
+                            return@launch
+                        }
+                        if (gen != playbackGeneration) return@launch
+                        val source = buildAudioMediaSource(track = track, resolved = null, offlinePath = null, localUri = null, forceCacheKeyOnly = true)
                         isLoadingNewTrack = false
-                        userIntendedPlaying = false
-                        releaseTransitionLocks()
-                        _state.update { it.copy(isBuffering = false, error = "Mode Offline aktif — unduh lagu ini dulu untuk diputar tanpa internet") }
+                        cancelNetworkRecovery()
+                        if (autoPlay) audioFocusManager.requestFocus()
+                        player.setMediaSource(source)
+                        if (startAtMs > 0) player.seekTo(startAtMs)
+                        player.prepare()
+                        player.playWhenReady = autoPlay
+                        applyNormalization(null)
+                        applyPlaybackParameters()
+                        val info = ResolvedStream(
+                            url = "https://cached.dmusic.local/${track.id}",
+                            userAgent = "Cache",
+                            durationMs = (track.durationSec ?: 0) * 1000L,
+                            codec = AudioCodec.Opus,
+                            origin = StreamOrigin.Local,
+                        )
+                        _state.update { it.copy(streamInfo = info, error = null, isWaitingForNetwork = false) }
+                        refreshNotificationMetadata()
+                        saveResumeSnapshot()
+                        return@launch
                     }
-                    return@launch
-                }
-
-                // Fast-path when completely offline: wait immediately for NetworkMonitor reconnect without wasting timeouts!
-                if (!networkMonitor.isOnline) {
+                    if (currentSettings.offlineMode) {
+                        if (gen == playbackGeneration) {
+                            isLoadingNewTrack = false
+                            userIntendedPlaying = false
+                            releaseTransitionLocks()
+                            _state.update { it.copy(isBuffering = false, error = "Mode Offline aktif — unduh lagu ini dulu untuk diputar tanpa internet") }
+                        }
+                        return@launch
+                    }
                     if (gen == playbackGeneration) {
                         isLoadingNewTrack = false
                         if (autoPlay) {
@@ -2532,6 +2914,7 @@ class PlayerController(
                 if (gen != playbackGeneration) return@launch
                 isLoadingNewTrack = false
                 cancelNetworkRecovery()
+                if (autoPlay) audioFocusManager.requestFocus()
                 player.setMediaSource(source)
                 if (startAtMs > 0) player.seekTo(startAtMs)
                 player.prepare()
@@ -2733,7 +3116,9 @@ class PlayerController(
         } else {
             1.0f
         }
-        p.volume = baseGain
+        if (!dualCrossfadeActive) {
+            p.volume = (baseGain * audioFocusDuckGain).coerceIn(0.01f, 1.0f)
+        }
     }
 
     private fun checkpointHistory(reason: String) {
@@ -2924,21 +3309,29 @@ class PlayerController(
                         }
                     }
 
-                    // Crossfade smooth ramp before track ends (never bypass "End of Track" sleep timer or dead-end queues!)
+                    // True Seamless Dual-Player Equal-Power Crossfade (or fallback single-deck ramp if standby unavailable)
                     val cfMs = currentSettings.crossfadeSec * 1000L
                     var volumeMul = 1.0f
                     val canAdvanceNext = st.currentIndex + 1 < st.queue.size ||
                         st.repeatMode == RepeatMode.All ||
                         (currentSettings.autoplayRadio && !currentSettings.offlineMode && st.currentTrack?.localUri == null)
-                    if (cfMs > 0L && dur > cfMs + 4000L && p.isPlaying && st.repeatMode != RepeatMode.One && !st.sleepEndOfTrack && canAdvanceNext) {
+                    if (cfMs > 0L && dur > cfMs + 4000L && p.isPlaying && st.repeatMode != RepeatMode.One && !st.sleepEndOfTrack && !st.videoMode && canAdvanceNext) {
                         val remaining = dur - pos
+                        if (remaining in (cfMs + 1_000L)..(cfMs + 18_000L) && crossfadePreparedTrack == null) {
+                            prepareNextTrackForDualCrossfade()
+                        }
                         if (remaining in 1..cfMs) {
-                            volumeMul = (remaining.toFloat() / cfMs).coerceIn(0.05f, 1.0f)
-                            if (remaining <= 450L && !crossfadeTriggered) {
-                                crossfadeTriggered = true
-                                skipNextInternal(fromTrackEnd = true)
+                            if (!dualCrossfadeActive && secondaryExoPlayer != null && crossfadePreparedTrack != null) {
+                                startTrueDualPlayerCrossfade(durationMs = remaining.coerceAtLeast(1_000L))
+                            } else if (!dualCrossfadeActive) {
+                                // Fallback ramp if secondary deck wasn't ready yet
+                                volumeMul = (remaining.toFloat() / cfMs).coerceIn(0.05f, 1.0f)
+                                if (remaining <= 450L && !crossfadeTriggered) {
+                                    crossfadeTriggered = true
+                                    skipNextInternal(fromTrackEnd = true)
+                                }
                             }
-                        } else if (pos < min(cfMs / 2L, 2000L)) {
+                        } else if (!dualCrossfadeActive && pos < min(cfMs / 2L, 2000L)) {
                             volumeMul = (pos.toFloat() / min(cfMs / 2L, 2000L).coerceAtLeast(1L)).coerceIn(0.15f, 1.0f)
                         }
                     }
@@ -2949,7 +3342,9 @@ class PlayerController(
                         val remMs = endMs - now
                         if (remMs <= 0L) {
                             userIntendedPlaying = false
+                            cancelDualCrossfade()
                             p.pause()
+                            audioFocusManager.abandonFocus()
                             cancelSleepTimer()
                             releaseTransitionLocks()
                             sleepRemSec = null
@@ -2961,7 +3356,9 @@ class PlayerController(
                         }
                     }
 
-                    p.volume = (baseGain * volumeMul).coerceIn(0.02f, 1.0f)
+                    if (!dualCrossfadeActive) {
+                        p.volume = (baseGain * volumeMul * audioFocusDuckGain).coerceIn(0.01f, 1.0f)
+                    }
                     _positionMs.value = pos
                     if (dur != st.durationMs || sleepRemSec != st.sleepRemainingSec) {
                         _state.update { it.copy(durationMs = dur, sleepRemainingSec = sleepRemSec) }

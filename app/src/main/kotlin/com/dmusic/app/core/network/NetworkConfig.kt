@@ -1,5 +1,6 @@
 package com.dmusic.app.core.network
 
+import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
@@ -9,6 +10,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Authenticator
+import okhttp3.Cache
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
@@ -19,6 +21,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.Route
+import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -265,6 +268,22 @@ class ResilientDns : Dns {
         return if (ipv4.isNotEmpty()) ipv4 + ipv6 else list
     }
 
+    fun cacheSize(): Int = cache.size
+
+    fun pruneExpired(): Int {
+        val now = System.currentTimeMillis()
+        var removed = 0
+        val it = cache.entries.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            if (now >= e.value.staleUntilMs) {
+                it.remove()
+                removed++
+            }
+        }
+        return removed
+    }
+
     private companion object {
         const val TAG = "DMusicNet"
         const val FRESH_TTL_MS = 90_000L
@@ -347,11 +366,20 @@ object NetworkFactory {
             .build()
     }
 
+    /** Managed 32 MB OkHttp HTTP disk cache shared by background metadata, lyrics & theme requests. */
+    fun createOkHttpDiskCache(context: Context): Cache {
+        val dir = File(context.cacheDir, "okhttp_http_cache").apply { mkdirs() }
+        return Cache(dir, 32L * 1024L * 1024L)
+    }
+
     /**
      * Isolated client for background non-critical calls (Lyrics, Translation, Scrobbling, Updater, Themes)
-     * so slow/503 third-party servers can NEVER starve interactive Search, Playback, or Album Art.
+     * backed by a managed 32 MB HTTP disk cache so repeated API / ETag calls hit disk at 0ms.
      */
-    fun createBackgroundHttpClient(proxyController: DynamicProxyController): OkHttpClient {
+    fun createBackgroundHttpClient(
+        proxyController: DynamicProxyController,
+        httpCache: Cache? = null,
+    ): OkHttpClient {
         val dispatcher = Dispatcher().apply {
             maxRequests = 32
             maxRequestsPerHost = 8
@@ -359,6 +387,7 @@ object NetworkFactory {
         return OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(12, 30, TimeUnit.SECONDS))
+            .apply { if (httpCache != null) cache(httpCache) }
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .writeTimeout(8, TimeUnit.SECONDS)

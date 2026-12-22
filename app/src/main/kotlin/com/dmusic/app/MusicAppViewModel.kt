@@ -33,8 +33,11 @@ import com.dmusic.app.core.network.MusicRepository
 import com.dmusic.app.core.network.ProxyMode
 import com.dmusic.app.core.network.SearchFilter
 import com.dmusic.app.core.network.StreamResolverClient
+import com.dmusic.app.core.health.AppHealthManager
+import com.dmusic.app.core.player.AudioDiskCacheManager
 import com.dmusic.app.core.player.AudioOutputDevice
 import com.dmusic.app.core.player.DeviceEqProfile
+import com.dmusic.app.core.recognize.MelodyContour
 import com.dmusic.app.core.transfer.SpotifyTransferResult
 import com.dmusic.app.core.vault.AppFontChoice
 import com.dmusic.app.core.vault.AppLanguage
@@ -187,6 +190,8 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     val syncingOfflineLyrics = container.downloadManager.syncingLyrics
     val updateState = container.updater.state
     val recognizePhase = container.songRecognizer.phase
+    val humPhase = container.humPitchRecognizer.phase
+    val healthSnapshot = container.healthManager.snapshot
     val themesFlow: StateFlow<List<ThemePreset>> = container.themesFlow
     val activeAudioDevice: StateFlow<AudioOutputDevice> = container.bluetoothEqManager.activeDevice
 
@@ -258,6 +263,7 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     private var relatedJob: Job? = null
     private var commentsJob: Job? = null
     private var recognizeJob: Job? = null
+    private var humRecognizeJob: Job? = null
     private var transferJob: Job? = null
     private val _splashShown = MutableStateFlow(false)
     val splashShown: StateFlow<Boolean> = _splashShown.asStateFlow()
@@ -275,6 +281,7 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             settings.collect { s ->
                 container.proxyController.update(s.proxyMode, s.proxyCustomUrl)
+                container.audioDiskCache.updateQuotaMb(s.audioCacheLimitMb)
                 container.playerController.updateSettings(s)
                 container.discordRpc.updateSettings(s)
                 container.musicApi.setLocale(s.appLanguage.code, s.appLanguage.gl)
@@ -940,6 +947,89 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     fun resetSongRecognition() {
         recognizeJob?.cancel()
         container.songRecognizer.reset()
+    }
+
+    // ------------------------------------------------------------------ Acoustic Hum-to-Search (YIN Pitch Contour)
+
+    fun startHumPitchRecognition() {
+        humRecognizeJob?.cancel()
+        recognizeJob?.cancel()
+        container.songRecognizer.cancel()
+        if (playbackState.value.isPlaying) {
+            container.playerController.togglePlayPause()
+        }
+        humRecognizeJob = viewModelScope.launch {
+            container.humPitchRecognizer.startHummingCapture()
+        }
+    }
+
+    fun cancelHumPitchRecognition() {
+        humRecognizeJob?.cancel()
+        container.humPitchRecognizer.cancel()
+    }
+
+    fun resetHumPitchRecognition() {
+        humRecognizeJob?.cancel()
+        container.humPitchRecognizer.reset()
+    }
+
+    fun saveHumContourForCurrentTrack(contour: MelodyContour) {
+        val track = playbackState.value.currentTrack
+        if (track == null) {
+            showToast("Putar lagu terlebih dahulu untuk menyimpan pola melodinya", isError = true)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = container.humPitchRecognizer.saveLastContourForTrack(track, contour)
+            if (ok) {
+                showToast("Pola melodi disimpan offline untuk \"${track.title}\"")
+            } else {
+                showToast("Kontur melodi terlalu pendek untuk disimpan", isError = true)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Managed Audio Cache & Health Diagnostics
+
+    fun setSmoothAudioDucking(on: Boolean) = viewModelScope.launch {
+        container.preferences.setSmoothAudioDucking(on)
+        showToast(if (on) "Audio Focus Ducking halus diaktifkan" else "Audio Focus Ducking standar")
+    }
+
+    fun setAudioCacheLimitMb(mb: Int) = viewModelScope.launch {
+        container.preferences.setAudioCacheLimitMb(mb)
+        container.audioDiskCache.updateQuotaMb(mb)
+        container.healthManager.refreshSnapshot()
+        showToast("Batas cache audio disk: ${AudioDiskCacheManager.formatQuotaLabel(mb)}")
+    }
+
+    fun refreshAppHealth() = viewModelScope.launch {
+        container.healthManager.refreshSnapshot()
+    }
+
+    fun clearAudioDiskCache() = viewModelScope.launch {
+        val freed = container.healthManager.clearAudioCache()
+        showToast("Cache audio dibersihkan (${AppHealthManager.formatBytes(freed)})")
+    }
+
+    fun clearImageDiskCache() = viewModelScope.launch {
+        val freed = container.healthManager.clearImageCache()
+        showToast("Cache sampul dibersihkan (${AppHealthManager.formatBytes(freed)})")
+    }
+
+    fun clearLyricsDiskCache() = viewModelScope.launch {
+        val freed = container.healthManager.clearLyricsCache()
+        showToast("Cache lirik dibersihkan (${AppHealthManager.formatBytes(freed)})")
+    }
+
+    fun clearOkHttpDiskCache() = viewModelScope.launch {
+        val freed = container.healthManager.clearOkHttpCache()
+        showToast("Cache jaringan OkHttp dibersihkan (${AppHealthManager.formatBytes(freed)})")
+    }
+
+    fun optimizeAppHealthNow() = viewModelScope.launch {
+        val freed = container.healthManager.optimizeNow()
+        showToast("Memori & jaringan dioptimalkan (${AppHealthManager.formatBytes(freed)} dibebaskan)")
     }
 
     // ------------------------------------------------------------------ Spotify Transfer
