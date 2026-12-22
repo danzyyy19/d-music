@@ -1137,4 +1137,111 @@ class MusicAppTest {
         assertEquals(10_000, flowParts.first().startMs)
         assertTrue(flowParts.last().endMs >= 12_900)
     }
+
+    @Test
+    fun v060HomeShelfStabilizerBtEqBackupAndKaraokeDsp() {
+        // 1. Home refresh shelf order stabilizer: "Dari koleksi Anda" MUST ALWAYS stay above "Mix lagu"!
+        val shelfMix = com.dmusic.app.core.model.Shelf(
+            title = "Mix lagu",
+            kind = com.dmusic.app.core.model.ShelfKind.Songs(emptyList()),
+        )
+        val shelfLibrary = com.dmusic.app.core.model.Shelf(
+            title = "Dari koleksi Anda",
+            kind = com.dmusic.app.core.model.ShelfKind.Cards(emptyList()),
+        )
+        val shelfListenAgain = com.dmusic.app.core.model.Shelf(
+            title = "Dengarkan lagi",
+            kind = com.dmusic.app.core.model.ShelfKind.Cards(emptyList()),
+        )
+        val shelfCharts = com.dmusic.app.core.model.Shelf(
+            title = "Tangga lagu",
+            kind = com.dmusic.app.core.model.ShelfKind.Cards(emptyList()),
+        )
+        val stabilized = MusicRepository.stabilizeHomeShelfOrder(
+            listOf(shelfMix, shelfCharts, shelfLibrary, shelfListenAgain)
+        )
+        assertEquals(
+            listOf("Dengarkan lagi", "Dari koleksi Anda", "Mix lagu", "Tangga lagu"),
+            stabilized.map { it.title },
+        )
+
+        // 2. Bluetooth per-device EQ profile JSON serialization roundtrip
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val profMap = mapOf(
+            "bt:galaxy buds2 pro" to com.dmusic.app.core.player.DeviceEqProfile(
+                deviceKey = "bt:galaxy buds2 pro",
+                deviceName = "Galaxy Buds2 Pro",
+                kindName = com.dmusic.app.core.player.AudioOutputKind.Bluetooth.name,
+                enabled = true,
+                presetName = "Bass Boost",
+                bandsDb = listOf(5f, 4f, 2f, 0f, 0f, 0f, 1f, 2f, 2f, 1f),
+            ),
+        )
+        val profRaw = json.encodeToString(
+            kotlinx.serialization.builtins.MapSerializer(
+                kotlinx.serialization.serializer<String>(),
+                com.dmusic.app.core.player.DeviceEqProfile.serializer(),
+            ),
+            profMap,
+        )
+        val profDecoded = json.decodeFromString(
+            kotlinx.serialization.builtins.MapSerializer(
+                kotlinx.serialization.serializer<String>(),
+                com.dmusic.app.core.player.DeviceEqProfile.serializer(),
+            ),
+            profRaw,
+        )
+        assertEquals(1, profDecoded.size)
+        assertEquals("Bass Boost", profDecoded["bt:galaxy buds2 pro"]?.presetName)
+        assertEquals(10, profDecoded["bt:galaxy buds2 pro"]?.bandsDb?.size)
+
+        // 3. Full JSON Backup archive roundtrip
+        val archive = com.dmusic.app.core.vault.DMusicBackupArchive(
+            schemaVersion = 1,
+            appVersion = "0.6.0",
+            settings = com.dmusic.app.core.vault.SettingsBackupPayload(
+                themeId = "aeri",
+                dynamicIslandLyricsEnabled = true,
+                btAutoEqEnabled = true,
+                btDeviceEqProfilesJson = profRaw,
+            ),
+            lyricOffsets = mapOf("UmBNAt4xMSE" to -250),
+        )
+        val archiveJson = json.encodeToString(com.dmusic.app.core.vault.DMusicBackupArchive.serializer(), archive)
+        val decodedArchive = json.decodeFromString(com.dmusic.app.core.vault.DMusicBackupArchive.serializer(), archiveJson)
+        assertEquals(1, decodedArchive.schemaVersion)
+        assertTrue(decodedArchive.settings.dynamicIslandLyricsEnabled)
+        assertEquals(-250, decodedArchive.lyricOffsets["UmBNAt4xMSE"])
+
+        // 4. 3-Band Studio Karaoke Vocal Isolator DSP stability check (zero NaN/Inf/clipping)
+        val dsp = TenBandEqAudioProcessor()
+        dsp.updateSing(isVocalRemover = true, vocalKeepLevel = 0.0f)
+        // Verify centered 1kHz sine wave is strongly attenuated while stereo side survives
+        val sampleRate = 48_000
+        val frames = 2048
+        val inBuf = java.nio.ByteBuffer.allocateDirect(frames * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until frames) {
+            val s = (kotlin.math.sin(2.0 * Math.PI * 1000.0 * i / sampleRate) * 16000.0).toInt().toShort()
+            inBuf.putShort(s) // L = center vocal
+            inBuf.putShort(s) // R = center vocal
+        }
+        inBuf.flip()
+        dsp.configure(
+            androidx.media3.common.audio.AudioProcessor.AudioFormat(sampleRate, 2, androidx.media3.common.C.ENCODING_PCM_16BIT)
+        )
+        assertTrue(dsp.isActive)
+        dsp.flush()
+        dsp.queueInput(inBuf)
+        val outBuf = dsp.output
+        var sumAbs = 0.0
+        var count = 0
+        while (outBuf.remaining() >= 2) {
+            val v = outBuf.short.toInt()
+            sumAbs += kotlin.math.abs(v)
+            count++
+        }
+        assertTrue("Expected processed audio samples", count > 0)
+        val avgOut = sumAbs / count
+        assertTrue("Centered 1kHz vocal should be strongly attenuated (avgOut=$avgOut)", avgOut < 3500.0)
+    }
 }

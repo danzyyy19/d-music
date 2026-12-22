@@ -200,6 +200,8 @@ data class UserSettings(
     val lockscreenLyricMode: LockscreenLyricMode = LockscreenLyricMode.SingleLine,
     val lockscreenShowRomanization: Boolean = false,
     val lockscreenShowTranslation: Boolean = true,
+    // Dynamic Island floating lyrics overlay
+    val dynamicIslandLyricsEnabled: Boolean = false,
     // Playback & DSP
     val highQualityPremium: Boolean = true,
     val volumeNormalization: Boolean = true,
@@ -211,6 +213,8 @@ data class UserSettings(
     val eqEnabled: Boolean = false,
     val eqPresetName: String = "Flat",
     val eqBandsDb: List<Float> = List(10) { 0f },
+    val btAutoEqEnabled: Boolean = true,
+    val btDeviceEqProfilesJson: String = "{}",
     val crossfadeSec: Int = 0,
     // Network & Proxy
     val proxyMode: ProxyMode = ProxyMode.System,
@@ -288,6 +292,7 @@ class AppPreferences(private val context: Context) {
         val LOCKSCREEN_LYRIC_MODE = stringPreferencesKey("lockscreen_lyric_mode")
         val LOCKSCREEN_ROMAN = booleanPreferencesKey("lockscreen_roman")
         val LOCKSCREEN_TRANS = booleanPreferencesKey("lockscreen_trans")
+        val DYNAMIC_ISLAND_LYRICS = booleanPreferencesKey("dynamic_island_lyrics")
         val HQ_PREMIUM = booleanPreferencesKey("hq_premium")
         val NORMALIZATION = booleanPreferencesKey("normalization")
         val SKIP_SILENCE = booleanPreferencesKey("skip_silence")
@@ -298,6 +303,8 @@ class AppPreferences(private val context: Context) {
         val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
         val EQ_PRESET = stringPreferencesKey("eq_preset")
         val EQ_BANDS = stringPreferencesKey("eq_bands")
+        val BT_AUTO_EQ = booleanPreferencesKey("bt_auto_eq")
+        val BT_EQ_PROFILES = stringPreferencesKey("bt_eq_profiles_json")
         val CROSSFADE_SEC = intPreferencesKey("crossfade_sec")
         val PROXY_MODE = stringPreferencesKey("proxy_mode")
         val PROXY_CUSTOM_URL = stringPreferencesKey("proxy_custom_url")
@@ -385,6 +392,7 @@ class AppPreferences(private val context: Context) {
                 ?: LockscreenLyricMode.SingleLine,
             lockscreenShowRomanization = p[Keys.LOCKSCREEN_ROMAN] ?: false,
             lockscreenShowTranslation = p[Keys.LOCKSCREEN_TRANS] ?: true,
+            dynamicIslandLyricsEnabled = p[Keys.DYNAMIC_ISLAND_LYRICS] ?: false,
             highQualityPremium = p[Keys.HQ_PREMIUM] ?: true,
             volumeNormalization = p[Keys.NORMALIZATION] ?: true,
             skipSilence = p[Keys.SKIP_SILENCE] ?: false,
@@ -395,6 +403,8 @@ class AppPreferences(private val context: Context) {
             eqEnabled = p[Keys.EQ_ENABLED] ?: false,
             eqPresetName = p[Keys.EQ_PRESET] ?: "Flat",
             eqBandsDb = bands,
+            btAutoEqEnabled = p[Keys.BT_AUTO_EQ] ?: true,
+            btDeviceEqProfilesJson = p[Keys.BT_EQ_PROFILES]?.takeIf { it.isNotBlank() } ?: "{}",
             crossfadeSec = (p[Keys.CROSSFADE_SEC] ?: 0).coerceIn(0, 12),
             proxyMode = ProxyMode.entries.firstOrNull { it.name == p[Keys.PROXY_MODE] } ?: ProxyMode.System,
             proxyCustomUrl = p[Keys.PROXY_CUSTOM_URL] ?: "",
@@ -483,6 +493,79 @@ class AppPreferences(private val context: Context) {
     suspend fun setLockscreenLyricExtras(showRoman: Boolean, showTrans: Boolean) = context.danzyDataStore.edit {
         it[Keys.LOCKSCREEN_ROMAN] = showRoman
         it[Keys.LOCKSCREEN_TRANS] = showTrans
+    }
+    suspend fun setDynamicIslandLyricsEnabled(on: Boolean) = context.danzyDataStore.edit {
+        it[Keys.DYNAMIC_ISLAND_LYRICS] = on
+    }
+    suspend fun setBtAutoEqEnabled(on: Boolean) = context.danzyDataStore.edit {
+        it[Keys.BT_AUTO_EQ] = on
+    }
+    suspend fun setBtDeviceEqProfilesJson(rawJson: String) = context.danzyDataStore.edit {
+        it[Keys.BT_EQ_PROFILES] = rawJson.ifBlank { "{}" }
+    }
+
+    /** Bulk-restores preferences from a verified D'Music JSON backup without touching sensitive tokens. */
+    suspend fun restoreFromBackup(s: UserSettings) = context.danzyDataStore.edit { p ->
+        p[Keys.THEME_ID] = s.themeId
+        p[Keys.APPEARANCE_MODE] = s.appearanceMode.name
+        p[Keys.APP_LANGUAGE] = s.appLanguage.name
+        p[Keys.LOGO_STYLE] = s.logoStyle.name
+        p[Keys.SEEKBAR_STYLE] = s.seekbarStyle.name
+        p[Keys.VISUALIZER_STYLE] = s.visualizerStyle.name
+        p[Keys.BANNER_STYLE] = s.bannerStyle.name
+        p[Keys.APP_FONT] = s.appFontChoice.name
+        p[Keys.LYRIC_FONT] = s.lyricFontChoice.name
+        p[Keys.LYRIC_ALIGN] = s.lyricAlignChoice.name
+        p[Keys.LYRIC_WEIGHT] = s.lyricWeightChoice.name
+        p[Keys.DYNAMIC_ACCENT] = s.dynamicAlbumAccent
+        p[Keys.ANIMATED_BACKDROP] = s.animatedBackdrop
+        p[Keys.KEEP_SCREEN_ON] = s.keepScreenOn
+        p[Keys.HIDE_EXPLICIT] = s.hideExplicit
+        p[Keys.AUTOPLAY_RADIO] = s.autoplayRadio
+        p[Keys.STOP_ON_APP_CLOSE] = s.stopOnAppClose
+        p[Keys.AUTO_CHECK_UPDATES] = s.autoCheckUpdates
+        p[Keys.HIFI_ENHANCER] = s.hifiEnhancer
+        p[Keys.LYRIC_MODE] = s.lyricDisplayMode.name
+        p[Keys.LYRIC_SCALE_PCT] = (s.lyricFontScale * 100).toInt().coerceIn(75, 145)
+        p[Keys.LYRIC_OFFSET_MS] = s.lyricOffsetMs.coerceIn(-5000, 5000)
+        p[Keys.SHOW_ROMAN] = s.showRomanization
+        p[Keys.KARAOKE_ROMAN] = s.karaokeRomanization
+        p[Keys.SHOW_TRANS] = s.showTranslation
+        p[Keys.TRANS_LANG] = s.translationTargetLang
+        p[Keys.SHOW_MINI_LYRICS] = s.showMiniLyricsOnPlayer
+        p[Keys.MINI_LYRICS_ORIG] = s.miniLyricsShowOriginal
+        p[Keys.MINI_LYRICS_ROMAN] = s.miniLyricsShowRomanization
+        p[Keys.MINI_LYRICS_TRANS] = s.miniLyricsShowTranslation
+        p[Keys.MINI_LYRICS_FONT_SP] = s.miniLyricsFontSp.coerceIn(14, 28)
+        p[Keys.LOCKSCREEN_ENABLED] = s.lockscreenEnabled
+        p[Keys.LOCKSCREEN_STYLE] = s.lockscreenStyle.name
+        p[Keys.LOCKSCREEN_CLOCK] = s.lockscreenClockStyle.name
+        p[Keys.LOCKSCREEN_LYRIC_MODE] = s.lockscreenLyricMode.name
+        p[Keys.LOCKSCREEN_ROMAN] = s.lockscreenShowRomanization
+        p[Keys.LOCKSCREEN_TRANS] = s.lockscreenShowTranslation
+        p[Keys.DYNAMIC_ISLAND_LYRICS] = s.dynamicIslandLyricsEnabled
+        p[Keys.HQ_PREMIUM] = s.highQualityPremium
+        p[Keys.NORMALIZATION] = s.volumeNormalization
+        p[Keys.SKIP_SILENCE] = s.skipSilence
+        p[Keys.SPONSOR_BLOCK] = s.sponsorBlockEnabled
+        p[Keys.PREFER_STUDIO_AUDIO] = s.preferStudioAudio
+        p[Keys.SHOW_HEATMAP] = s.showSeekbarHeatmap
+        p[Keys.EQ_ENABLED] = s.eqEnabled
+        p[Keys.EQ_PRESET] = s.eqPresetName
+        p[Keys.EQ_BANDS] = serializeEqBands(s.eqBandsDb)
+        p[Keys.BT_AUTO_EQ] = s.btAutoEqEnabled
+        p[Keys.BT_EQ_PROFILES] = s.btDeviceEqProfilesJson.ifBlank { "{}" }
+        p[Keys.CROSSFADE_SEC] = s.crossfadeSec.coerceIn(0, 12)
+        p[Keys.NOTIF_ART_STYLE] = s.notifArtStyle.name
+        p[Keys.NOTIF_ACTION_LEFT] = s.notifActionLeft.name
+        p[Keys.NOTIF_ACTION_RIGHT] = s.notifActionRight.name
+        p[Keys.NOTIF_SUBTITLE_MODE] = s.notifSubtitleMode.name
+        p[Keys.WIDGET_STYLE] = s.widgetStylePreset.name
+        p[Keys.WIDGET_SURFACE] = s.widgetSurfaceMode.name
+        p[Keys.WIDGET_CORNER] = s.widgetCornerStyle.name
+        p[Keys.WIDGET_SHOW_FAV] = s.widgetShowFavorite
+        p[Keys.LOCAL_MUSIC_ENABLED] = s.localMusicEnabled
+        p[Keys.LOCAL_MUSIC_FOLDERS] = s.localMusicFolders.sorted().joinToString("\n")
     }
     suspend fun setHighQualityPremium(on: Boolean) = context.danzyDataStore.edit { it[Keys.HQ_PREMIUM] = on }
     suspend fun setVolumeNormalization(on: Boolean) = context.danzyDataStore.edit { it[Keys.NORMALIZATION] = on }

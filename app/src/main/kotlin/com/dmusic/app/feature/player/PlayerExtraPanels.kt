@@ -37,9 +37,12 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
@@ -69,7 +72,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -85,6 +90,7 @@ import com.dmusic.app.RelatedUiState
 import com.dmusic.app.core.designsystem.LocalAppVisuals
 import com.dmusic.app.core.model.Card
 import com.dmusic.app.core.model.Link
+import com.dmusic.app.core.model.StreamOrigin
 import com.dmusic.app.core.model.Target
 import com.dmusic.app.core.model.Track
 import com.dmusic.app.core.model.TrackComment
@@ -93,6 +99,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.window.DialogProperties
 import com.dmusic.app.feature.settings.DMusicOptionChip
 import com.dmusic.app.feature.settings.DMusicPrimaryButton
+import com.dmusic.app.feature.settings.DMusicSecondaryButton
 import com.dmusic.app.feature.settings.DMusicSlider
 import com.dmusic.app.feature.settings.DMusicToggle
 import com.dmusic.app.feature.components.ShelfSection
@@ -497,12 +504,18 @@ private fun CommentItemCard(
     }
 }
 
+/**
+ * Editorial Liner-Notes Song Info Modal — zero stacked gray cards, clean blurred artwork hero,
+ * hairline metadata rows, human-readable stream specs, and personal listening stats.
+ */
 @Composable
 fun SongInfoDialog(
     state: PlaybackUiState,
+    trackPlaySummary: Pair<Int, Long> = 0 to 0L,
     onOpenArtist: (Link) -> Unit,
     onOpenAlbum: () -> Unit,
     onSaveToPlaylist: () -> Unit,
+    onOpenLyricsCard: (() -> Unit)? = null,
     onResetLyricOffset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -510,162 +523,317 @@ fun SongInfoDialog(
     val context = LocalContext.current
     val track = state.currentTrack ?: return
     val stream = state.streamInfo
+    val (playCount, heardMs) = trackPlaySummary
 
-    Dialog(onDismissRequest = onDismiss) {
+    val streamSourceHuman = when (stream?.origin) {
+        StreamOrigin.VisionOs -> "YouTube Music Audio"
+        StreamOrigin.VisionOsHls -> "YouTube Music Adaptif (HLS)"
+        StreamOrigin.WebMusicPremium -> "YouTube Music Premium HQ"
+        StreamOrigin.IosProducer -> "YouTube Music Standar"
+        StreamOrigin.RssFeed -> "Podcast RSS"
+        StreamOrigin.Local -> if (stream.url.startsWith("content://")) "File Lokal Perangkat" else "Unduhan Offline D'Music"
+        null -> "—"
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(24.dp),
             color = visuals.surface,
             modifier = Modifier
-                .fillMaxWidth()
-                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+                .fillMaxWidth(0.92f)
+                .heightIn(max = 660.dp)
+                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(24.dp)),
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(18.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                // Hero Liner-Notes Header with ambient blurred cover & floating X close button
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(168.dp),
                 ) {
-                    Text("Info Lagu", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim)
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     AsyncImage(
-                        model = track.bestThumbUrl(240),
-                        contentDescription = track.title,
+                        model = track.bestThumbUrl(480),
+                        contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)).background(visuals.surfaceElevated),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blur(26.dp),
                     )
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(track.title, color = visuals.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(track.artistLine, color = visuals.textDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (track.durationLabel.isNotEmpty()) {
-                            Text(track.durationLabel, color = visuals.textFaint, fontSize = 11.sp, style = TextStyle(fontFeatureSettings = "tnum"))
-                        }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Black.copy(alpha = 0.36f),
+                                        Color.Black.copy(alpha = 0.72f),
+                                        visuals.surface,
+                                    )
+                                )
+                            ),
+                    )
+                    // Floating close button (always visible, crisp contrast)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp)
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.42f))
+                            .border(0.7.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Close, "Tutup", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
-                }
 
-                HorizontalDivider(color = visuals.text.copy(alpha = 0.08f))
-
-                // Clickable Artists
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Artis", color = visuals.textFaint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                    val artists = track.artists.ifEmpty { listOf(Link(track.artistLine)) }
-                    artists.forEach { art ->
-                        Row(
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        AsyncImage(
+                            model = track.bestThumbUrl(300),
+                            contentDescription = track.title,
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(visuals.surfaceElevated.copy(alpha = 0.6f))
-                                .clickable {
-                                    onDismiss()
-                                    onOpenArtist(art)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .size(82.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
+                                .background(visuals.surfaceElevated),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Rounded.Person, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
-                                Text(art.name, color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = track.title,
+                                color = visuals.text,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = track.artistLine,
+                                color = visuals.textDim,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val metaLine = buildList {
+                                if (track.durationLabel.isNotEmpty()) add(track.durationLabel)
+                                stream?.qualityBadge?.takeIf { it.isNotBlank() }?.let { add(it) }
+                            }.joinToString(" · ")
+                            if (metaLine.isNotEmpty()) {
+                                Text(
+                                    text = metaLine,
+                                    color = visuals.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                )
                             }
-                            Text("Buka →", color = visuals.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
 
-                // Clickable Album if present
-                track.album?.let { alb ->
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Album", color = visuals.textFaint, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(visuals.surfaceElevated.copy(alpha = 0.6f))
-                                .clickable {
-                                    onDismiss()
-                                    onOpenAlbum()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                                Icon(Icons.Rounded.Album, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
-                                Text(alb.name, color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Text("Buka →", color = visuals.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        }
-                    }
-                }
-
-                // Stream & Technical Details
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = visuals.surfaceElevated.copy(alpha = 0.55f),
-                    modifier = Modifier.fillMaxWidth(),
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        InfoMetaRow("Kualitas", stream?.qualityBadge ?: "-")
-                        InfoMetaRow("Sumber Stream", stream?.origin?.name ?: "-")
-                        stream?.loudnessDb?.let { InfoMetaRow("Loudness", "%+.1f dB".format(it)) }
+                    // Personal listening stat for this track (if played before)
+                    if (playCount > 0 || heardMs >= 60_000L) {
+                        val heardLabel = formatShortDurationId(heardMs)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(visuals.accent.copy(alpha = 0.10f))
+                                .border(0.7.dp, visuals.accent.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.History, null, tint = visuals.accent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = buildString {
+                                    append("Diputar $playCount×")
+                                    if (heardLabel.isNotEmpty()) append(" · Total $heardLabel")
+                                },
+                                color = visuals.text,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                            )
+                        }
+                    }
+
+                    // Hairline Navigation Section: Artists & Album
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Kredit & Katalog", color = visuals.textFaint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(4.dp))
+                        val artists = track.artists.ifEmpty { listOf(Link(track.artistLine)) }
+                        artists.forEachIndexed { idx, art ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onDismiss()
+                                        onOpenArtist(art)
+                                    }
+                                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Rounded.Person, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                                    Column {
+                                        Text(art.name, color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("Artis", color = visuals.textFaint, fontSize = 11.sp)
+                                    }
+                                }
+                                Icon(Icons.Rounded.ChevronRight, null, tint = visuals.textFaint, modifier = Modifier.size(18.dp))
+                            }
+                            if (idx < artists.lastIndex || track.album != null) {
+                                HorizontalDivider(color = visuals.text.copy(alpha = 0.07f))
+                            }
+                        }
+
+                        track.album?.let { alb ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onDismiss()
+                                        onOpenAlbum()
+                                    }
+                                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Rounded.Album, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                                    Column {
+                                        Text(alb.name, color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("Album", color = visuals.textFaint, fontSize = 11.sp)
+                                    }
+                                }
+                                Icon(Icons.Rounded.ChevronRight, null, tint = visuals.textFaint, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = visuals.text.copy(alpha = 0.08f))
+
+                    // Editorial Spec Sheet (clean hairline rows, no heavy container soup)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Spesifikasi Audio", color = visuals.textFaint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        InfoMetaRow("Format", stream?.qualityBadge ?: "—")
+                        InfoMetaRow("Sumber", streamSourceHuman)
+                        stream?.loudnessDb?.let { InfoMetaRow("Loudness Normalisasi", "%+.1f dB".format(it)) }
                         state.songLyricOffsetMs?.let {
-                            InfoMetaRow("Offset Lirik Lagu", if (it == 0) "0 ms" else "%+d ms".format(it))
+                            InfoMetaRow("Sinkronisasi Lirik", if (it == 0) "0 ms" else "%+d ms".format(it))
                         }
                         if (track.localUri == null) {
-                            InfoMetaRow("ID Video", track.id)
+                            InfoMetaRow("ID Katalog", track.id)
                         }
                     }
-                }
 
-                // Quick actions
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (track.localUri == null) {
-                        Button(
-                            onClick = {
-                                onDismiss()
-                                onSaveToPlaylist()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Ke Playlist", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("D'Music Link", "https://music.youtube.com/watch?v=${track.id}"))
-                                onDismiss()
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, null, tint = visuals.text, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Salin Link", color = visuals.text, fontSize = 12.sp, maxLines = 1)
+                    if (state.songLyricOffsetMs != null && state.songLyricOffsetMs != 0) {
+                        Text(
+                            text = "Reset sinkronisasi lirik lagu ini",
+                            color = visuals.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .align(Alignment.End)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onResetLyricOffset)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+
+                    // Studio Action Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (track.localUri == null) {
+                            DMusicPrimaryButton(
+                                text = "Ke Playlist",
+                                icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                onClick = {
+                                    onDismiss()
+                                    onSaveToPlaylist()
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            DMusicSecondaryButton(
+                                text = "Salin Link",
+                                icon = Icons.Rounded.ContentCopy,
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("D'Music Link", "https://music.youtube.com/watch?v=${track.id}"))
+                                    onDismiss()
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else if (onOpenLyricsCard != null) {
+                            DMusicPrimaryButton(
+                                text = "Kartu Kutipan Lirik",
+                                icon = Icons.Rounded.FormatQuote,
+                                onClick = {
+                                    onDismiss()
+                                    onOpenLyricsCard()
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
-                }
-                if (state.songLyricOffsetMs != null && state.songLyricOffsetMs != 0) {
-                    TextButton(onClick = onResetLyricOffset, modifier = Modifier.align(Alignment.End)) {
-                        Text("Reset offset lirik lagu ini", color = visuals.accent, fontSize = 12.sp)
+                    if (track.localUri == null && onOpenLyricsCard != null && state.activeLyrics?.lines?.isNotEmpty() == true) {
+                        DMusicSecondaryButton(
+                            text = "Buat Kartu Kutipan Lirik",
+                            icon = Icons.Rounded.FormatQuote,
+                            onClick = {
+                                onDismiss()
+                                onOpenLyricsCard()
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+private fun formatShortDurationId(ms: Long): String {
+    val totalMin = (ms / 60_000L).toInt()
+    if (totalMin <= 0) return ""
+    val h = totalMin / 60
+    val m = totalMin % 60
+    return when {
+        h > 0 && m > 0 -> "${h} jam ${m} mnt"
+        h > 0 -> "${h} jam"
+        else -> "${m} mnt"
     }
 }
 
@@ -936,7 +1104,7 @@ fun PacePitchSingDialog(
                     }
 
                     if (singEnabled) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -957,6 +1125,22 @@ fun PacePitchSingDialog(
                                 onValueChange = onSetSingVocalLevel,
                                 onValueChangeFinished = {},
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(
+                                    0.0f to "0% Instrumental",
+                                    0.15f to "15% Karaoke",
+                                    0.40f to "40% Panduan",
+                                ).forEach { (lvl, lbl) ->
+                                    DMusicOptionChip(
+                                        label = lbl,
+                                        selected = kotlin.math.abs(singVocalLevel - lvl) < 0.04f,
+                                        onClick = { onSetSingVocalLevel(lvl) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }

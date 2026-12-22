@@ -76,7 +76,7 @@ data class MonthlyCapsuleData(
 )
 
 @Serializable
-private data class HistoryBackupRow(
+data class HistoryBackupRow(
     val videoId: String,
     val title: String,
     val artists: String,
@@ -86,6 +86,16 @@ private data class HistoryBackupRow(
     val heardMs: Long,
     val durationMs: Long,
     val endedReason: String,
+)
+
+@Serializable
+data class OfflinePlaylistBackupRow(
+    val playlistId: String,
+    val title: String,
+    val subtitle: String = "",
+    val thumbUrl: String? = null,
+    val isAlbum: Boolean = false,
+    val videoIds: List<String> = emptyList(),
 )
 
 data class HistoryEntry(
@@ -109,6 +119,7 @@ data class RankedStat(
 data class ListeningStats(
     val totalPlays: Int = 0,
     val totalHeardMs: Long = 0L,
+    val todayHeardMs: Long = 0L,
     val topSongs: List<RankedStat> = emptyList(),
     val topArtists: List<RankedStat> = emptyList(),
     val recent: List<HistoryEntry> = emptyList(),
@@ -851,6 +862,13 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
         val entries = readAllHistoryEntriesLocked()
         val counted = entries.filter { countsAsPlay(it.heardMs, it.durationMs) }
         val totalHeard = entries.sumOf { it.heardMs }
+        val startOfTodayMs = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val todayHeard = entries.filter { it.startedAtMs >= startOfTodayMs }.sumOf { it.heardMs }
 
         val topSongs = counted.groupBy { it.track.id }.values
             .map { group ->
@@ -888,10 +906,149 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
         return ListeningStats(
             totalPlays = counted.size,
             totalHeardMs = totalHeard,
+            todayHeardMs = todayHeard,
             topSongs = topSongs,
             topArtists = topArtists,
             recent = entries.take(40),
         )
+    }
+
+    @Synchronized
+    fun getTrackListeningSummary(videoId: String): Pair<Int, Long> {
+        var plays = 0
+        var heard = 0L
+        readableDatabase.rawQuery(
+            "SELECT heard_ms, duration_ms FROM listening_history WHERE video_id = ?",
+            arrayOf(videoId),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val h = c.getLong(0)
+                val d = c.getLong(1)
+                heard += h
+                if (countsAsPlay(h, d)) plays++
+            }
+        }
+        return plays to heard
+    }
+
+    @Synchronized
+    fun exportHistoryForBackup(limit: Int = 2000): List<HistoryBackupRow> {
+        val rows = mutableListOf<HistoryBackupRow>()
+        readableDatabase.rawQuery("SELECT * FROM listening_history ORDER BY started_at_ms DESC LIMIT ?", arrayOf(limit.toString())).use { c ->
+            while (c.moveToNext()) {
+                rows.add(
+                    HistoryBackupRow(
+                        videoId = c.getString(c.getColumnIndexOrThrow("video_id")),
+                        title = c.getString(c.getColumnIndexOrThrow("title")),
+                        artists = c.getString(c.getColumnIndexOrThrow("artists")),
+                        album = c.getString(c.getColumnIndexOrThrow("album")),
+                        thumbUrl = c.getString(c.getColumnIndexOrThrow("thumb_url")),
+                        startedAtMs = c.getLong(c.getColumnIndexOrThrow("started_at_ms")),
+                        heardMs = c.getLong(c.getColumnIndexOrThrow("heard_ms")),
+                        durationMs = c.getLong(c.getColumnIndexOrThrow("duration_ms")),
+                        endedReason = c.getString(c.getColumnIndexOrThrow("ended_reason")),
+                    )
+                )
+            }
+        }
+        return rows
+    }
+
+    @Synchronized
+    fun importHistoryFromBackup(rows: List<HistoryBackupRow>): Int {
+        if (rows.isEmpty()) return 0
+        val existingKeys = HashSet<String>()
+        readableDatabase.rawQuery("SELECT video_id, started_at_ms FROM listening_history", null).use { c ->
+            while (c.moveToNext()) existingKeys.add("${c.getString(0)}@${c.getLong(1)}")
+        }
+        var inserted = 0
+        writableDatabase.beginTransaction()
+        try {
+            rows.forEach { r ->
+                val key = "${r.videoId}@${r.startedAtMs}"
+                if (existingKeys.add(key)) {
+                    val cv = ContentValues().apply {
+                        put("video_id", r.videoId)
+                        put("title", r.title)
+                        put("artists", r.artists)
+                        put("album", r.album)
+                        put("thumb_url", r.thumbUrl)
+                        put("started_at_ms", r.startedAtMs)
+                        put("heard_ms", r.heardMs)
+                        put("duration_ms", r.durationMs)
+                        put("ended_reason", r.endedReason)
+                    }
+                    writableDatabase.insert("listening_history", null, cv)
+                    inserted++
+                }
+            }
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+        if (inserted > 0) _historyVersion.value = System.nanoTime()
+        return inserted
+    }
+
+    @Synchronized
+    fun exportLyricOffsetsForBackup(): Map<String, Int> {
+        val out = linkedMapOf<String, Int>()
+        readableDatabase.rawQuery("SELECT video_id, offset_ms FROM lyric_offsets", null).use { c ->
+            while (c.moveToNext()) out[c.getString(0)] = c.getInt(1)
+        }
+        return out
+    }
+
+    @Synchronized
+    fun importLyricOffsetsFromBackup(offsets: Map<String, Int>) {
+        if (offsets.isEmpty()) return
+        writableDatabase.beginTransaction()
+        try {
+            offsets.forEach { (vid, off) ->
+                val cv = ContentValues().apply {
+                    put("video_id", vid)
+                    put("offset_ms", off.coerceIn(-10_000, 10_000))
+                }
+                writableDatabase.insertWithOnConflict("lyric_offsets", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun exportOfflinePlaylistsMetaForBackup(): List<OfflinePlaylistBackupRow> {
+        val out = mutableListOf<OfflinePlaylistBackupRow>()
+        readableDatabase.rawQuery("SELECT playlist_id, title, subtitle, thumb_url, is_album FROM offline_playlists", null).use { c ->
+            while (c.moveToNext()) {
+                val pid = c.getString(0)
+                val vids = mutableListOf<String>()
+                readableDatabase.rawQuery("SELECT video_id FROM offline_playlist_tracks WHERE playlist_id = ? ORDER BY position ASC", arrayOf(pid)).use { tc ->
+                    while (tc.moveToNext()) vids.add(tc.getString(0))
+                }
+                out.add(
+                    OfflinePlaylistBackupRow(
+                        playlistId = pid,
+                        title = c.getString(1),
+                        subtitle = c.getString(2).orEmpty(),
+                        thumbUrl = c.getString(3),
+                        isAlbum = c.getInt(4) == 1,
+                        videoIds = vids,
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    @Synchronized
+    fun importOfflinePlaylistsMetaFromBackup(items: List<OfflinePlaylistBackupRow>) {
+        items.forEach { p ->
+            if (p.videoIds.isNotEmpty()) {
+                saveOfflinePlaylist(p.playlistId, p.title, p.subtitle, p.thumbUrl, p.isAlbum, p.videoIds)
+            }
+        }
     }
 
     @Synchronized

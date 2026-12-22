@@ -2,11 +2,16 @@ package com.dmusic.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.window.Dialog
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -108,9 +113,12 @@ import com.dmusic.app.feature.components.LocalDownloadedIds
 import com.dmusic.app.feature.components.MonthlyCapsuleDialog
 import com.dmusic.app.feature.components.NavBarTabItem
 import com.dmusic.app.feature.player.AddToPlaylistDialog
+import com.dmusic.app.feature.player.CarModeScreen
 import com.dmusic.app.feature.player.FloatingMiniPlayer
 import com.dmusic.app.feature.player.NowPlayingScreen
 import com.dmusic.app.feature.settings.BannerPickerDialog
+import com.dmusic.app.feature.settings.DMusicPrimaryButton
+import com.dmusic.app.feature.settings.DMusicSecondaryButton
 import com.dmusic.app.feature.settings.FullThemeGalleryDialog
 import com.dmusic.app.feature.settings.GoogleSignInDialog
 import com.dmusic.app.feature.settings.SettingsAndThemesScreen
@@ -176,6 +184,14 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
     val spotifyTransferState by vm.spotifyTransfer.collectAsStateWithLifecycle()
     val communityThemesState by vm.communityThemes.collectAsStateWithLifecycle()
     val themesFromFlow by vm.themesFlow.collectAsStateWithLifecycle()
+    val activeAudioDevice by vm.activeAudioDevice.collectAsStateWithLifecycle()
+    val restartPromptReason by vm.restartPromptReason.collectAsStateWithLifecycle()
+    val trackPlaySummary by vm.trackPlaySummary.collectAsStateWithLifecycle()
+
+    val savedBtEqProfiles = remember(settings.btDeviceEqProfilesJson) {
+        vm.container.bluetoothEqManager.parseProfiles(settings.btDeviceEqProfilesJson).values
+            .sortedBy { it.deviceName.lowercase() }
+    }
 
     val themes = remember(themesFromFlow) { themesFromFlow.ifEmpty { vm.container.themes } }
     val activePreset = remember(themes, settings.themeId) {
@@ -199,6 +215,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
     val splashShown by vm.splashShown.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableStateOf(RootTab.Home) }
     var nowPlayingOpen by remember { mutableStateOf(false) }
+    var carModeOpen by remember { mutableStateOf(false) }
     var karaokeLaunchToken by remember { mutableStateOf(0) }
     var lyricsOrVideoWakeActive by remember { mutableStateOf(false) }
     var themeGalleryOpen by remember { mutableStateOf(false) }
@@ -228,6 +245,18 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) vm.importThemeJsonUri(uri)
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) vm.exportBackupToUri(uri)
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) vm.importBackupFromUri(uri)
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -358,11 +387,11 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Keep screen awake ONLY when viewing Lyrics (normal/fullscreen) or playing Music Video!
+    // Keep screen awake ONLY when viewing Lyrics/Music Video OR in Car Mode!
     // Everywhere else in the app follows the phone's system screen sleep timeout.
-    DisposableEffect(settings.keepScreenOn, nowPlayingOpen, lyricsOrVideoWakeActive, activity) {
+    DisposableEffect(settings.keepScreenOn, nowPlayingOpen, lyricsOrVideoWakeActive, carModeOpen, activity) {
         val window = activity?.window
-        val shouldKeep = settings.keepScreenOn && nowPlayingOpen && lyricsOrVideoWakeActive
+        val shouldKeep = carModeOpen || (settings.keepScreenOn && nowPlayingOpen && lyricsOrVideoWakeActive)
         if (shouldKeep) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
@@ -373,8 +402,9 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
         }
     }
 
-    BackHandler(enabled = nowPlayingOpen || detailState != null) {
+    BackHandler(enabled = carModeOpen || nowPlayingOpen || detailState != null) {
         when {
+            carModeOpen -> carModeOpen = false
             nowPlayingOpen -> nowPlayingOpen = false
             detailState != null -> vm.closeDetail()
         }
@@ -486,6 +516,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                                         uiState = homeState,
                                         settings = settings,
                                         session = session,
+                                        stats = stats,
                                         currentTrack = playback.currentTrack,
                                         isPlaying = playback.isPlaying,
                                         downloadsCount = downloads.size,
@@ -497,6 +528,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                                         onDismissCapsule = vm::dismissCapsuleForMonth,
                                         onOpenNowPlaying = { nowPlayingOpen = true },
                                         onOpenAccount = { selectedTab = RootTab.Settings },
+                                        onOpenLibraryStats = { selectedTab = RootTab.Library },
                                         onSelectChip = { params -> vm.loadHome(params) },
                                         onRefresh = { vm.loadHome() },
                                         onOpenThemes = { themeGalleryOpen = true },
@@ -715,6 +747,20 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                                         onLeaveJam = vm.container.jamClient::leave,
                                         onEndJam = vm.container.jamClient::endRoom,
                                         onSetJamPermissions = vm.container.jamClient::setGuestPermissions,
+                                        activeAudioDevice = activeAudioDevice,
+                                        savedBtEqProfiles = savedBtEqProfiles,
+                                        onSetDynamicIslandLyrics = vm::setDynamicIslandLyricsEnabled,
+                                        onSetBtAutoEqEnabled = vm::setBtAutoEqEnabled,
+                                        onSaveEqProfileForDevice = vm::saveEqProfileForActiveDevice,
+                                        onDeleteBtEqProfile = vm::deleteBtEqProfile,
+                                        onExportBackup = {
+                                            val stamp = java.text.SimpleDateFormat("yyyyMMdd", Locale.US).format(java.util.Date())
+                                            exportBackupLauncher.launch("dmusic-backup-$stamp.json")
+                                        },
+                                        onImportBackup = {
+                                            importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                        },
+                                        onOpenCarMode = { carModeOpen = true },
                                     )
                                 }
                             }
@@ -933,6 +979,35 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                         jamState = jam,
                         karaokeLaunchToken = karaokeLaunchToken,
                         onKeepScreenActiveChange = { keep -> lyricsOrVideoWakeActive = keep },
+                        activeAudioDevice = activeAudioDevice,
+                        hasSavedDeviceEqProfile = savedBtEqProfiles.any { it.deviceKey == activeAudioDevice.key },
+                        trackPlaySummary = trackPlaySummary,
+                        onDismissError = vm::dismissPlaybackError,
+                        onToggleBtAutoEq = vm::setBtAutoEqEnabled,
+                        onSaveEqProfileForDevice = vm::saveEqProfileForActiveDevice,
+                        onDeleteEqProfileForDevice = { vm.deleteBtEqProfile(activeAudioDevice.key) },
+                        onToggleDynamicIsland = vm::setDynamicIslandLyricsEnabled,
+                        onOpenCarMode = { carModeOpen = true },
+                        onShowToast = { msg -> vm.showToast(msg) },
+                    )
+                }
+
+                // Full-screen High-Contrast Car Mode / Driver Cockpit overlay
+                AnimatedVisibility(
+                    visible = carModeOpen,
+                    enter = fadeIn(tween(200)),
+                    exit = fadeOut(tween(180)),
+                ) {
+                    CarModeScreen(
+                        state = playback,
+                        positionMsFlow = vm.playbackPositionMs,
+                        activeAudioDevice = activeAudioDevice,
+                        isOnline = networkStatus.isOnline,
+                        onTogglePlayPause = vm.container.playerController::togglePlayPause,
+                        onSkipNext = vm.container.playerController::skipNext,
+                        onSkipPrev = vm.container.playerController::skipPrevious,
+                        onToggleLike = vm.container.playerController::toggleLikeCurrent,
+                        onClose = { carModeOpen = false },
                     )
                 }
 
@@ -1029,6 +1104,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                         phase = recognizePhase,
                         onStartAgain = vm::startSongRecognition,
                         onIdentifyLyricsPhrase = vm::identifySongFromLyricsPhrase,
+                        onIdentifyLyricsHypotheses = vm::identifySongFromLyricsHypotheses,
                         onCancel = vm::cancelSongRecognition,
                         onPlayTrack = { track ->
                             vm.resetSongRecognition()
@@ -1092,8 +1168,27 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                         progress = updateState.downloadProgress,
                         statusMessage = updateState.statusMessage,
                         onDownload = vm::downloadUpdate,
+                        onDownloadBackground = vm::downloadUpdateInBackground,
                         onUninstallOld = vm::openUninstallCurrentApp,
                         onDismiss = vm::dismissUpdatePrompt,
+                    )
+                }
+
+                // App Restart Prompt for restart-sensitive changes (language switch, backup restore)
+                restartPromptReason?.let { reason ->
+                    AppRestartDialog(
+                        message = reason,
+                        onRestartNow = {
+                            vm.dismissRestartPrompt()
+                            val relaunch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                            }
+                            if (relaunch != null) {
+                                context.startActivity(relaunch)
+                            }
+                            activity?.finishAffinity()
+                        },
+                        onDismiss = vm::dismissRestartPrompt,
                     )
                 }
 
@@ -1231,6 +1326,65 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                         logoStyle = settings.logoStyle,
                         onFinished = vm::markSplashShown,
                         modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppRestartDialog(
+    message: String,
+    onRestartNow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(22.dp)),
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Refresh, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
+                        Text("Mulai Ulang D'Music", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim, modifier = Modifier.size(18.dp))
+                    }
+                }
+                Text(
+                    text = message,
+                    color = visuals.textDim,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DMusicSecondaryButton(
+                        text = "Nanti",
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DMusicPrimaryButton(
+                        text = "Mulai Ulang",
+                        icon = Icons.Rounded.Refresh,
+                        onClick = onRestartNow,
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }

@@ -115,7 +115,7 @@ data class PlaybackUiState(
     val pitchSemitones: Int = 0,
     val linkPitchToSpeed: Boolean = false,
     val singEnabled: Boolean = false,
-    val singVocalLevel: Float = 0.25f,
+    val singVocalLevel: Float = 0.15f,
     val streamInfo: ResolvedStream? = null,
     val error: String? = null,
     val lyricsBundle: LyricsBundle = LyricsBundle(),
@@ -1438,6 +1438,10 @@ class PlayerController(
         cancelNetworkRecovery()
         val resumeAt = _positionMs.value.coerceAtLeast(0L)
         playTrackAt(st.currentIndex, forceReload = true, startAtMs = resumeAt, autoPlay = true, fromTrackEnd = true)
+    }
+
+    fun dismissError() {
+        _state.update { it.copy(error = null) }
     }
 
     fun retryLyrics() {

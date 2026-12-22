@@ -11,8 +11,8 @@ android {
     applicationId = "com.danzy.music"
     minSdk = 26
     targetSdk = 35
-    versionCode = 15
-    versionName = "0.5.2"
+    versionCode = 16
+    versionName = "0.6.0"
   }
 
   signingConfigs {

@@ -94,7 +94,10 @@ class MusicRepository(
             if (params != null) put("params", params)
         }
         // Include podcast/video items when a mood/podcast chip filter is active so Podcast shelves never come back empty!
-        return MusicResponseParser.parseHome(callResilient("browse", body), includeVideos = params != null)
+        val parsed = MusicResponseParser.parseHome(callResilient("browse", body), includeVideos = params != null)
+        return if (params == null) {
+            parsed.copy(shelves = stabilizeHomeShelfOrder(parsed.shelves))
+        } else parsed
     }
 
     suspend fun homeMore(continuation: String): HomePage {
@@ -733,6 +736,28 @@ class MusicRepository(
                 Regex("""(?:youtube\.com|music\.youtube\.com)/shorts/([A-Za-z0-9_-]{11})"""),
             )
             return patterns.firstNotNullOfOrNull { it.find(url)?.groupValues?.get(1) }
+        }
+
+        /**
+         * Keeps Home shelves in a predictable hierarchy across refreshes so YouTube Music's A/B rotation
+         * doesn't randomly swap "Dari koleksi Anda" above and below "Mix lagu" / "Pilihan cepat".
+         */
+        internal fun stabilizeHomeShelfOrder(shelves: List<Shelf>): List<Shelf> {
+            if (shelves.size <= 1) return shelves
+            fun priorityFor(shelf: Shelf): Int {
+                val t = shelf.title.lowercase().trim()
+                return when {
+                    t.contains("dengarkan lagi") || t.contains("listen again") || t.contains("dengar semula") || t.contains("もう一度聴く") -> 0
+                    t.contains("dari koleksi") || t.contains("from your library") || t.contains("daripada pustaka") || t.contains("ライブラリから") -> 1
+                    t.contains("pilihan cepat") || t.contains("quick picks") || t.contains("mix lagu") || t.contains("mixed for you") || t.contains("pilihan pantas") -> 2
+                    t.contains("favorit yang terlupakan") || t.contains("forgotten favorites") -> 3
+                    else -> 10
+                }
+            }
+            return shelves
+                .withIndex()
+                .sortedWith(compareBy<IndexedValue<Shelf>> { priorityFor(it.value) }.thenBy { it.index })
+                .map { it.value }
         }
 
         /**

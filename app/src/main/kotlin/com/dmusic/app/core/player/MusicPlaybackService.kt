@@ -44,9 +44,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.CopyOnWriteArraySet
 
@@ -67,6 +69,7 @@ class MusicPlaybackService : MediaSessionService() {
     @Volatile
     private var lockscreenEnabledFlag: Boolean = false
     private var screenOffReceiver: BroadcastReceiver? = null
+    private var dynamicIslandOverlay: DynamicIslandLyricsOverlay? = null
     private val sessionListeners = CopyOnWriteArraySet<Player.Listener>()
 
     @OptIn(UnstableApi::class)
@@ -265,6 +268,60 @@ class MusicPlaybackService : MediaSessionService() {
                 .distinctUntilChanged()
                 .collect { enabled -> lockscreenEnabledFlag = enabled }
         }
+
+        // Dynamic Island floating synced lyrics pill (runs lightweight 300ms ticker ONLY while enabled & playing!)
+        val island = DynamicIslandLyricsOverlay(
+            context = this,
+            onTogglePlayPause = controller::togglePlayPause,
+            onSkipPrev = controller::skipPrevious,
+            onSkipNext = controller::skipNext,
+            onDisableOverlay = {
+                serviceScope.launch { preferences.setDynamicIslandLyricsEnabled(false) }
+            },
+        )
+        dynamicIslandOverlay = island
+        serviceScope.launch {
+            var tickerJob: kotlinx.coroutines.Job? = null
+            preferences.settings
+                .map { it.dynamicIslandLyricsEnabled }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    tickerJob?.cancel()
+                    if (!enabled) {
+                        island.hide()
+                    } else {
+                        tickerJob = launch {
+                            while (isActive) {
+                                val st = controller.state.value
+                                val curTrack = st.currentTrack
+                                if (curTrack == null || !island.canDraw()) {
+                                    island.hide()
+                                    delay(1200L)
+                                    continue
+                                }
+                                island.show()
+                                val lyricData = st.activeLyrics
+                                val effOffset = st.songLyricOffsetMs ?: 0
+                                val posMs = (controller.positionMs.value + 140L + effOffset -
+                                    if (st.videoMode) st.videoOffsetMs else 0L).coerceAtLeast(0L)
+                                val lines = lyricData?.lines.orEmpty()
+                                val activeLine = if (lines.isNotEmpty()) {
+                                    lines.lastOrNull { !it.isInstrumental && it.startMs <= posMs }
+                                } else null
+                                island.updateContent(
+                                    title = curTrack.title,
+                                    artist = curTrack.artistLine,
+                                    lyricLine = activeLine?.text,
+                                    subLine = activeLine?.translation ?: activeLine?.romanization,
+                                    artUrl = curTrack.bestThumbUrl(160),
+                                    isPlaying = st.isPlaying,
+                                )
+                                delay(if (st.isPlaying) 300L else 900L)
+                            }
+                        }
+                    }
+                }
+        }
         val screenRecv = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent?.action != Intent.ACTION_SCREEN_OFF) return
@@ -459,6 +516,8 @@ class MusicPlaybackService : MediaSessionService() {
     override fun onDestroy() {
         screenOffReceiver?.let { runCatching { unregisterReceiver(it) } }
         screenOffReceiver = null
+        dynamicIslandOverlay?.destroy()
+        dynamicIslandOverlay = null
         serviceScope.cancel()
         (application as? MusicApplication)?.container?.playerController?.detachPlayer()
         mediaSession?.release()

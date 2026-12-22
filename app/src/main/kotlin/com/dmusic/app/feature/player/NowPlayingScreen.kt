@@ -12,19 +12,42 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -171,6 +194,8 @@ import com.dmusic.app.core.model.Target
 import com.dmusic.app.core.model.Track
 import com.dmusic.app.core.model.TrackComment
 import com.dmusic.app.core.network.StreamResolverClient
+import com.dmusic.app.core.player.AudioOutputDevice
+import com.dmusic.app.core.player.AudioOutputKind
 import com.dmusic.app.core.player.PlaybackUiState
 import com.dmusic.app.core.player.RepeatMode as PlayerRepeatMode
 import com.dmusic.app.core.player.ShuffleMode
@@ -183,6 +208,7 @@ import com.dmusic.app.feature.settings.DMusicOptionChip
 import com.dmusic.app.feature.settings.DMusicPrimaryButton
 import com.dmusic.app.feature.settings.DMusicSecondaryButton
 import com.dmusic.app.feature.settings.DMusicSegmentedBar
+import com.dmusic.app.feature.settings.DMusicToggle
 import java.util.Calendar
 
 enum class NowPlayingTab(val label: String) {
@@ -518,6 +544,16 @@ fun NowPlayingScreen(
     jamState: com.dmusic.app.core.jam.JamUiState = com.dmusic.app.core.jam.JamUiState(),
     karaokeLaunchToken: Int = 0,
     onKeepScreenActiveChange: (Boolean) -> Unit = {},
+    activeAudioDevice: AudioOutputDevice = AudioOutputDevice(),
+    hasSavedDeviceEqProfile: Boolean = false,
+    trackPlaySummary: Pair<Int, Long> = 0 to 0L,
+    onDismissError: () -> Unit = {},
+    onToggleBtAutoEq: (Boolean) -> Unit = {},
+    onSaveEqProfileForDevice: () -> Unit = {},
+    onDeleteEqProfileForDevice: () -> Unit = {},
+    onToggleDynamicIsland: (Boolean) -> Unit = {},
+    onOpenCarMode: () -> Unit = {},
+    onShowToast: (String) -> Unit = {},
 ) {
     val visuals = LocalAppVisuals.current
     val strings = com.dmusic.app.core.designsystem.LocalAppStrings.current
@@ -532,6 +568,8 @@ fun NowPlayingScreen(
     var showPacePitchDialog by remember { mutableStateOf(false) }
     var showCastDialog by remember { mutableStateOf(false) }
     var showMiniLyricsDialog by remember { mutableStateOf(false) }
+    var showMoreSheet by remember { mutableStateOf(false) }
+    var showLyricsCardDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(karaokeLaunchToken) {
         if (karaokeLaunchToken > 0) {
@@ -720,25 +758,27 @@ fun NowPlayingScreen(
                         onSkipPrev = onSkipPrev,
                         onSeekTo = onSeekTo,
                         onRetryPlayback = onRetryPlayback,
+                        onDismissError = onDismissError,
                         onToggleShuffle = onToggleShuffle,
                         onCycleRepeat = onCycleRepeat,
                         onToggleLike = onToggleLike,
-                        onToggleSing = onToggleSing,
                         onToggleVideoMode = onToggleVideoMode,
                         onSelectVideoQuality = onSelectVideoQuality,
                         onDownloadCurrent = onDownloadCurrent,
-                        onTapAbLoop = onTapAbLoop,
-                        onCycleSeekbarStyle = onCycleSeekbarStyle,
                         onCycleVisualizerStyle = onCycleVisualizerStyle,
-                        onOpenEq = { showEqDialog = true },
                         onOpenSleep = { showSleepDialog = true },
-                        onOpenPacePitch = { showPacePitchDialog = true },
-                        onOpenCast = { showCastDialog = true },
                         onOpenSongInfo = { showSongInfoDialog = true },
                         onOpenArtist = { onOpenArtist(track, track.artists.firstOrNull()) },
-                        onAddToPlaylist = { onAddToPlaylist(track) },
                         onOpenLyrics = { activeTab = NowPlayingTab.Lyrics },
+                        onOpenLyricsCard = {
+                            if (state.activeLyrics?.lines?.any { !it.isInstrumental && it.text.isNotBlank() } == true) {
+                                showLyricsCardDialog = true
+                            } else {
+                                onShowToast("Lirik lagu ini belum tersedia untuk dibuat kartu kutipan")
+                            }
+                        },
                         onOpenQueue = { activeTab = NowPlayingTab.Queue },
+                        onOpenMoreSheet = { showMoreSheet = true },
                         onToggleMiniLyrics = { onToggleMiniLyrics(!settings.showMiniLyricsOnPlayer) },
                         onOpenMiniLyricsSettings = { showMiniLyricsDialog = true },
                         jamState = jamState,
@@ -752,6 +792,13 @@ fun NowPlayingScreen(
                         settings = settings,
                         songOffsetMs = state.songLyricOffsetMs,
                         onRetryLyrics = onRetryLyrics,
+                        singEnabled = state.singEnabled,
+                        singVocalLevel = state.singVocalLevel,
+                        pitchSemitones = state.pitchSemitones,
+                        onToggleSing = onToggleSing,
+                        onSetSingVocalLevel = onSetSingVocalLevel,
+                        onSetPitch = onSetPitchSemitones,
+                        onOpenLyricsCard = { showLyricsCardDialog = true },
                         onToggleFullscreen = { fullscreenKaraoke = !fullscreenKaraoke },
                         onOpenThemePicker = onOpenThemePicker,
                         onTogglePlayPause = onTogglePlayPause,
@@ -803,11 +850,46 @@ fun NowPlayingScreen(
     if (showSongInfoDialog) {
         SongInfoDialog(
             state = state,
+            trackPlaySummary = trackPlaySummary,
             onOpenArtist = { link -> onOpenArtist(track, link) },
             onOpenAlbum = { onOpenAlbum(track) },
             onSaveToPlaylist = { onAddToPlaylist(track) },
+            onOpenLyricsCard = if (state.activeLyrics?.lines?.any { !it.isInstrumental && it.text.isNotBlank() } == true) {
+                { showLyricsCardDialog = true }
+            } else null,
             onResetLyricOffset = onResetSongLyricOffset,
             onDismiss = { showSongInfoDialog = false },
+        )
+    }
+
+    if (showMoreSheet) {
+        PlayerMoreSheetDialog(
+            state = state,
+            settings = settings,
+            activeAudioDevice = activeAudioDevice,
+            onOpenEq = { showMoreSheet = false; showEqDialog = true },
+            onOpenPacePitch = { showMoreSheet = false; showPacePitchDialog = true },
+            onOpenSleep = { showMoreSheet = false; showSleepDialog = true },
+            onTapAbLoop = { onTapAbLoop() },
+            onOpenCarMode = { showMoreSheet = false; onOpenCarMode() },
+            onToggleDynamicIsland = { onToggleDynamicIsland(!settings.dynamicIslandLyricsEnabled) },
+            onOpenMiniLyricsSettings = { showMoreSheet = false; showMiniLyricsDialog = true },
+            onAddToPlaylist = { showMoreSheet = false; onAddToPlaylist(track) },
+            onOpenCast = { showMoreSheet = false; showCastDialog = true },
+            onCycleSeekbarStyle = onCycleSeekbarStyle,
+            onCycleVisualizerStyle = onCycleVisualizerStyle,
+            onOpenSongInfo = { showMoreSheet = false; showSongInfoDialog = true },
+            onDismiss = { showMoreSheet = false },
+        )
+    }
+
+    if (showLyricsCardDialog) {
+        LyricsCardDialog(
+            track = track,
+            lines = state.activeLyrics?.lines.orEmpty(),
+            activePositionMs = livePositionMs,
+            onMessage = onShowToast,
+            onDismiss = { showLyricsCardDialog = false },
         )
     }
 
@@ -837,9 +919,15 @@ fun NowPlayingScreen(
             enabled = settings.eqEnabled,
             presetName = settings.eqPresetName,
             bands = settings.eqBandsDb,
+            activeAudioDevice = activeAudioDevice,
+            btAutoEqEnabled = settings.btAutoEqEnabled,
+            hasSavedDeviceProfile = hasSavedDeviceEqProfile,
             onToggleEnabled = onSetEqEnabled,
             onPreviewBands = onPreviewEqBands,
             onUpdateBands = onSetEqBands,
+            onToggleBtAutoEq = onToggleBtAutoEq,
+            onSaveProfileForDevice = onSaveEqProfileForDevice,
+            onDeleteProfileForDevice = onDeleteEqProfileForDevice,
             onDismiss = { showEqDialog = false },
         )
     }
@@ -1108,11 +1196,13 @@ private fun InlineMiniLyricsStrip(
     val showAny = settings.miniLyricsShowOriginal || settings.miniLyricsShowRomanization || settings.miniLyricsShowTranslation
     if (!showAny) return
 
-    // Completely transparent, frameless karaoke lyrics floating smoothly under the album art!
+    // Completely transparent, frameless karaoke lyrics floating inside a fixed-height slot
+    // so changing lyric lines NEVER shifts the album cover above!
     // Tap -> Full Lyrics view | Long-press -> Customize size & display layers
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .clipToBounds()
             .pointerInput(onOpenFullLyrics, onOpenSettings) {
                 detectTapGestures(
                     onTap = { onOpenFullLyrics() },
@@ -1122,7 +1212,7 @@ private fun InlineMiniLyricsStrip(
                     },
                 )
             }
-            .padding(horizontal = 4.dp, vertical = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -1206,25 +1296,21 @@ private fun PlayerMainPane(
     onSkipPrev: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onRetryPlayback: () -> Unit,
+    onDismissError: () -> Unit,
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: () -> Unit,
-    onToggleSing: () -> Unit,
     onToggleVideoMode: () -> Unit,
     onSelectVideoQuality: (StreamResolverClient.VideoQualityOption) -> Unit,
     onDownloadCurrent: () -> Unit,
-    onTapAbLoop: () -> Unit,
-    onCycleSeekbarStyle: () -> Unit,
     onCycleVisualizerStyle: () -> Unit,
-    onOpenEq: () -> Unit,
     onOpenSleep: () -> Unit,
-    onOpenPacePitch: () -> Unit,
-    onOpenCast: () -> Unit,
     onOpenSongInfo: () -> Unit,
     onOpenArtist: () -> Unit,
-    onAddToPlaylist: () -> Unit,
     onOpenLyrics: () -> Unit,
+    onOpenLyricsCard: () -> Unit,
     onOpenQueue: () -> Unit,
+    onOpenMoreSheet: () -> Unit,
     onToggleMiniLyrics: () -> Unit = {},
     onOpenMiniLyricsSettings: () -> Unit = {},
     jamState: com.dmusic.app.core.jam.JamUiState = com.dmusic.app.core.jam.JamUiState(),
@@ -1301,6 +1387,36 @@ private fun PlayerMainPane(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
+                }
+                if (state.sleepRemainingSec != null || state.sleepEndOfTrack) {
+                    val timerBadgeLabel = when {
+                        state.sleepEndOfTrack -> "Akhir lagu"
+                        state.sleepRemainingSec != null -> formatClockRemainingLive(state.sleepRemainingSec)
+                        else -> ""
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = visuals.accent.copy(alpha = 0.24f),
+                        modifier = Modifier
+                            .border(0.7.dp, visuals.accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenSleep),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Rounded.Bedtime, null, tint = Color.White, modifier = Modifier.size(12.dp))
+                            Text(
+                                text = timerBadgeLabel,
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                            )
+                        }
+                    }
                 }
                 if (jamState.connected && !jamState.roomCode.isNullOrBlank()) {
                     Surface(
@@ -1419,15 +1535,23 @@ private fun PlayerMainPane(
         }
     }
 
+    val hasSecondaryMiniLine = settings.miniLyricsShowRomanization || settings.miniLyricsShowTranslation
+    val miniLyricsFixedSlotHeight = remember(settings.miniLyricsFontSp, hasSecondaryMiniLine, isLandscape) {
+        val base = settings.miniLyricsFontSp * (if (isLandscape) 2.5f else 3.1f) +
+            (if (hasSecondaryMiniLine) 30f else 14f)
+        base.coerceIn(if (isLandscape) 54f else 68f, if (isLandscape) 86f else 124f).dp
+    }
+
     val artworkAndMiniLyrics: @Composable (Modifier) -> Unit = { stageMod ->
         Column(
             modifier = stageMod.padding(horizontal = if (isLandscape) 12.dp else 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (showMiniLyrics) 12.dp else 0.dp, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(if (showMiniLyrics) 8.dp else 0.dp),
         ) {
+            // Album cover stays locked inside a fixed weighted viewport so changing mini lyrics NEVER shifts it!
             Box(
                 modifier = Modifier
-                    .weight(1f, fill = false)
+                    .weight(1f)
                     .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1568,6 +1692,9 @@ private fun PlayerMainPane(
                     settings = settings,
                     onOpenFullLyrics = onOpenLyrics,
                     onOpenSettings = onOpenMiniLyricsSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(miniLyricsFixedSlotHeight),
                 )
             }
         }
@@ -1621,6 +1748,17 @@ private fun PlayerMainPane(
                                 Icon(Icons.Rounded.Refresh, null, tint = Color.White, modifier = Modifier.size(13.dp))
                                 Text(strings.retry, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             }
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .clickable(onClick = onDismissError),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Close, "Tutup notifikasi", tint = Color.White, modifier = Modifier.size(14.dp))
                         }
                     }
                 }
@@ -1820,100 +1958,59 @@ private fun PlayerMainPane(
 
             Spacer(Modifier.height(if (isLandscape) 6.dp else 10.dp))
 
+            // Clean, symmetrical 5-action Studio Dock (no more cramped 12-chip scroll bar!)
+            val hasMoreActive = settings.eqEnabled ||
+                state.singEnabled ||
+                state.playbackSpeed != 1.0f ||
+                state.pitchSemitones != 0 ||
+                state.loopAMs != null ||
+                state.sleepRemainingSec != null ||
+                state.sleepEndOfTrack ||
+                settings.dynamicIslandLyricsEnabled
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = if (isLandscape) 14.dp else 20.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                QuickActionChip(
-                    icon = Icons.Rounded.Subtitles,
-                    label = strings.miniLyricsLabel,
-                    highlight = settings.showMiniLyricsOnPlayer,
-                    onClick = onToggleMiniLyrics,
-                )
-                if (settings.showMiniLyricsOnPlayer) {
-                    QuickActionChip(
-                        icon = Icons.Rounded.Tune,
-                        label = "Ukuran ${settings.miniLyricsFontSp}sp",
-                        highlight = false,
-                        onClick = onOpenMiniLyricsSettings,
-                    )
-                }
-                QuickActionChip(
+                PlayerDockButton(
                     icon = Icons.Rounded.Lyrics,
                     label = strings.tabLyrics,
-                    highlight = state.lyricsBundle.sources.isNotEmpty(),
+                    active = state.lyricsBundle.sources.isNotEmpty(),
                     onClick = onOpenLyrics,
+                    modifier = Modifier.weight(1f),
                 )
-                QuickActionChip(
-                    icon = Icons.Rounded.MicOff,
-                    label = if (state.singEnabled) "${strings.singKaraokeLabel} ${(state.singVocalLevel * 100).toInt()}%" else strings.singKaraokeLabel,
-                    highlight = state.singEnabled,
-                    onClick = onToggleSing,
+                PlayerDockButton(
+                    icon = Icons.Rounded.Subtitles,
+                    label = "Mini",
+                    active = settings.showMiniLyricsOnPlayer,
+                    onClick = onToggleMiniLyrics,
+                    onLongClick = onOpenMiniLyricsSettings,
+                    modifier = Modifier.weight(1f),
                 )
-                QuickActionChip(
-                    icon = Icons.Rounded.Speed,
-                    label = buildString {
-                        append("%.2gx".format(state.playbackSpeed))
-                        if (state.pitchSemitones != 0) append(" ${if (state.pitchSemitones > 0) "+" else ""}${state.pitchSemitones}st")
-                    },
-                    highlight = state.playbackSpeed != 1.0f || state.pitchSemitones != 0 || state.linkPitchToSpeed,
-                    onClick = onOpenPacePitch,
+                PlayerDockButton(
+                    icon = Icons.Rounded.FormatQuote,
+                    label = "Kartu",
+                    active = false,
+                    onClick = onOpenLyricsCard,
+                    modifier = Modifier.weight(1f),
                 )
-                QuickActionChip(
-                    icon = Icons.Rounded.Equalizer,
-                    label = if (settings.eqEnabled) "EQ: ${settings.eqPresetName}" else "10-Band EQ",
-                    highlight = settings.eqEnabled,
-                    onClick = onOpenEq,
-                )
-                QuickActionChip(
-                    icon = Icons.Rounded.Cast,
-                    label = "Cast",
-                    highlight = false,
-                    onClick = onOpenCast,
-                )
-                QuickActionChip(
-                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                    label = strings.save,
-                    highlight = false,
-                    onClick = onAddToPlaylist,
-                )
-                QuickActionChip(
-                    icon = Icons.Rounded.GraphicEq,
-                    label = settings.seekbarStyle.label,
-                    highlight = settings.visualizerStyle != VisualizerStyle.Off,
-                    onClick = onCycleSeekbarStyle,
-                )
-                val abText = when {
-                    state.loopAMs == null -> "A-B"
-                    state.loopBMs == null -> "Set B"
-                    else -> "A↔B Aktif"
-                }
-                QuickActionChip(
-                    icon = Icons.Rounded.Loop,
-                    label = abText,
-                    highlight = state.loopAMs != null,
-                    onClick = onTapAbLoop,
-                )
-                val sleepText = when {
-                    state.sleepEndOfTrack -> "Akhir Lagu"
-                    state.sleepRemainingSec != null -> formatClockRemaining(state.sleepRemainingSec)
-                    else -> "Timer"
-                }
-                QuickActionChip(
-                    icon = Icons.Rounded.Bedtime,
-                    label = sleepText,
-                    highlight = state.sleepRemainingSec != null || state.sleepEndOfTrack,
-                    onClick = onOpenSleep,
-                )
-                QuickActionChip(
+                PlayerDockButton(
                     icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                    label = "${strings.tabQueue} (${state.queue.size})",
-                    highlight = false,
+                    label = if (state.queue.size > 1) "${strings.tabQueue} (${state.queue.size})" else strings.tabQueue,
+                    active = false,
                     onClick = onOpenQueue,
+                    modifier = Modifier.weight(1f),
+                )
+                PlayerDockButton(
+                    icon = Icons.Rounded.MoreHoriz,
+                    label = "Lainnya",
+                    active = false,
+                    showIndicatorDot = hasMoreActive,
+                    onClick = onOpenMoreSheet,
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
@@ -1953,20 +2050,111 @@ private fun PlayerMainPane(
 }
 
 @Composable
-fun EqualizerDialog(
-    enabled: Boolean,
-    presetName: String,
-    bands: List<Float>,
-    onToggleEnabled: (Boolean) -> Unit,
-    onPreviewBands: (Boolean, List<Float>) -> Unit = { _, _ -> },
-    onUpdateBands: (String, List<Float>) -> Unit,
+private fun PlayerDockButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    showIndicatorDot: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val visuals = LocalAppVisuals.current
+    val haptics = LocalHapticFeedback.current
+    val bgColor = if (active) visuals.accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f)
+    val borderColor = if (active) visuals.accent.copy(alpha = 0.52f) else Color.White.copy(alpha = 0.10f)
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(bgColor)
+            .border(0.7.dp, borderColor, RoundedCornerShape(14.dp))
+            .pointerInput(onClick, onLongClick) {
+                detectTapGestures(
+                    onTap = { onClick() },
+                    onLongPress = if (onLongClick != null) {
+                        {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongClick()
+                        }
+                    } else null,
+                )
+            }
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Box {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (active) Color.White else Color.White.copy(alpha = 0.86f),
+                    modifier = Modifier.size(19.dp),
+                )
+                if (showIndicatorDot) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(visuals.accent),
+                    )
+                }
+            }
+            Text(
+                text = label,
+                color = if (active) Color.White else Color.White.copy(alpha = 0.78f),
+                fontSize = 10.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Clean Studio Action Sheet opened from the `···` button on Now Playing — keeps the player
+ * calm and minimal while organizing every power tool in one reachable menu with an `X` close button.
+ */
+@Composable
+private fun PlayerMoreSheetDialog(
+    state: PlaybackUiState,
+    settings: UserSettings,
+    activeAudioDevice: AudioOutputDevice,
+    onOpenEq: () -> Unit,
+    onOpenPacePitch: () -> Unit,
+    onOpenSleep: () -> Unit,
+    onTapAbLoop: () -> Unit,
+    onOpenCarMode: () -> Unit,
+    onToggleDynamicIsland: () -> Unit,
+    onOpenMiniLyricsSettings: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onOpenCast: () -> Unit,
+    onCycleSeekbarStyle: () -> Unit,
+    onCycleVisualizerStyle: () -> Unit,
+    onOpenSongInfo: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
-    var localEnabled by remember(enabled) { mutableStateOf(enabled) }
-    var localPreset by remember(presetName) { mutableStateOf(presetName) }
-    var localBands by remember(bands, presetName) {
-        mutableStateOf(List(10) { idx -> bands.getOrElse(idx) { 0f } })
+    val speedPitchSummary = buildList {
+        if (state.playbackSpeed != 1.0f) add("%.2g×".format(state.playbackSpeed))
+        if (state.pitchSemitones != 0) add("${if (state.pitchSemitones > 0) "+" else ""}${state.pitchSemitones} st")
+        if (state.singEnabled) add("Karaoke ${(state.singVocalLevel * 100).toInt()}%")
+    }.joinToString(" · ").ifEmpty { "Normal 1.0×" }
+
+    val sleepSummary = when {
+        state.sleepEndOfTrack -> "Berhenti di akhir lagu"
+        state.sleepRemainingSec != null -> "Sisa ${formatClockRemainingLive(state.sleepRemainingSec)}"
+        else -> "Nonaktif"
+    }
+    val abSummary = when {
+        state.loopAMs == null -> "Ketuk untuk menandai titik A"
+        state.loopBMs == null -> "Titik A: ${formatMs(state.loopAMs)} · Ketuk untuk titik B"
+        else -> "${formatMs(state.loopAMs)} → ${formatMs(state.loopBMs)} (Aktif)"
     }
 
     Dialog(
@@ -1974,174 +2162,643 @@ fun EqualizerDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(24.dp),
             color = visuals.surface,
             modifier = Modifier
                 .fillMaxWidth(0.92f)
-                .heightIn(max = 640.dp)
-                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(22.dp)),
+                .heightIn(max = 650.dp)
+                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(24.dp)),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        "10-Band Equalizer",
-                        color = visuals.text,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(
-                            checked = localEnabled,
-                            onCheckedChange = { next ->
-                                localEnabled = next
-                                onPreviewBands(next, localBands)
-                                onToggleEnabled(next)
-                            },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = visuals.accent),
-                        )
-                        IconButton(onClick = onDismiss) {
-                            Icon(Icons.Rounded.Close, "Close", tint = visuals.text)
-                        }
-                    }
-                }
-                Text(
-                    "Atur Bass (31–250Hz), Vokal (500–2KHz), dan Treble (4K–16KHz) secara real-time",
-                    color = visuals.textDim,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    TenBandEqAudioProcessor.PRESETS.forEach { p ->
-                        val active = localPreset == p.name
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (active) visuals.accent else visuals.surfaceElevated,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable {
-                                    localEnabled = true
-                                    localPreset = p.name
-                                    localBands = p.gainsDb
-                                    onPreviewBands(true, p.gainsDb)
-                                    if (!enabled) onToggleEnabled(true)
-                                    onUpdateBands(p.name, p.gainsDb)
-                                },
-                        ) {
-                            Text(
-                                p.name,
-                                color = if (active) Color.White else visuals.text,
-                                fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                        }
+                    Text("Kontrol & Alat Pemutar", color = visuals.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim, modifier = Modifier.size(19.dp))
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+
                 Column(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(0.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    TenBandEqAudioProcessor.BAND_LABELS.forEachIndexed { idx, label ->
-                        val gain = localBands.getOrElse(idx) { 0f }
-                        val roleColor = when {
-                            idx <= 2 -> visuals.accent
-                            idx <= 6 -> visuals.textDim
-                            else -> visuals.accent.copy(alpha = 0.85f)
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().height(42.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "${label}Hz",
-                                color = roleColor,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                style = TextStyle(fontFeatureSettings = "tnum"),
-                                modifier = Modifier.width(46.dp),
-                            )
-                            Slider(
-                                value = gain,
-                                onValueChange = { newVal ->
-                                    val snapped = (kotlin.math.round(newVal * 2f) / 2f).coerceIn(-12f, 12f)
-                                    val next = localBands.toMutableList().apply { this[idx] = snapped }
-                                    localBands = next
-                                    localPreset = "Custom"
-                                    if (!localEnabled) localEnabled = true
-                                    onPreviewBands(true, next)
-                                },
-                                onValueChangeFinished = {
-                                    if (!enabled) onToggleEnabled(true)
-                                    onUpdateBands("Custom", localBands)
-                                },
-                                valueRange = -12f..12f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = visuals.accent,
-                                    activeTrackColor = visuals.accent,
-                                    inactiveTrackColor = visuals.text.copy(alpha = 0.14f),
-                                ),
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                String.format(java.util.Locale.US, "%+.1fdB", gain),
-                                color = if (kotlin.math.abs(gain) >= 0.5f) visuals.text else visuals.textDim,
-                                fontSize = 11.sp,
-                                style = TextStyle(fontFeatureSettings = "tnum"),
-                                modifier = Modifier.width(48.dp),
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        if (localEnabled) "Status: Aktif ($localPreset)" else "Status: Nonaktif",
-                        color = if (localEnabled) visuals.accent else visuals.textDim,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
+                    Text("Audio & Karaoke", color = visuals.textFaint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 4.dp))
+                    MoreActionRow(
+                        icon = Icons.Rounded.Equalizer,
+                        title = "10-Band Equalizer",
+                        subtitle = if (settings.eqEnabled) "${settings.eqPresetName} · ${activeAudioDevice.name}" else "Nonaktif · ${activeAudioDevice.name}",
+                        highlight = settings.eqEnabled,
+                        onClick = onOpenEq,
                     )
-                    TextButton(
-                        onClick = {
-                            val flat = List(10) { 0f }
-                            localPreset = "Flat"
-                            localBands = flat
-                            onPreviewBands(localEnabled, flat)
-                            onUpdateBands("Flat", flat)
-                        },
+                    MoreActionRow(
+                        icon = Icons.Rounded.Speed,
+                        title = "Kecepatan, Pitch & Karaoke",
+                        subtitle = speedPitchSummary,
+                        highlight = state.singEnabled || state.playbackSpeed != 1.0f || state.pitchSemitones != 0,
+                        onClick = onOpenPacePitch,
+                    )
+                    MoreActionRow(
+                        icon = Icons.Rounded.Bedtime,
+                        title = "Timer Tidur",
+                        subtitle = sleepSummary,
+                        highlight = state.sleepRemainingSec != null || state.sleepEndOfTrack,
+                        onClick = onOpenSleep,
+                    )
+                    MoreActionRow(
+                        icon = Icons.Rounded.Loop,
+                        title = "Loop A-B",
+                        subtitle = abSummary,
+                        highlight = state.loopAMs != null,
+                        onClick = onTapAbLoop,
+                    )
+
+                    HorizontalDivider(color = visuals.text.copy(alpha = 0.08f), modifier = Modifier.padding(vertical = 8.dp))
+                    Text("Fitur & Tampilan", color = visuals.textFaint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 4.dp))
+
+                    MoreActionRow(
+                        icon = Icons.Rounded.DirectionsCar,
+                        title = "Mode Berkendara (Car Mode)",
+                        subtitle = "Tombol ekstra besar & gestur geser tanpa melihat layar",
+                        highlight = false,
+                        onClick = onOpenCarMode,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onToggleDynamicIsland)
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("Reset Flat", color = visuals.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (settings.dynamicIslandLyricsEnabled) visuals.accent.copy(alpha = 0.16f) else visuals.text.copy(alpha = 0.07f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.PictureInPictureAlt,
+                                null,
+                                tint = if (settings.dynamicIslandLyricsEnabled) visuals.accent else visuals.textDim,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Dynamic Island Lirik", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text("Pil lirik mengambang di dekat kamera depan", color = visuals.textDim, fontSize = 11.sp)
+                        }
+                        DMusicToggle(
+                            checked = settings.dynamicIslandLyricsEnabled,
+                            onCheckedChange = { onToggleDynamicIsland() },
+                        )
                     }
+                    MoreActionRow(
+                        icon = Icons.Rounded.Tune,
+                        title = "Ukuran & Gaya Lirik Mini",
+                        subtitle = "Teks ${settings.miniLyricsFontSp} sp · Transparan karaoke",
+                        highlight = settings.showMiniLyricsOnPlayer,
+                        onClick = onOpenMiniLyricsSettings,
+                    )
+                    MoreActionRow(
+                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        title = "Simpan ke Playlist",
+                        subtitle = "Tambahkan lagu ini ke koleksi playlist",
+                        highlight = false,
+                        onClick = onAddToPlaylist,
+                    )
+                    MoreActionRow(
+                        icon = Icons.Rounded.Cast,
+                        title = "Output Audio & Cast",
+                        subtitle = "Aktif: ${activeAudioDevice.name}",
+                        highlight = false,
+                        onClick = onOpenCast,
+                    )
+                    MoreActionRow(
+                        icon = Icons.Rounded.GraphicEq,
+                        title = "Gaya Seekbar & Visualizer",
+                        subtitle = "Seekbar: ${settings.seekbarStyle.label} · Visualizer: ${settings.visualizerStyle.label}",
+                        highlight = settings.visualizerStyle != VisualizerStyle.Off,
+                        onClick = onCycleSeekbarStyle,
+                    )
+                    MoreActionRow(
+                        icon = Icons.Rounded.GraphicEq,
+                        title = "Ganti Visualizer",
+                        subtitle = "Saat ini: ${settings.visualizerStyle.label}",
+                        highlight = settings.visualizerStyle != VisualizerStyle.Off,
+                        onClick = onCycleVisualizerStyle,
+                    )
+                    MoreActionRow(
+                        icon = Icons.Rounded.Info,
+                        title = "Info Lagu & Spesifikasi Audio",
+                        subtitle = state.streamInfo?.qualityBadge ?: "Detail kredit & audio",
+                        highlight = false,
+                        onClick = onOpenSongInfo,
+                    )
                 }
             }
         }
     }
 }
 
+@Composable
+private fun MoreActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    highlight: Boolean,
+    onClick: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (highlight) visuals.accent.copy(alpha = 0.16f) else visuals.text.copy(alpha = 0.07f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, tint = if (highlight) visuals.accent else visuals.textDim, modifier = Modifier.size(19.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = if (highlight) visuals.accent else visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = visuals.textDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Icons.Rounded.ChevronRight, null, tint = visuals.textFaint, modifier = Modifier.size(18.dp))
+    }
+}
+
 /**
- * Refined Studio Sleep Timer Sheet:
- * - Clean calm typography, tabular figures, zero generic pill bloat
+ * Studio-Grade 10-Band Parametric Equalizer Console:
+ * - Real-time smooth Cubic Bezier frequency response curve with dB grid
+ * - 10 vertical studio mixer faders (31Hz .. 16KHz) with touch drag & tap precision
+ * - Per-Device Bluetooth / Headset Auto-EQ bar right in the console
+ */
+@Composable
+fun EqualizerDialog(
+    enabled: Boolean,
+    presetName: String,
+    bands: List<Float>,
+    activeAudioDevice: AudioOutputDevice = AudioOutputDevice(),
+    btAutoEqEnabled: Boolean = true,
+    hasSavedDeviceProfile: Boolean = false,
+    onToggleEnabled: (Boolean) -> Unit,
+    onPreviewBands: (Boolean, List<Float>) -> Unit = { _, _ -> },
+    onUpdateBands: (String, List<Float>) -> Unit,
+    onToggleBtAutoEq: (Boolean) -> Unit = {},
+    onSaveProfileForDevice: () -> Unit = {},
+    onDeleteProfileForDevice: () -> Unit = {},
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    val haptics = LocalHapticFeedback.current
+    var localEnabled by remember(enabled) { mutableStateOf(enabled) }
+    var localPreset by remember(presetName) { mutableStateOf(presetName) }
+    var localBands by remember(bands, presetName) {
+        mutableStateOf(List(10) { idx -> bands.getOrElse(idx) { 0f } })
+    }
+
+    val deviceIcon = when (activeAudioDevice.kind) {
+        AudioOutputKind.Bluetooth -> Icons.Rounded.BluetoothAudio
+        AudioOutputKind.Wired -> Icons.Rounded.Headphones
+        AudioOutputKind.Speaker -> Icons.Rounded.Speaker
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .heightIn(max = 690.dp)
+                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(24.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "10-Band Equalizer",
+                            color = visuals.text,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (localEnabled) "Aktif · $localPreset" else "Bypass · Audio asli",
+                            color = if (localEnabled) visuals.accent else visuals.textDim,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DMusicToggle(
+                            checked = localEnabled,
+                            onCheckedChange = { next ->
+                                localEnabled = next
+                                onPreviewBands(next, localBands)
+                                onToggleEnabled(next)
+                            },
+                        )
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim, modifier = Modifier.size(19.dp))
+                        }
+                    }
+                }
+
+                // Active Output Device + Bluetooth Auto-EQ Profile Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(visuals.text.copy(alpha = 0.045f))
+                        .border(0.7.dp, visuals.text.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(deviceIcon, null, tint = visuals.accent, modifier = Modifier.size(19.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = activeAudioDevice.name,
+                            color = visuals.text,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = when {
+                                hasSavedDeviceProfile && btAutoEqEnabled -> "Profil otomatis aktif untuk perangkat ini"
+                                hasSavedDeviceProfile -> "Profil tersimpan (Auto-EQ nonaktif)"
+                                else -> "${activeAudioDevice.kind.label} · Belum ada profil khusus"
+                            },
+                            color = visuals.textDim,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = visuals.accent.copy(alpha = 0.16f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable {
+                                onUpdateBands(localPreset, localBands)
+                                onSaveProfileForDevice()
+                            },
+                    ) {
+                        Text(
+                            text = if (hasSavedDeviceProfile) "Perbarui" else "Simpan",
+                            color = visuals.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                    if (hasSavedDeviceProfile) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(visuals.text.copy(alpha = 0.06f))
+                                .clickable(onClick = onDeleteProfileForDevice),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, "Hapus profil", tint = visuals.textDim, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+
+                // Preset Chips Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    TenBandEqAudioProcessor.PRESETS.forEach { p ->
+                        DMusicOptionChip(
+                            label = p.name,
+                            selected = localPreset == p.name,
+                            onClick = {
+                                localEnabled = true
+                                localPreset = p.name
+                                localBands = p.gainsDb
+                                onPreviewBands(true, p.gainsDb)
+                                if (!enabled) onToggleEnabled(true)
+                                onUpdateBands(p.name, p.gainsDb)
+                            },
+                        )
+                    }
+                }
+
+                // Live Bezier Frequency Response Curve Graph
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(108.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (visuals.isLight) Color(0xFF14151B) else Color.Black.copy(alpha = 0.34f))
+                        .border(0.7.dp, visuals.text.copy(alpha = 0.09f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                ) {
+                    val accentCol = if (localEnabled) visuals.accent else Color.White.copy(alpha = 0.38f)
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val w = size.width
+                        val h = size.height
+                        val padX = 12.dp.toPx()
+                        val padY = 8.dp.toPx()
+                        val plotW = (w - padX * 2f).coerceAtLeast(1f)
+                        val plotH = (h - padY * 2f).coerceAtLeast(1f)
+                        val midY = padY + plotH / 2f
+
+                        // Hairline dB reference lines (+12, 0, -12)
+                        drawLine(Color.White.copy(alpha = 0.09f), Offset(padX, padY), Offset(w - padX, padY), 1f)
+                        drawLine(Color.White.copy(alpha = 0.22f), Offset(padX, midY), Offset(w - padX, midY), 1.2f)
+                        drawLine(Color.White.copy(alpha = 0.09f), Offset(padX, h - padY), Offset(w - padX, h - padY), 1f)
+
+                        val pts = localBands.mapIndexed { idx, db ->
+                            val x = padX + (idx / 9f) * plotW
+                            val norm = ((12f - db.coerceIn(-12f, 12f)) / 24f)
+                            val y = padY + norm * plotH
+                            Offset(x, y)
+                        }
+
+                        if (pts.size >= 2) {
+                            val curvePath = Path().apply {
+                                moveTo(pts.first().x, pts.first().y)
+                                for (i in 0 until pts.lastIndex) {
+                                    val p0 = pts[i]
+                                    val p1 = pts[i + 1]
+                                    val cx = (p0.x + p1.x) / 2f
+                                    cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                                }
+                            }
+                            val fillPath = Path().apply {
+                                addPath(curvePath)
+                                lineTo(pts.last().x, midY)
+                                lineTo(pts.first().x, midY)
+                                close()
+                            }
+                            drawPath(
+                                path = fillPath,
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(accentCol.copy(alpha = 0.36f), accentCol.copy(alpha = 0.04f)),
+                                    startY = padY,
+                                    endY = h - padY,
+                                ),
+                            )
+                            drawPath(
+                                path = curvePath,
+                                color = accentCol,
+                                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
+                            )
+                            pts.forEach { p ->
+                                drawCircle(color = Color.White, radius = 3.2.dp.toPx(), center = p)
+                                drawCircle(color = accentCol, radius = 2.0.dp.toPx(), center = p)
+                            }
+                        }
+                    }
+                    // Tiny dB scale labels
+                    Text("+12", color = Color.White.copy(alpha = 0.36f), fontSize = 9.sp, modifier = Modifier.align(Alignment.TopStart))
+                    Text("0 dB", color = Color.White.copy(alpha = 0.45f), fontSize = 9.sp, modifier = Modifier.align(Alignment.CenterStart))
+                    Text("-12", color = Color.White.copy(alpha = 0.36f), fontSize = 9.sp, modifier = Modifier.align(Alignment.BottomStart))
+                }
+
+                // 10 Vertical Studio Mixer Faders (all 10 bands visible side by side!)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(178.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TenBandEqAudioProcessor.BAND_LABELS.forEachIndexed { idx, label ->
+                        val gain = localBands.getOrElse(idx) { 0f }
+                        VerticalEqFader(
+                            label = label,
+                            gainDb = gain,
+                            enabled = localEnabled,
+                            accent = visuals.accent,
+                            textColor = visuals.text,
+                            dimColor = visuals.textDim,
+                            onGainChange = { snapped ->
+                                val prev = localBands.getOrElse(idx) { 0f }
+                                if (snapped != prev) {
+                                    if (snapped == 0f) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val next = localBands.toMutableList().apply { this[idx] = snapped }
+                                    localBands = next
+                                    localPreset = "Custom"
+                                    if (!localEnabled) localEnabled = true
+                                    onPreviewBands(true, next)
+                                }
+                            },
+                            onGainCommit = {
+                                if (!enabled) onToggleEnabled(true)
+                                onUpdateBands("Custom", localBands)
+                            },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        )
+                    }
+                }
+
+                // Footer: Auto-EQ toggle + Reset Flat
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onToggleBtAutoEq(!btAutoEqEnabled) }
+                            .padding(vertical = 4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(if (btAutoEqEnabled) visuals.accent else visuals.textFaint),
+                        )
+                        Text(
+                            text = if (btAutoEqEnabled) "Auto-EQ Bluetooth aktif" else "Auto-EQ Bluetooth mati",
+                            color = visuals.textDim,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    Text(
+                        text = "Reset Flat",
+                        color = visuals.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                val flat = List(10) { 0f }
+                                localPreset = "Flat"
+                                localBands = flat
+                                onPreviewBands(localEnabled, flat)
+                                onUpdateBands("Flat", flat)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VerticalEqFader(
+    label: String,
+    gainDb: Float,
+    enabled: Boolean,
+    accent: Color,
+    textColor: Color,
+    dimColor: Color,
+    onGainChange: (Float) -> Unit,
+    onGainCommit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeColor = if (enabled) accent else dimColor.copy(alpha = 0.45f)
+    val gainRef = rememberUpdatedState(gainDb)
+    val onChangeRef = rememberUpdatedState(onGainChange)
+    val onCommitRef = rememberUpdatedState(onGainCommit)
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = when {
+                gainDb > 0f -> "+${gainDb.roundToInt()}"
+                gainDb < 0f -> "${gainDb.roundToInt()}"
+                else -> "0"
+            },
+            color = if (abs(gainDb) >= 0.5f && enabled) activeColor else dimColor,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+        )
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .pointerInput(label) {
+                    detectTapGestures { pos ->
+                        val h = size.height.toFloat().coerceAtLeast(1f)
+                        val frac = (1f - (pos.y / h)).coerceIn(0f, 1f)
+                        val db = ((frac * 24f) - 12f)
+                        val snapped = (kotlin.math.round(db * 2f) / 2f).coerceIn(-12f, 12f)
+                        onChangeRef.value(snapped)
+                        onCommitRef.value()
+                    }
+                }
+                .pointerInput(label) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { change, _ ->
+                            change.consume()
+                            val h = size.height.toFloat().coerceAtLeast(1f)
+                            val frac = (1f - (change.position.y / h)).coerceIn(0f, 1f)
+                            val db = ((frac * 24f) - 12f)
+                            val snapped = (kotlin.math.round(db * 2f) / 2f).coerceIn(-12f, 12f)
+                            onChangeRef.value(snapped)
+                        },
+                        onDragEnd = { onCommitRef.value() },
+                        onDragCancel = { onCommitRef.value() },
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cx = size.width / 2f
+                val pad = 10.dp.toPx()
+                val topY = pad
+                val botY = size.height - pad
+                val trackH = (botY - topY).coerceAtLeast(1f)
+                val midY = topY + trackH / 2f
+                val norm = ((12f - gainRef.value.coerceIn(-12f, 12f)) / 24f)
+                val thumbY = topY + norm * trackH
+
+                // Background rail
+                drawLine(
+                    color = textColor.copy(alpha = 0.12f),
+                    start = Offset(cx, topY),
+                    end = Offset(cx, botY),
+                    strokeWidth = 3.5.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                // Center 0 dB tick
+                drawLine(
+                    color = textColor.copy(alpha = 0.28f),
+                    start = Offset(cx - 5.dp.toPx(), midY),
+                    end = Offset(cx + 5.dp.toPx(), midY),
+                    strokeWidth = 1.dp.toPx(),
+                )
+                // Active bipolar fill (from 0 dB center to thumb)
+                drawLine(
+                    color = activeColor,
+                    start = Offset(cx, midY),
+                    end = Offset(cx, thumbY),
+                    strokeWidth = 3.8.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                // Studio thumb pill
+                drawCircle(color = activeColor, radius = 6.5.dp.toPx(), center = Offset(cx, thumbY))
+                drawCircle(color = Color.White, radius = 2.6.dp.toPx(), center = Offset(cx, thumbY))
+            }
+        }
+
+        Text(
+            text = label,
+            color = dimColor,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Medium,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * Studio Sleep Timer Sheet with Interactive Circular Analog Clock Dial:
+ * - Touch/drag radial clock ring (5..120 minutes) with live computed stop time
  * - Quick presets (15m, 30m, 45m, 1j, Akhir lagu)
- * - Segmented Custom Duration vs Exact Clock Stop with live calculated stop-time readout
+ * - Exact 24h Clock-Stop mode with remaining countdown readout
  */
 @Composable
 private fun SleepTimerDialog(
@@ -2155,19 +2812,26 @@ private fun SleepTimerDialog(
 ) {
     val visuals = LocalAppVisuals.current
     val strings = LocalAppStrings.current
+    val haptics = LocalHapticFeedback.current
     val cal = remember { Calendar.getInstance() }
-    var customHours by remember { mutableIntStateOf(0) }
-    var customMinutes by remember { mutableIntStateOf(30) }
+    var dialMinutes by remember { mutableIntStateOf(30) }
     var clockHour by remember { mutableIntStateOf((cal.get(Calendar.HOUR_OF_DAY) + 1) % 24) }
     var clockMinute by remember { mutableIntStateOf(0) }
-    var modeIdx by remember { mutableIntStateOf(0) } // 0 = Durasi, 1 = Jam berhenti
+    var modeIdx by remember { mutableIntStateOf(0) } // 0 = Durasi (Dial), 1 = Jam berhenti
 
-    val computedStopLabel = remember(customHours, customMinutes) {
-        val target = Calendar.getInstance().apply {
-            add(Calendar.HOUR_OF_DAY, customHours)
-            add(Calendar.MINUTE, customMinutes)
-        }
+    val computedStopLabel = remember(dialMinutes) {
+        val target = Calendar.getInstance().apply { add(Calendar.MINUTE, dialMinutes) }
         String.format(java.util.Locale.US, "%02d:%02d", target.get(Calendar.HOUR_OF_DAY), target.get(Calendar.MINUTE))
+    }
+
+    val durationHuman = remember(dialMinutes) {
+        val h = dialMinutes / 60
+        val m = dialMinutes % 60
+        when {
+            h > 0 && m > 0 -> "${h}j ${m}m"
+            h > 0 -> "${h} jam"
+            else -> "$m mnt"
+        }
     }
 
     Dialog(
@@ -2182,8 +2846,10 @@ private fun SleepTimerDialog(
                 .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(24.dp)),
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier
+                    .padding(horizontal = 20.dp, vertical = 18.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 // Header
                 Row(
@@ -2208,14 +2874,14 @@ private fun SleepTimerDialog(
                             .clip(RoundedCornerShape(14.dp))
                             .background(visuals.accent.copy(alpha = 0.12f))
                             .border(0.8.dp, visuals.accent.copy(alpha = 0.34f), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("Timer aktif", color = visuals.textDim, fontSize = 11.sp)
                             Text(
-                                text = if (endOfTrack) "Berhenti di akhir lagu" else "Sisa ${formatClockRemaining(activeRemainingSec!!)}",
+                                text = if (endOfTrack) "Berhenti di akhir lagu" else "Sisa ${formatClockRemainingLive(activeRemainingSec!!)}",
                                 color = visuals.accent,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -2235,18 +2901,81 @@ private fun SleepTimerDialog(
                     }
                 }
 
-                // Quick presets strip
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Pintasan cepat", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                // Mode switcher (Circular Dial Duration vs Stop at Clock Time)
+                DMusicSegmentedBar(
+                    options = listOf(0, 1),
+                    selected = modeIdx,
+                    labelOf = { if (it == 0) strings.customDuration else strings.stopAtClockTime },
+                    onSelect = { modeIdx = it },
+                )
+
+                if (modeIdx == 0) {
+                    // Interactive Circular Analog Clock Dial
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(visuals.text.copy(alpha = 0.07f))
+                                .clickable {
+                                    dialMinutes = (dialMinutes - 5).coerceAtLeast(5)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Remove, "-5 menit", tint = visuals.text, modifier = Modifier.size(18.dp))
+                        }
+
+                        Spacer(Modifier.width(10.dp))
+
+                        SleepClockDial(
+                            minutes = dialMinutes,
+                            maxMinutes = 120,
+                            durationLabel = durationHuman,
+                            stopTimeLabel = "Berhenti $computedStopLabel",
+                            accent = visuals.accent,
+                            textColor = visuals.text,
+                            dimColor = visuals.textDim,
+                            onMinutesChange = { next ->
+                                if (next != dialMinutes) {
+                                    dialMinutes = next
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            },
+                            modifier = Modifier.size(196.dp),
+                        )
+
+                        Spacer(Modifier.width(10.dp))
+
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(visuals.text.copy(alpha = 0.07f))
+                                .clickable {
+                                    dialMinutes = (dialMinutes + 5).coerceAtMost(120)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Add, "+5 menit", tint = visuals.text, modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    // Quick Presets Row
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        listOf(15 to "15 mnt", 30 to "30 mnt", 45 to "45 mnt", 60 to "1 jam").forEach { (m, label) ->
+                        listOf(15 to "15 mnt", 30 to "30 mnt", 45 to "45 mnt", 60 to "1 jam", 90 to "1,5 jam").forEach { (m, label) ->
                             DMusicOptionChip(
                                 label = label,
-                                selected = false,
-                                onClick = { onPickDuration(m / 60, m % 60) },
+                                selected = dialMinutes == m,
+                                onClick = { dialMinutes = m },
                             )
                         }
                         DMusicOptionChip(
@@ -2255,62 +2984,25 @@ private fun SleepTimerDialog(
                             onClick = onPickEndOfTrack,
                         )
                     }
-                }
 
-                // Mode switcher (Custom Duration vs Stop at Clock Time)
-                DMusicSegmentedBar(
-                    options = listOf(0, 1),
-                    selected = modeIdx,
-                    labelOf = { if (it == 0) strings.customDuration else strings.stopAtClockTime },
-                    onSelect = { modeIdx = it },
-                )
-
-                // Precision digital readout + tactile steppers
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(visuals.text.copy(alpha = 0.04f))
-                        .border(0.8.dp, visuals.text.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
-                        .padding(vertical = 18.dp, horizontal = 12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (modeIdx == 0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TimeStepper(
-                                label = "Jam",
-                                valueText = "%02d".format(customHours),
-                                onDec = { customHours = (customHours - 1).coerceAtLeast(0) },
-                                onInc = { customHours = (customHours + 1).coerceAtMost(12) },
-                            )
-                            Text(
-                                ":",
-                                color = visuals.textDim,
-                                fontSize = 28.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(top = 16.dp),
-                            )
-                            TimeStepper(
-                                label = "Menit",
-                                valueText = "%02d".format(customMinutes),
-                                onDec = { customMinutes = if (customMinutes >= 5) customMinutes - 5 else 55 },
-                                onInc = { customMinutes = (customMinutes + 5) % 60 },
-                            )
-                        }
-                        Text(
-                            text = if (customHours > 0 || customMinutes > 0) {
-                                "Musik meredup halus dan berhenti pukul $computedStopLabel"
-                            } else "Pilih durasi minimal 5 menit",
-                            color = visuals.textDim,
-                            fontSize = 12.sp,
-                            style = TextStyle(fontFeatureSettings = "tnum"),
-                        )
-                    } else {
+                    DMusicPrimaryButton(
+                        text = "Aktifkan Timer ($durationHuman)",
+                        icon = Icons.Rounded.Bedtime,
+                        onClick = { onPickDuration(dialMinutes / 60, dialMinutes % 60) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    // Exact Clock-Stop mode
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(visuals.text.copy(alpha = 0.04f))
+                            .border(0.8.dp, visuals.text.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+                            .padding(vertical = 20.dp, horizontal = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -2325,7 +3017,7 @@ private fun SleepTimerDialog(
                             Text(
                                 ":",
                                 color = visuals.textDim,
-                                fontSize = 28.sp,
+                                fontSize = 30.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.padding(top = 16.dp),
                             )
@@ -2343,16 +3035,7 @@ private fun SleepTimerDialog(
                             style = TextStyle(fontFeatureSettings = "tnum"),
                         )
                     }
-                }
 
-                if (modeIdx == 0) {
-                    DMusicPrimaryButton(
-                        text = "Aktifkan Timer (${if (customHours > 0) "${customHours}j " else ""}${customMinutes}m)",
-                        enabled = customHours > 0 || customMinutes > 0,
-                        onClick = { onPickDuration(customHours, customMinutes) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
                     DMusicPrimaryButton(
                         text = "Berhenti Pukul %02d:%02d".format(clockHour, clockMinute),
                         icon = Icons.Rounded.Schedule,
@@ -2361,6 +3044,127 @@ private fun SleepTimerDialog(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SleepClockDial(
+    minutes: Int,
+    maxMinutes: Int,
+    durationLabel: String,
+    stopTimeLabel: String,
+    accent: Color,
+    textColor: Color,
+    dimColor: Color,
+    onMinutesChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val onChangeRef = rememberUpdatedState(onMinutesChange)
+
+    fun updateFromPoint(point: Offset, width: Int, height: Int) {
+        val cx = width / 2f
+        val cy = height / 2f
+        val dx = point.x - cx
+        val dy = point.y - cy
+        // 0 deg at 12 o'clock, increasing clockwise to 360 deg
+        var deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat() + 90f
+        if (deg < 0f) deg += 360f
+        val rawMin = ((deg / 360f) * maxMinutes).roundToInt()
+        val snapped = ((rawMin + 2) / 5) * 5
+        val clamped = snapped.coerceIn(5, maxMinutes)
+        onChangeRef.value(clamped)
+    }
+
+    Box(
+        modifier = modifier
+            .pointerInput(maxMinutes) {
+                detectTapGestures { offset -> updateFromPoint(offset, size.width, size.height) }
+            }
+            .pointerInput(maxMinutes) {
+                detectDragGestures { change, _ ->
+                    change.consume()
+                    updateFromPoint(change.position, size.width, size.height)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val radius = (size.minDimension / 2f) - 16.dp.toPx()
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val sweepAngle = ((minutes.toFloat() / maxMinutes) * 360f).coerceIn(10f, 360f)
+
+            // Outer clock dial tick marks (60 subtle ticks, 12 bold hour ticks)
+            for (i in 0 until 60) {
+                val angleRad = (i * 6f - 90f) * (PI / 180.0)
+                val isHour = i % 5 == 0
+                val innerR = radius - (if (isHour) 13.dp.toPx() else 9.dp.toPx())
+                val outerR = radius - 6.dp.toPx()
+                val start = Offset(
+                    center.x + (cos(angleRad) * innerR).toFloat(),
+                    center.y + (sin(angleRad) * innerR).toFloat(),
+                )
+                val end = Offset(
+                    center.x + (cos(angleRad) * outerR).toFloat(),
+                    center.y + (sin(angleRad) * outerR).toFloat(),
+                )
+                drawLine(
+                    color = textColor.copy(alpha = if (isHour) 0.28f else 0.10f),
+                    start = start,
+                    end = end,
+                    strokeWidth = if (isHour) 1.6.dp.toPx() else 1.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+
+            // Track ring
+            drawCircle(
+                color = textColor.copy(alpha = 0.09f),
+                radius = radius,
+                center = center,
+                style = Stroke(width = 8.dp.toPx()),
+            )
+
+            // Active sweep arc from 12 o'clock
+            drawArc(
+                color = accent,
+                startAngle = -90f,
+                sweepAngle = sweepAngle,
+                useCenter = false,
+                topLeft = Offset(center.x - radius, center.y - radius),
+                size = Size(radius * 2f, radius * 2f),
+                style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round),
+            )
+
+            // Interactive dial handle knob
+            val knobRad = (sweepAngle - 90f) * (PI / 180.0)
+            val knobCenter = Offset(
+                center.x + (cos(knobRad) * radius).toFloat(),
+                center.y + (sin(knobRad) * radius).toFloat(),
+            )
+            drawCircle(color = accent.copy(alpha = 0.25f), radius = 13.dp.toPx(), center = knobCenter)
+            drawCircle(color = accent, radius = 8.dp.toPx(), center = knobCenter)
+            drawCircle(color = Color.White, radius = 3.2.dp.toPx(), center = knobCenter)
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = durationLabel,
+                color = textColor,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+            )
+            Text(
+                text = stopTimeLabel,
+                color = accent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+            )
         }
     }
 }
@@ -2403,32 +3207,6 @@ private fun TimeStepper(
             ) {
                 Icon(Icons.Rounded.Add, null, tint = visuals.text, modifier = Modifier.size(17.dp))
             }
-        }
-    }
-}
-
-@Composable
-private fun QuickActionChip(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    highlight: Boolean,
-    onClick: () -> Unit,
-) {
-    val visuals = LocalAppVisuals.current
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (highlight) visuals.accent.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.10f),
-        modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(icon, null, tint = Color.White, modifier = Modifier.size(16.dp))
-            Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -2826,8 +3604,10 @@ private fun formatMs(ms: Long): String {
     return "%d:%02d".format(m, s)
 }
 
-private fun formatClockRemaining(sec: Int): String {
-    val h = sec / 3600
-    val m = (sec % 3600 + 59) / 60
-    return if (h > 0) "${h}j ${m}m" else "${m}m"
+private fun formatClockRemainingLive(sec: Int): String {
+    val safe = sec.coerceAtLeast(0)
+    val h = safe / 3600
+    val m = (safe % 3600) / 60
+    val s = safe % 60
+    return if (h > 0) "${h}j ${m}m" else "%d:%02d".format(m, s)
 }

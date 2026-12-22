@@ -44,9 +44,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.MyLocation
@@ -136,6 +138,13 @@ fun KaraokeLyricsView(
     onAdjustOffsetMs: (Int) -> Unit,
     songOffsetMs: Int? = null,
     onRetryLyrics: () -> Unit = {},
+    singEnabled: Boolean = false,
+    singVocalLevel: Float = 0.15f,
+    pitchSemitones: Int = 0,
+    onToggleSing: () -> Unit = {},
+    onSetSingVocalLevel: (Float) -> Unit = {},
+    onSetPitch: (Int) -> Unit = {},
+    onOpenLyricsCard: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val visuals = LocalAppVisuals.current
@@ -153,7 +162,11 @@ fun KaraokeLyricsView(
                     bundle = bundle,
                     selectedSourceIndex = selectedSourceIndex,
                     settings = effectiveSettings,
+                    singEnabled = singEnabled,
+                    hasLyricsLines = lyrics?.lines?.any { !it.isInstrumental && it.text.isNotBlank() } == true,
                     onEnterFullscreen = onToggleFullscreen,
+                    onToggleSing = onToggleSing,
+                    onOpenLyricsCard = onOpenLyricsCard,
                     onSelectSource = onSelectSource,
                     onChangeLyricMode = onChangeLyricMode,
                     onToggleRomanization = onToggleRomanization,
@@ -162,6 +175,15 @@ fun KaraokeLyricsView(
                     onCycleLyricFont = onCycleLyricFont,
                     onAdjustOffsetMs = onAdjustOffsetMs,
                 )
+                AnimatedVisibility(visible = singEnabled) {
+                    LiveKaraokeConsoleBar(
+                        vocalLevel = singVocalLevel,
+                        pitchSemitones = pitchSemitones,
+                        onSetVocalLevel = onSetSingVocalLevel,
+                        onSetPitch = onSetPitch,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    )
+                }
             }
 
             Box(
@@ -334,7 +356,16 @@ fun KaraokeLyricsView(
                             bundle = bundle,
                             selectedSourceIndex = selectedSourceIndex,
                             settings = effectiveSettings,
+                            singEnabled = singEnabled,
+                            hasLyricsLines = lyrics?.lines?.any { !it.isInstrumental && it.text.isNotBlank() } == true,
                             onEnterFullscreen = null,
+                            onToggleSing = onToggleSing,
+                            onOpenLyricsCard = onOpenLyricsCard?.let { cb ->
+                                {
+                                    showFullscreenMenu = false
+                                    cb()
+                                }
+                            },
                             onSelectSource = onSelectSource,
                             onChangeLyricMode = onChangeLyricMode,
                             onToggleRomanization = onToggleRomanization,
@@ -346,6 +377,14 @@ fun KaraokeLyricsView(
                             onCycleLyricFont = onCycleLyricFont,
                             onAdjustOffsetMs = onAdjustOffsetMs,
                         )
+                        if (singEnabled) {
+                            LiveKaraokeConsoleBar(
+                                vocalLevel = singVocalLevel,
+                                pitchSemitones = pitchSemitones,
+                                onSetVocalLevel = onSetSingVocalLevel,
+                                onSetPitch = onSetPitch,
+                            )
+                        }
                     }
                 }
             }
@@ -358,7 +397,11 @@ private fun LyricsControlStrip(
     bundle: LyricsBundle,
     selectedSourceIndex: Int,
     settings: UserSettings,
+    singEnabled: Boolean = false,
+    hasLyricsLines: Boolean = false,
     onEnterFullscreen: (() -> Unit)?,
+    onToggleSing: () -> Unit = {},
+    onOpenLyricsCard: (() -> Unit)? = null,
     onSelectSource: (Int) -> Unit,
     onChangeLyricMode: (LyricDisplayMode) -> Unit,
     onToggleRomanization: () -> Unit,
@@ -396,6 +439,44 @@ private fun LyricsControlStrip(
                     ) {
                         Icon(Icons.Rounded.Fullscreen, null, tint = Color.White, modifier = Modifier.size(15.dp))
                         Text("Layar Penuh", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+
+            // Live Karaoke vocal-remover toggle right in Lyrics view!
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (singEnabled) visuals.accent.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.12f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onToggleSing),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Rounded.MicOff, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                    Text("Karaoke", color = Color.White, fontSize = 12.sp, fontWeight = if (singEnabled) FontWeight.SemiBold else FontWeight.Medium)
+                }
+            }
+
+            // Share Lyrics Quote Card shortcut
+            if (onOpenLyricsCard != null && hasLyricsLines) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.White.copy(alpha = 0.12f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenLyricsCard),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Rounded.FormatQuote, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                        Text("Kartu Lirik", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -508,6 +589,97 @@ private fun LyricsControlStrip(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LiveKaraokeConsoleBar(
+    vocalLevel: Float,
+    pitchSemitones: Int,
+    onSetVocalLevel: (Float) -> Unit,
+    onSetPitch: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val visuals = LocalAppVisuals.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Black.copy(alpha = 0.44f),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "Vokal ${(vocalLevel * 100).toInt()}%",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                    )
+                    listOf(0f to "0%", 0.15f to "15%", 0.45f to "45%").forEach { (lvl, lbl) ->
+                        val active = abs(vocalLevel - lvl) < 0.04f
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) visuals.accent else Color.White.copy(alpha = 0.12f))
+                                .clickable { onSetVocalLevel(lvl) }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        ) {
+                            Text(lbl, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("Nada", color = Color.White.copy(alpha = 0.68f), fontSize = 11.sp)
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .clickable(enabled = pitchSemitones > -6) { onSetPitch(pitchSemitones - 1) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Remove, "Turunkan nada", tint = Color.White, modifier = Modifier.size(14.dp))
+                    }
+                    Text(
+                        text = if (pitchSemitones > 0) "+${pitchSemitones}st" else "${pitchSemitones}st",
+                        color = if (pitchSemitones != 0) visuals.accent else Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .clickable(enabled = pitchSemitones < 6) { onSetPitch(pitchSemitones + 1) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Add, "Naikkan nada", tint = Color.White, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+            com.dmusic.app.feature.settings.DMusicSlider(
+                value = vocalLevel,
+                range = 0f..1f,
+                onValueChange = onSetVocalLevel,
+                onValueChangeFinished = {},
+            )
         }
     }
 }

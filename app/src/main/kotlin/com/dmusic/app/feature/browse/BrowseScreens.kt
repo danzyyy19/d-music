@@ -49,10 +49,13 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.window.Dialog
+import com.dmusic.app.feature.settings.DMusicPrimaryButton
+import com.dmusic.app.feature.settings.DMusicSecondaryButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -126,6 +129,7 @@ fun HomeScreen(
     uiState: HomeUiState,
     settings: UserSettings,
     session: GoogleSession? = null,
+    stats: ListeningStats = ListeningStats(),
     currentTrack: Track?,
     isPlaying: Boolean = false,
     downloadsCount: Int,
@@ -134,6 +138,7 @@ fun HomeScreen(
     onDismissCapsule: (String) -> Unit = {},
     onOpenNowPlaying: () -> Unit = {},
     onOpenAccount: () -> Unit = {},
+    onOpenLibraryStats: () -> Unit = {},
     onSelectChip: (String?) -> Unit,
     onRefresh: () -> Unit,
     onOpenThemes: () -> Unit,
@@ -248,14 +253,49 @@ fun HomeScreen(
                         }
                     }
                 }
-                Text(
-                    text = greeting,
-                    color = visuals.text,
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = greeting,
+                        color = visuals.text,
+                        fontSize = 23.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (stats.totalHeardMs >= 60_000L || stats.totalPlays > 0) {
+                        val totalTimeStr = formatListeningDurationLong(stats.totalHeardMs)
+                        val todayMin = (stats.todayHeardMs / 60_000L).toInt()
+                        val summaryLine = buildString {
+                            if (todayMin >= 1) append("Hari ini ${formatListeningDurationLong(stats.todayHeardMs)} · ")
+                            append("Total $totalTimeStr")
+                            if (stats.totalPlays > 0) append(" · ${stats.totalPlays} putar")
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onOpenLibraryStats)
+                                .padding(vertical = 2.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = visuals.accent,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = summaryLine,
+                                color = visuals.textDim,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -1588,6 +1628,7 @@ fun LibraryScreen(
                     Column {
                         val mins = stats.totalHeardMs / 60_000L
                         val timeStr = if (mins >= 60) "${mins / 60}j ${mins % 60}m" else "${mins}m"
+                        val todayMins = stats.todayHeardMs / 60_000L
                         Text(
                             timeStr,
                             color = visuals.text,
@@ -1595,7 +1636,12 @@ fun LibraryScreen(
                             fontWeight = FontWeight.SemiBold,
                             style = TextStyle(fontFeatureSettings = "tnum"),
                         )
-                        Text("Waktu dengar", color = visuals.textDim, fontSize = 12.sp)
+                        Text(
+                            text = if (todayMins >= 1) "Total · Hari ini ${todayMins}m" else "Total waktu dengar",
+                            color = visuals.textDim,
+                            fontSize = 11.sp,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                        )
                     }
                     Column {
                         Text(
@@ -2102,23 +2148,16 @@ fun LibraryScreen(
     }
 
     if (confirmDeleteAll) {
-        AlertDialog(
-            onDismissRequest = { confirmDeleteAll = false },
-            title = { Text("Hapus Semua Musik Offline?") },
-            text = { Text("Semua ${downloads.size} file audio, cover, dan lirik offline di D'Music akan dihapus permanen.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDeleteAll = false
-                    onDeleteAllDownloads()
-                }) {
-                    Text("Hapus Semua", color = visuals.danger, fontWeight = FontWeight.Bold)
-                }
+        ConfirmActionDialog(
+            title = "Hapus Semua Musik Offline?",
+            message = "Semua ${downloads.size} file audio, cover, dan lirik offline di D'Music akan dihapus permanen.",
+            confirmLabel = "Hapus Semua",
+            destructive = true,
+            onConfirm = {
+                confirmDeleteAll = false
+                onDeleteAllDownloads()
             },
-            dismissButton = {
-                TextButton(onClick = { confirmDeleteAll = false }) {
-                    Text("Batal")
-                }
-            },
+            onDismiss = { confirmDeleteAll = false },
         )
     }
 }
@@ -2425,21 +2464,93 @@ fun DetailScreen(
     }
 
     if (confirmDeletePlaylist && col != null && onDeletePlaylist != null) {
-        AlertDialog(
-            onDismissRequest = { confirmDeletePlaylist = false },
-            title = { Text("Hapus Playlist \"${col.title}\"?") },
-            text = { Text("Playlist ini akan dihapus dari akun YouTube Music Anda.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDeletePlaylist = false
-                    onDeletePlaylist(col.id)
-                }) {
-                    Text("Hapus", color = visuals.danger, fontWeight = FontWeight.Bold)
-                }
+        ConfirmActionDialog(
+            title = "Hapus Playlist \"${col.title}\"?",
+            message = "Playlist ini akan dihapus dari akun YouTube Music Anda.",
+            confirmLabel = "Hapus",
+            destructive = true,
+            onConfirm = {
+                confirmDeletePlaylist = false
+                onDeletePlaylist(col.id)
             },
-            dismissButton = {
-                TextButton(onClick = { confirmDeletePlaylist = false }) { Text("Batal") }
-            },
+            onDismiss = { confirmDeletePlaylist = false },
         )
+    }
+}
+
+@Composable
+private fun ConfirmActionDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    destructive: Boolean = false,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(22.dp)),
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = title,
+                        color = visuals.text,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim, modifier = Modifier.size(18.dp))
+                    }
+                }
+                Text(
+                    text = message,
+                    color = visuals.textDim,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DMusicSecondaryButton(
+                        text = "Batal",
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DMusicPrimaryButton(
+                        text = confirmLabel,
+                        containerColor = if (destructive) visuals.danger else visuals.accent,
+                        onClick = onConfirm,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatListeningDurationLong(ms: Long): String {
+    val totalMin = (ms / 60_000L).toInt().coerceAtLeast(0)
+    val h = totalMin / 60
+    val m = totalMin % 60
+    return when {
+        h > 0 && m > 0 -> "$h jam $m mnt"
+        h > 0 -> "$h jam"
+        totalMin > 0 -> "$m mnt"
+        else -> "< 1 mnt"
     }
 }

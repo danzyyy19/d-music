@@ -400,40 +400,43 @@ class SongRecognizer(
     }
 
     /**
-     * Identifies a song from sung/spoken lyric snippets (used by Hum / Sing-Lyrics mode!)
-     * by combining LRCLib full-lyrics corpus search + YouTube Music InnerTube search.
+     * Identifies a song from one or more sung/spoken lyric hypotheses (100% in-app!)
+     * by checking every hypothesis across LRCLib's full-lyrics database and YouTube Music.
      */
-    suspend fun identifyFromLyricsPhrase(phrase: String): RecognizePhase = withContext(Dispatchers.IO) {
-        val clean = phrase.trim()
-        if (clean.length < 3) {
-            val fail = RecognizePhase.Failed("Ucapkan atau nyanyikan minimal beberapa kata lirik lagu.")
+    suspend fun identifyFromLyricsHypotheses(hypotheses: List<String>): RecognizePhase = withContext(Dispatchers.IO) {
+        val cleaned = hypotheses.map { it.trim() }.filter { it.length >= 3 }.distinct()
+        if (cleaned.isEmpty()) {
+            val fail = RecognizePhase.Failed("Nyanyikan atau ucapkan minimal beberapa kata lirik lagu.")
             _phase.value = fail
             return@withContext fail
         }
         _phase.value = RecognizePhase.Identifying
         return@withContext try {
-            // 1. Query LRCLib full lyrics corpus first for exact lyric matches
-            val lrcHits = runCatching { repository.searchLyricsCandidates(clean, limit = 3) }.getOrDefault(emptyList())
-            for ((title, artist) in lrcHits) {
-                val heard = HeardSong(title = title, artist = artist)
-                val resolved = resolveOnYouTubeMusic(heard)
-                if (resolved != null) {
-                    val found = RecognizePhase.Found(resolved, heard)
+            // 1. Query LRCLib full lyrics corpus across all hypotheses for high-confidence lyric matches
+            for (phrase in cleaned.take(3)) {
+                val lrcHits = runCatching { repository.searchLyricsCandidates(phrase, limit = 3) }.getOrDefault(emptyList())
+                for ((title, artist) in lrcHits) {
+                    val heard = HeardSong(title = title, artist = artist)
+                    val resolved = resolveOnYouTubeMusic(heard)
+                    if (resolved != null) {
+                        val found = RecognizePhase.Found(resolved, heard)
+                        _phase.value = found
+                        return@withContext found
+                    }
+                }
+            }
+            // 2. Fallback to YouTube Music semantic lyric search on the primary hypothesis
+            for (phrase in cleaned.take(2)) {
+                val ytmPage = runCatching { repository.searchSongs(phrase) }.getOrNull()
+                val top = ytmPage?.tracks?.firstOrNull { !it.video } ?: ytmPage?.tracks?.firstOrNull()
+                if (top != null) {
+                    val found = RecognizePhase.Found(top, HeardSong(top.title, top.artistLine))
                     _phase.value = found
                     return@withContext found
                 }
             }
-            // 2. Fallback to YouTube Music lyric search directly
-            val ytmPage = runCatching { repository.searchSongs(clean) }.getOrNull()
-            val top = ytmPage?.tracks?.firstOrNull { !it.video } ?: ytmPage?.tracks?.firstOrNull()
-            if (top != null) {
-                val found = RecognizePhase.Found(top, HeardSong(top.title, top.artistLine))
-                _phase.value = found
-                found
-            } else {
-                _phase.value = RecognizePhase.NoMatch
-                RecognizePhase.NoMatch
-            }
+            _phase.value = RecognizePhase.NoMatch
+            RecognizePhase.NoMatch
         } catch (ce: CancellationException) {
             _phase.value = RecognizePhase.Idle
             throw ce
@@ -443,6 +446,9 @@ class SongRecognizer(
             fail
         }
     }
+
+    suspend fun identifyFromLyricsPhrase(phrase: String): RecognizePhase =
+        identifyFromLyricsHypotheses(listOf(phrase))
 
     companion object {
         const val SAMPLE_RATE = 16_000

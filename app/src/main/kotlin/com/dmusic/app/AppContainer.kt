@@ -18,11 +18,13 @@ import com.dmusic.app.core.network.MusicRepository
 import com.dmusic.app.core.network.NetworkFactory
 import com.dmusic.app.core.network.NetworkMonitor
 import com.dmusic.app.core.network.StreamResolverClient
+import com.dmusic.app.core.player.BluetoothEqManager
 import com.dmusic.app.core.player.PlayerController
 import com.dmusic.app.core.player.TenBandEqAudioProcessor
 import com.dmusic.app.core.recognize.SongRecognizer
 import com.dmusic.app.core.transfer.SpotifyTransferClient
 import com.dmusic.app.core.updater.AppUpdater
+import com.dmusic.app.core.vault.AppBackupManager
 import com.dmusic.app.core.vault.AppPreferences
 import com.dmusic.app.core.vault.SessionVault
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +49,8 @@ class AppContainer(context: Context) {
     val database: MusicDatabase = MusicDatabase(appContext)
     val sessionVault: SessionVault = SessionVault(appContext)
     val preferences: AppPreferences = AppPreferences(appContext)
+    val backupManager: AppBackupManager = AppBackupManager(appContext, preferences, database)
+    val bluetoothEqManager: BluetoothEqManager = BluetoothEqManager(appContext)
     val eqProcessor: TenBandEqAudioProcessor = TenBandEqAudioProcessor()
     val musicApi: MusicApiClient = MusicApiClient(appContext, httpClient, sessionVault)
     val playerClient: StreamResolverClient = StreamResolverClient(httpClient)

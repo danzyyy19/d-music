@@ -1,5 +1,9 @@
 package com.dmusic.app.core.updater
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
@@ -10,13 +14,21 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.dmusic.app.BuildConfig
+import com.dmusic.app.MainActivity
+import com.dmusic.app.R
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
@@ -85,11 +97,15 @@ class AppUpdater(
         .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
+    private val updaterScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(UpdateUiState())
     val state: StateFlow<UpdateUiState> = _state.asStateFlow()
 
     @Volatile
     private var lastAutoCheckWallMs: Long = 0L
+
+    @Volatile
+    private var lastNotifiedPct: Int = -1
 
     @Volatile
     private var cachedReleasesEtag: String? = null
@@ -118,7 +134,7 @@ class AppUpdater(
             )
         }
         val result = withContext(Dispatchers.IO) {
-            runCatching { fetchLatestRelease() }
+            runCatching { fetchLatestRelease(forceFresh = manual) }
         }
         result.onSuccess { release ->
             if (release == null) {
@@ -162,11 +178,25 @@ class AppUpdater(
         }
     }
 
-    suspend fun downloadAndInstall(release: ReleaseInfo) {
+    /**
+     * Launches APK download on the application-scoped background coroutine with live Android
+     * notification progress so the user can dismiss the dialog and keep listening uninterrupted.
+     */
+    fun startBackgroundDownload(release: ReleaseInfo, dismissDialog: Boolean = true) {
+        if (dismissDialog) {
+            _state.update { it.copy(dismissed = true) }
+        }
+        if (_state.value.downloading) return
+        updaterScope.launch {
+            downloadAndInstall(release, backgroundMode = dismissDialog)
+        }
+    }
+
+    suspend fun downloadAndInstall(release: ReleaseInfo, backgroundMode: Boolean = false) {
         if (_state.value.downloading) return
 
         // 1. Check "Install unknown apps" permission first so Android doesn't silently reject!
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+        if (!backgroundMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             _state.update {
                 it.copy(statusMessage = "Izinkan 'Pasang aplikasi tak dikenal' untuk D'Music lalu ketuk Pasang lagi.")
             }
@@ -190,7 +220,7 @@ class AppUpdater(
                     statusMessage = "Memasang dari Download/DMusic (tanpa unduh ulang)...",
                 )
             }
-            verifyAndLaunchInstaller(existing, release)
+            verifyAndLaunchInstaller(existing, release, autoLaunch = !backgroundMode)
             return
         }
 
@@ -200,14 +230,16 @@ class AppUpdater(
             return
         }
 
+        lastNotifiedPct = -1
         _state.update {
             it.copy(
                 downloading = true,
                 signatureMismatch = false,
                 downloadProgress = 0f,
-                statusMessage = "Mengunduh ke Download/DMusic/...",
+                statusMessage = "Mengunduh ${release.tagName} di latar belakang...",
             )
         }
+        postDownloadProgressNotification(release.tagName, 0, indeterminate = true)
 
         val downloadedRes = withContext(Dispatchers.IO) {
             runCatching { downloadToPublicDownloads(release, url) }
@@ -220,11 +252,12 @@ class AppUpdater(
                     downloadProgress = 1f,
                     alreadyDownloaded = true,
                     downloadedLabel = "Download/DMusic/${expectedApkFileName(release)}",
-                    statusMessage = "Tersimpan di Download/DMusic — membuka pemasang APK...",
+                    statusMessage = "Pembaruan ${release.tagName} siap dipasang",
                 )
             }
-            verifyAndLaunchInstaller(savedApk, release)
+            verifyAndLaunchInstaller(savedApk, release, autoLaunch = !backgroundMode)
         }.onFailure { err ->
+            cancelDownloadNotification()
             _state.update {
                 it.copy(
                     downloading = false,
@@ -374,6 +407,11 @@ class AppUpdater(
                                     if (total > 0) {
                                         val frac = (read.toFloat() / total).coerceIn(0f, 1f)
                                         _state.update { st -> st.copy(downloadProgress = frac) }
+                                        val pct = (frac * 100f).toInt()
+                                        if (pct >= lastNotifiedPct + 4 || pct == 100) {
+                                            lastNotifiedPct = pct
+                                            postDownloadProgressNotification(release.tagName, pct, indeterminate = false)
+                                        }
                                     }
                                 }
                             }
@@ -408,6 +446,11 @@ class AppUpdater(
                         if (total > 0) {
                             val frac = (read.toFloat() / total).coerceIn(0f, 1f)
                             _state.update { st -> st.copy(downloadProgress = frac) }
+                            val pct = (frac * 100f).toInt()
+                            if (pct >= lastNotifiedPct + 4 || pct == 100) {
+                                lastNotifiedPct = pct
+                                postDownloadProgressNotification(release.tagName, pct, indeterminate = false)
+                            }
                         }
                     }
                 }
@@ -417,7 +460,11 @@ class AppUpdater(
         return SavedApkHandle(contentUri = uri, readableFile = target)
     }
 
-    private suspend fun verifyAndLaunchInstaller(handle: SavedApkHandle, release: ReleaseInfo) {
+    private suspend fun verifyAndLaunchInstaller(
+        handle: SavedApkHandle,
+        release: ReleaseInfo,
+        autoLaunch: Boolean = true,
+    ) {
         // Prepare a fast local FileProvider mirror (copied locally from Download/DMusic — ZERO network!)
         // so both signature verification AND OEM installers (Vivo/MIUI/Samsung) always work cleanly.
         val installFile = withContext(Dispatchers.IO) {
@@ -440,9 +487,11 @@ class AppUpdater(
 
         // Check whether installed package signature matches the downloaded APK signature!
         if (installFile != null && hasSignatureConflict(installFile)) {
+            cancelDownloadNotification()
             _state.update {
                 it.copy(
                     signatureMismatch = true,
+                    dismissed = false,
                     statusMessage = "Tanda tangan APK versi lama berbeda (transisi sekali saja). APK sudah tersimpan di Download/DMusic/${expectedApkFileName(release)} — hapus versi lama lalu pasang dari sana.",
                 )
             }
@@ -457,16 +506,94 @@ class AppUpdater(
             handle.contentUri
         }
 
-        runCatching {
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(installUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(intent)
-        }.onFailure { err ->
-            _state.update { it.copy(statusMessage = "Gagal membuka installer: ${err.message}") }
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(installUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        postDownloadReadyNotification(release.tagName, installIntent)
+
+        if (autoLaunch) {
+            runCatching {
+                context.startActivity(installIntent)
+            }.onFailure { err ->
+                _state.update { it.copy(statusMessage = "Gagal membuka installer: ${err.message}") }
+            }
+        }
+    }
+
+    private fun canPostNotifications(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun ensureUpdateChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (nm.getNotificationChannel(UPDATE_CHANNEL_ID) != null) return
+        val ch = NotificationChannel(
+            UPDATE_CHANNEL_ID,
+            "Pembaruan D'Music",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Progres unduhan pembaruan APK D'Music di latar belakang"
+            setShowBadge(false)
+            enableVibration(false)
+            setSound(null, null)
+        }
+        nm.createNotificationChannel(ch)
+    }
+
+    private fun postDownloadProgressNotification(tag: String, pct: Int, indeterminate: Boolean) {
+        if (!canPostNotifications()) return
+        ensureUpdateChannel()
+        val openApp = PendingIntent.getActivity(
+            context,
+            801,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notif = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Mengunduh D'Music $tag")
+            .setContentText(if (indeterminate) "Menyiapkan unduhan di latar belakang..." else "$pct% selesai · Download/DMusic")
+            .setProgress(100, pct.coerceIn(0, 100), indeterminate)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(openApp)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(UPDATE_NOTIF_ID, notif) }
+    }
+
+    private fun postDownloadReadyNotification(tag: String, installIntent: Intent) {
+        if (!canPostNotifications()) return
+        ensureUpdateChannel()
+        val pi = PendingIntent.getActivity(
+            context,
+            802,
+            installIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notif = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("D'Music $tag siap dipasang")
+            .setContentText("Ketuk untuk memasang pembaruan sekarang")
+            .setAutoCancel(true)
+            .setOngoing(false)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(pi)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(UPDATE_NOTIF_ID, notif) }
+    }
+
+    private fun cancelDownloadNotification() {
+        runCatching { NotificationManagerCompat.from(context).cancel(UPDATE_NOTIF_ID) }
     }
 
     @Suppress("DEPRECATION")
@@ -483,15 +610,24 @@ class AppUpdater(
         }.getOrDefault(false)
     }
 
-    private fun fetchLatestRelease(): ReleaseInfo? {
+    private fun fetchLatestRelease(forceFresh: Boolean = false): ReleaseInfo? {
+        if (forceFresh) {
+            runCatching { apiHttp.connectionPool.evictAll() }
+        }
+        // 1. Always try rate-limit-free GitHub Web endpoints FIRST (never 401/403/429 on shared CGNAT mobile IPs!)
+        val webRelease = runCatching { fetchLatestReleaseViaWebFallback() }.getOrNull()
+
+        // 2. Also query GitHub API to enrich exact APK byte size & rich Markdown changelog (never fails update check if rate-limited!)
         val reqBuilder = Request.Builder()
-            .url("https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=10")
+            .url("https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=8")
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", "DMusicAndroid/$currentVersion")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/134.0.0.0 Mobile Safari/537.36")
             .get()
-        cachedReleasesEtag?.let { etag ->
-            if (cachedLatestRelease != null) reqBuilder.header("If-None-Match", etag)
+        if (!forceFresh) {
+            cachedReleasesEtag?.let { etag ->
+                if (cachedLatestRelease != null) reqBuilder.header("If-None-Match", etag)
+            }
         }
 
         val apiResult = runCatching {
@@ -536,20 +672,24 @@ class AppUpdater(
                     apkSizeBytes = apkAsset?.get("size")?.jsonPrimitive?.longOrNull ?: 0L,
                     publishedAt = published,
                     isPrerelease = prerelease,
-                ).also { cachedLatestRelease = it }
+                )
             }
         }
-        if (apiResult.isSuccess) return apiResult.getOrNull()
-
-        // Fallback to rate-limit-free GitHub Web endpoints (releases/latest + expanded_assets + releases.atom)
-        // so HTTP 401/403/429 on shared CGNAT mobile networks NEVER breaks auto-update!
-        val webFallback = runCatching { fetchLatestReleaseViaWebFallback() }.getOrNull()
-        if (webFallback != null) {
-            cachedLatestRelease = webFallback
-            return webFallback
+        val apiRelease = apiResult.getOrNull()
+        val chosen = when {
+            apiRelease != null && webRelease != null -> {
+                if (isNewerVersion(webRelease.tagName, apiRelease.tagName)) webRelease else apiRelease
+            }
+            apiRelease != null -> apiRelease
+            webRelease != null -> webRelease
+            else -> null
+        }
+        if (chosen != null) {
+            cachedLatestRelease = chosen
+            return chosen
         }
         cachedLatestRelease?.let { return it }
-        throw apiResult.exceptionOrNull() ?: IllegalStateException("Gagal memeriksa pembaruan")
+        error("Periksa koneksi internet Anda lalu coba lagi")
     }
 
     private fun fetchLatestReleaseViaWebFallback(): ReleaseInfo? {
@@ -637,8 +777,23 @@ class AppUpdater(
         const val REPO_OWNER = "danzyyy19"
         const val REPO_NAME = "d-music"
         const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
+        private const val UPDATE_CHANNEL_ID = "dmusic_update_download"
+        private const val UPDATE_NOTIF_ID = 4095
 
         val BUNDLED_CHANGELOG: String = """
+            v0.6.0 - Rombak Total UI Studio (Zero AI-Slop), Dynamic Island Lirik, Kartu Lirik, Auto-EQ Bluetooth, Backup JSON & Mode Berkendara
+            • Pemutar Now Playing Lebih Bersih & Minimalis: Mengganti 12 chip bawah yang padat menjadi 5 tombol simetris (Lirik, Mini, Kartu, Antrean, Lainnya ···) lengkap dengan panel Studio "Kontrol & Alat Pemutar" yang rapi
+            • Sampul Album Tetap Statis Saat Lirik Mini Berjalan: Slot tinggi Lirik Mini kini tetap (fixed-height) sehingga sampul album tidak pernah bergeser naik-turun ketika baris lirik berganti
+            • Rombak Total UI Modal Tanpa AI-Slop (Selaras Tema Aktif): 10-Band Equalizer Studio baru dengan kurva respons frekuensi Cubic Bezier real-time + 10 fader vertikal, Sleep Timer dengan dial jam analog interaktif + lencana status hitung mundur aktif tepat di sebelah label Opus, Font Picker Editorial Type Specimen dengan pratinjau langsung, Info Lagu bergaya Liner-Notes dengan hero sampul blur + statistik putar pribadi, serta tombol tutup (X) wajib di setiap modal & notifikasi error pemutar
+            • Dynamic Island Lirik Mengambang: Pil lirik sinkron elegan di area kamera depan yang tetap tampil di atas aplikasi lain, dapat diketuk untuk membuka kontrol putar & diseret ke posisi mana pun
+            • Kartu Kutipan Lirik (Share Lyrics Card): Pilih 1–4 baris lirik favorit, atur 4 tema editorial & rasio Story 9:16 atau Persegi 1:1, lalu bagikan langsung ke WhatsApp Status / IG Story atau simpan ke Galeri (1080px PNG)
+            • Profil Equalizer Otomatis per Perangkat Bluetooth: Deteksi otomatis TWS, audio mobil, headset kabel/USB, dan speaker HP tanpa izin tambahan — preset EQ langsung berganti otomatis saat perangkat tersambung
+            • Mode Berkendara (Car Mode): Tampilan kokpit kontras tinggi ramah malam dengan tombol ekstra besar + kontrol gestur geser kiri/kanan & ketuk ganda tanpa melihat layar (Portrait & Landscape)
+            • Cadangkan & Pulihkan (.json): Ekspor dan impor seluruh setelan tema, EQ, profil Bluetooth, riwayat putar, offset lirik, dan playlist offline ke satu berkas .json agar aman saat ganti HP
+            • Peningkatan Karaoke 3-Band DSP & Cari Lewat Nyanyi 100% di Dalam Aplikasi: Vocal isolator 3-band baru menjaga bass & instrumen tetap utuh saat vokal diredam + bar kontrol Karaoke langsung di layar Lirik, dan fitur Nyanyi/Senandung kini menggunakan SpeechRecognizer tertanam langsung di D'Music tanpa melempar ke aplikasi Google
+            • Unduhan Pembaruan Latar Belakang & Cek Real-Time Bebas HTTP Error: Dialog update kini bisa ditutup sambil terus mengunduh di latar belakang dengan notifikasi progres Android, serta cek pembaruan real-time langsung lewat jalur web bebas limit
+            • Stabilitas Urutan Rak Beranda, Total Waktu Dengar & Prompt Mulai Ulang: Memperbaiki bug posisi "Dari koleksi Anda" yang bertukar dengan "Mix lagu" saat refresh, menampilkan total jam & menit dengar di bawah sapaan Beranda + Koleksi, serta dialog mulai ulang otomatis saat mengganti bahasa atau memulihkan cadangan
+
             v0.5.2 - Perbaikan Total Pemutaran Mode Sleep / Menyetir, Lirik Mini Karaoke Transparan, Notifikasi Offline & Seret Antrean
             • Perbaikan total akar bug musik macet, gagal lanjut otomatis, & aplikasi/notifikasi hilang saat HP mode sleep (terutama saat menyetir & pindah menara seluler): pre-queue lagu berikutnya secara native gapless di ExoPlayer, buffer penuh 5 menit per lagu, pemulihan koneksi otomatis persisten via ConnectivityManager (anti-menyerah saat sinyal lemah/terputus), Buffering Stall Watchdog 14 detik, deteksi cepat URL IP-bound 403/410, penghapusan clearMediaItems() yang sebelumnya memutus Foreground Service, pengurangan 97% bangun CPU saat layar mati (anti-Freecess Samsung), dukungan Media Resumption Bluetooth mobil, default stopOnAppClose=false, serta tombol 1 ketuk Bebas Penghemat Baterai di Setelan › Pemutaran
             • Desain ulang Lirik Mini di bawah sampul album: 100% transparan tanpa kotak/bingkai, animasi sapuan karaoke mengalir per huruf seperti tampilan penuh, ukuran teks lebih besar dan dapat diatur bebas (14–28 sp lewat slider/preset dengan menahan lirik atau chip Ukuran)

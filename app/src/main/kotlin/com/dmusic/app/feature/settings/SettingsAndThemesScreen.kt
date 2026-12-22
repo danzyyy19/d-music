@@ -167,6 +167,8 @@ import com.dmusic.app.core.jam.JamUiState
 import com.dmusic.app.core.model.GoogleSession
 import com.dmusic.app.core.network.ProxyMode
 import com.dmusic.app.core.network.ProxyUrlParser
+import com.dmusic.app.core.player.AudioOutputDevice
+import com.dmusic.app.core.player.DeviceEqProfile
 import com.dmusic.app.core.player.TenBandEqAudioProcessor
 import com.dmusic.app.core.updater.AppUpdater
 import com.dmusic.app.core.updater.ReleaseInfo
@@ -329,6 +331,15 @@ fun SettingsAndThemesScreen(
     onLeaveJam: () -> Unit,
     onEndJam: () -> Unit = onLeaveJam,
     onSetJamPermissions: (Boolean, Boolean) -> Unit = { _, _ -> },
+    activeAudioDevice: AudioOutputDevice = AudioOutputDevice(),
+    savedBtEqProfiles: List<DeviceEqProfile> = emptyList(),
+    onSetDynamicIslandLyrics: (Boolean) -> Unit = {},
+    onSetBtAutoEqEnabled: (Boolean) -> Unit = {},
+    onSaveEqProfileForDevice: () -> Unit = {},
+    onDeleteBtEqProfile: (String) -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
+    onOpenCarMode: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val visuals = LocalAppVisuals.current
@@ -700,6 +711,51 @@ fun SettingsAndThemesScreen(
                         ) {
                             activePicker = ActiveSettingsPicker.Lockscreen
                         }
+                        Spacer(Modifier.height(10.dp))
+                        FlatDivider()
+                    }
+                    item(key = "sec_dynamic_island") {
+                        val needsOverlay = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
+                            !android.provider.Settings.canDrawOverlays(context)
+                        SubSectionTitle("Dynamic Island Lirik")
+                        FlatSwitchRow(
+                            title = "Dynamic Island Lirik Mengambang",
+                            subtitle = "Pil lirik elegan di area kamera depan yang tetap tampil saat berpindah aplikasi. Ketuk untuk kontrol cepat, seret untuk menggeser posisi.",
+                            checked = settings.dynamicIslandLyricsEnabled,
+                            onCheckedChange = onSetDynamicIslandLyrics,
+                        )
+                        if (settings.dynamicIslandLyricsEnabled && needsOverlay) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(visuals.accent.copy(alpha = 0.12f))
+                                    .border(0.8.dp, visuals.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                    Uri.parse("package:${context.packageName}"),
+                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    }
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    "Izinkan 'Tampil di atas aplikasi lain' agar Dynamic Island tampil di semua layar",
+                                    color = visuals.text,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Izinkan", color = visuals.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
                 }
             }
@@ -713,9 +769,73 @@ fun SettingsAndThemesScreen(
                         FlatNavRow(
                             title = "10-Band Equalizer",
                             value = if (settings.eqEnabled) settings.eqPresetName else "Mati",
-                            subtitle = "Atur frekuensi bass, vokal, dan treble secara real-time",
+                            subtitle = "Output aktif: ${activeAudioDevice.name} · Kurva frekuensi & fader vertikal",
                         ) {
                             activePicker = ActiveSettingsPicker.Equalizer
+                        }
+                    }
+                    item(key = "aud_bt_auto_eq") {
+                        FlatSwitchRow(
+                            title = "Profil EQ otomatis per perangkat Bluetooth",
+                            subtitle = "Simpan preset EQ berbeda untuk TWS, audio mobil, dan speaker HP — berganti otomatis saat tersambung",
+                            checked = settings.btAutoEqEnabled,
+                            onCheckedChange = onSetBtAutoEqEnabled,
+                        )
+                    }
+                    if (savedBtEqProfiles.isNotEmpty()) {
+                        item(key = "aud_bt_profiles") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    "Profil perangkat tersimpan (${savedBtEqProfiles.size})",
+                                    color = visuals.textDim,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                savedBtEqProfiles.forEach { prof ->
+                                    val isCurrent = prof.deviceKey == activeAudioDevice.key
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isCurrent) visuals.accent.copy(alpha = 0.12f) else visuals.text.copy(alpha = 0.045f))
+                                            .border(
+                                                0.7.dp,
+                                                if (isCurrent) visuals.accent.copy(alpha = 0.40f) else visuals.text.copy(alpha = 0.08f),
+                                                RoundedCornerShape(12.dp),
+                                            )
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (isCurrent) "${prof.deviceName} · Aktif" else prof.deviceName,
+                                                color = if (isCurrent) visuals.accent else visuals.text,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = if (prof.enabled) "EQ: ${prof.presetName}" else "EQ nonaktif",
+                                                color = visuals.textDim,
+                                                fontSize = 11.sp,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDeleteBtEqProfile(prof.deviceKey) },
+                                            modifier = Modifier.size(30.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.DeleteOutline, "Hapus profil", tint = visuals.textDim, modifier = Modifier.size(17.dp))
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     item(key = "aud_hifi") {
@@ -793,6 +913,15 @@ fun SettingsAndThemesScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                    item(key = "pb_car_mode") {
+                        FlatNavRow(
+                            title = "Mode Berkendara (Car Mode)",
+                            value = "Buka",
+                            subtitle = "Tombol ekstra besar berkontras tinggi + kontrol gestur geser tanpa melihat layar",
+                        ) {
+                            onOpenCarMode()
                         }
                     }
                     item(key = "pb_div_top") { FlatDivider() }
@@ -1011,6 +1140,26 @@ fun SettingsAndThemesScreen(
                                 color = visuals.textDim,
                                 fontSize = 13.sp,
                             )
+                        }
+                    }
+                    item(key = "off_backup_div") { FlatDivider() }
+                    item(key = "off_backup_hdr") { SubSectionTitle("Cadangkan & pulihkan") }
+                    item(key = "off_export_json") {
+                        FlatNavRow(
+                            title = "Ekspor cadangan (.json)",
+                            value = "Ekspor",
+                            subtitle = "Simpan tema, EQ, profil Bluetooth, riwayat putar, offset lirik & playlist lokal ke satu berkas .json",
+                        ) {
+                            onExportBackup()
+                        }
+                    }
+                    item(key = "off_import_json") {
+                        FlatNavRow(
+                            title = "Pulihkan dari cadangan (.json)",
+                            value = "Impor",
+                            subtitle = "Kembalikan seluruh setelan dan riwayat saat ganti HP atau pasang ulang aplikasi",
+                        ) {
+                            onImportBackup()
                         }
                     }
                     item(key = "off_clear") {
@@ -1295,9 +1444,15 @@ fun SettingsAndThemesScreen(
             enabled = settings.eqEnabled,
             presetName = settings.eqPresetName,
             bands = settings.eqBandsDb,
+            activeAudioDevice = activeAudioDevice,
+            btAutoEqEnabled = settings.btAutoEqEnabled,
+            hasSavedDeviceProfile = savedBtEqProfiles.any { it.deviceKey == activeAudioDevice.key },
             onToggleEnabled = onSetEqEnabled,
             onPreviewBands = onPreviewEqBands,
             onUpdateBands = onSetEqBands,
+            onToggleBtAutoEq = onSetBtAutoEqEnabled,
+            onSaveProfileForDevice = onSaveEqProfileForDevice,
+            onDeleteProfileForDevice = { onDeleteBtEqProfile(activeAudioDevice.key) },
             onDismiss = { activePicker = null },
         )
         ActiveSettingsPicker.DiscordRpc -> DiscordRpcSettingsDialog(
@@ -2299,6 +2454,12 @@ private fun <T> SingleChoicePickerDialog(
     }
 }
 
+/**
+ * Editorial Type Specimen Font Picker:
+ * - Large live preview stage showcasing Song Title, Artist, and Lyric lines in the previewed typeface
+ * - Spacious hairline typeface list with style tags (`Modern`, `Rounded`, `Serif`, `Mono`, `Script`)
+ * - Tap any typeface to inspect live before confirming, plus always-accessible `X` close button
+ */
 @Composable
 private fun FontPickerDialog(
     title: String,
@@ -2307,56 +2468,137 @@ private fun FontPickerDialog(
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
-    Dialog(onDismissRequest = onDismiss) {
+    var previewChoice by remember(selected) { mutableStateOf(selected) }
+    val previewFamily: FontFamily = remember(previewChoice, visuals.appFont) {
+        if (previewChoice == AppFontChoice.FollowTheme) visuals.appFont else AppFonts.resolve(previewChoice.fontKey)
+    }
+
+    fun categoryTag(font: AppFontChoice): String = when (font) {
+        AppFontChoice.FollowTheme -> "Otomatis"
+        AppFontChoice.Inter, AppFontChoice.DmSans, AppFontChoice.InstrumentSans -> "Sans Modern"
+        AppFontChoice.Figtree, AppFontChoice.GoogleSansFlex -> "Rounded"
+        AppFontChoice.SystemSans -> "Sistem"
+        AppFontChoice.Serif -> "Editorial"
+        AppFontChoice.Monospace -> "Mono"
+        AppFontChoice.Cursive -> "Script"
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(24.dp),
             color = visuals.surface,
             modifier = Modifier
-                .fillMaxWidth()
-                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+                .fillMaxWidth(0.92f)
+                .heightIn(max = 650.dp)
+                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(24.dp)),
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
                 DialogHeader(title, onDismiss)
-                Spacer(Modifier.height(8.dp))
+
+                // Live Editorial Type Specimen Stage
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    visuals.accent.copy(alpha = if (visuals.isLight) 0.12f else 0.18f),
+                                    visuals.text.copy(alpha = 0.045f),
+                                )
+                            )
+                        )
+                        .border(0.8.dp, visuals.text.copy(alpha = 0.09f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = previewChoice.label,
+                            color = visuals.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = categoryTag(previewChoice),
+                            color = visuals.textFaint,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Text(
+                        text = "Biarkan nada ini mengalir pelan",
+                        fontFamily = previewFamily,
+                        color = visuals.text,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 25.sp,
+                        maxLines = 2,
+                    )
+                    Text(
+                        text = "D'Music Studio · 03:42 · Opus 256 kbps",
+                        fontFamily = previewFamily,
+                        color = visuals.textDim,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+
+                // Clean Spacious Font Catalog
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 420.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.weight(1f, fill = false).heightIn(max = 310.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     items(AppFontChoice.entries, key = { it.name }) { font ->
-                        val picked = font == selected
+                        val picked = font == previewChoice
                         val fam: FontFamily = if (font == AppFontChoice.FollowTheme) visuals.appFont else AppFonts.resolve(font.fontKey)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (picked) visuals.accent.copy(alpha = 0.14f) else Color.Transparent)
-                                .clickable { onSelect(font) }
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (picked) visuals.accent.copy(alpha = 0.13f) else Color.Transparent)
+                                .border(
+                                    width = if (picked) 0.8.dp else 0.dp,
+                                    color = if (picked) visuals.accent.copy(alpha = 0.42f) else Color.Transparent,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .clickable { previewChoice = font }
                                 .padding(horizontal = 12.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(visuals.surfaceElevated),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text("Aa", fontFamily = fam, color = visuals.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Aa",
+                                fontFamily = fam,
+                                color = if (picked) visuals.accent else visuals.text,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.width(34.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Text(
                                     text = font.label,
                                     fontFamily = fam,
                                     color = if (picked) visuals.accent else visuals.text,
                                     fontSize = 14.sp,
-                                    fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Medium,
                                 )
                                 Text(
-                                    text = "Contoh lirik & judul lagu 123",
+                                    text = "${categoryTag(font)} · Musik & lirik 01:23",
                                     fontFamily = fam,
                                     color = visuals.textDim,
                                     fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             if (picked) {
@@ -2365,6 +2607,12 @@ private fun FontPickerDialog(
                         }
                     }
                 }
+
+                DMusicPrimaryButton(
+                    text = if (previewChoice == selected) "Pertahankan ${previewChoice.label}" else "Terapkan ${previewChoice.label}",
+                    onClick = { onSelect(previewChoice) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }
@@ -2934,19 +3182,21 @@ fun UpdateAvailableDialog(
     progress: Float,
     statusMessage: String?,
     onDownload: () -> Unit,
+    onDownloadBackground: () -> Unit = onDownload,
     onUninstallOld: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
-    Dialog(onDismissRequest = { if (!downloading) onDismiss() }) {
+    // Always dismissible — background download continues in Android notification!
+    Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(22.dp),
             color = visuals.surface,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(22.dp)),
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 DialogHeader("Pembaruan D'Music ${release.tagName}", onDismiss)
                 val sizeMb = if (release.apkSizeBytes > 0) " · %.1f MB".format(release.apkSizeBytes / (1024f * 1024f)) else ""
                 Text(
@@ -2957,7 +3207,7 @@ fun UpdateAvailableDialog(
                 )
                 if (alreadyDownloaded && !downloadedLabel.isNullOrBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = visuals.accent.copy(alpha = 0.14f),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -2973,7 +3223,7 @@ fun UpdateAvailableDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 260.dp)
+                        .heightIn(max = 250.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(visuals.surfaceElevated)
                         .verticalScroll(rememberScrollState())
@@ -2989,57 +3239,51 @@ fun UpdateAvailableDialog(
                         trackColor = visuals.surfaceElevated,
                     )
                     Text(
-                        text = statusMessage ?: "Mengunduh ${(progress * 100).toInt()}%",
+                        text = statusMessage ?: "Mengunduh di latar belakang ${(progress * 100).toInt()}%",
                         color = visuals.textDim,
                         fontSize = 12.sp,
                     )
-                } else if (!statusMessage.isNullOrBlank() && signatureMismatch) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (visuals.isLight) Color(0xFFFDECEE) else Color(0xFF44161D).copy(alpha = 0.85f),
+                    DMusicSecondaryButton(
+                        text = "Tutup & Lanjutkan di Latar",
+                        onClick = onDismiss,
                         modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = statusMessage,
-                                color = if (visuals.isLight) Color(0xFF991B1B) else Color(0xFFFFDAD6),
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                            )
-                            OutlinedButton(
-                                onClick = onUninstallOld,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Hapus versi lama (sekali saja)", color = if (visuals.isLight) Color(0xFF991B1B) else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    )
+                } else {
+                    if (!statusMessage.isNullOrBlank() && signatureMismatch) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (visuals.isLight) Color(0xFFFDECEE) else Color(0xFF44161D).copy(alpha = 0.85f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = statusMessage,
+                                    color = if (visuals.isLight) Color(0xFF991B1B) else Color(0xFFFFDAD6),
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                )
+                                OutlinedButton(
+                                    onClick = onUninstallOld,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Hapus versi lama (sekali saja)", color = if (visuals.isLight) Color(0xFF991B1B) else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        enabled = !downloading,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Nanti", color = visuals.text)
-                    }
-                    Button(
-                        onClick = onDownload,
-                        enabled = !downloading && (alreadyDownloaded || !release.apkDownloadUrl.isNullOrBlank()),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            text = when {
-                                downloading -> "Mengunduh..."
-                                alreadyDownloaded -> "Pasang APK"
-                                else -> "Unduh & Pasang"
-                            },
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        DMusicSecondaryButton(
+                            text = if (alreadyDownloaded) "Nanti" else "Unduh di Latar",
+                            enabled = alreadyDownloaded || !release.apkDownloadUrl.isNullOrBlank(),
+                            onClick = if (alreadyDownloaded) onDismiss else onDownloadBackground,
+                            modifier = Modifier.weight(1f),
+                        )
+                        DMusicPrimaryButton(
+                            text = if (alreadyDownloaded) "Pasang APK" else "Unduh & Pasang",
+                            enabled = alreadyDownloaded || !release.apkDownloadUrl.isNullOrBlank(),
+                            onClick = onDownload,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }

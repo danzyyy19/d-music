@@ -33,6 +33,8 @@ import com.dmusic.app.core.network.MusicRepository
 import com.dmusic.app.core.network.ProxyMode
 import com.dmusic.app.core.network.SearchFilter
 import com.dmusic.app.core.network.StreamResolverClient
+import com.dmusic.app.core.player.AudioOutputDevice
+import com.dmusic.app.core.player.DeviceEqProfile
 import com.dmusic.app.core.transfer.SpotifyTransferResult
 import com.dmusic.app.core.vault.AppFontChoice
 import com.dmusic.app.core.vault.AppLanguage
@@ -56,6 +58,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -184,6 +188,14 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     val updateState = container.updater.state
     val recognizePhase = container.songRecognizer.phase
     val themesFlow: StateFlow<List<ThemePreset>> = container.themesFlow
+    val activeAudioDevice: StateFlow<AudioOutputDevice> = container.bluetoothEqManager.activeDevice
+
+    private val _restartPromptReason = MutableStateFlow<String?>(null)
+    val restartPromptReason: StateFlow<String?> = _restartPromptReason.asStateFlow()
+    fun dismissRestartPrompt() { _restartPromptReason.value = null }
+
+    private val _trackPlaySummary = MutableStateFlow(0 to 0L)
+    val trackPlaySummary: StateFlow<Pair<Int, Long>> = _trackPlaySummary.asStateFlow()
 
     private val _authMessage = MutableStateFlow<String?>(null)
     val authMessage: StateFlow<String?> = _authMessage.asStateFlow()
@@ -319,7 +331,23 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
                     _stats.value = container.database.getListeningStats()
                     _monthlyCapsules.value = container.database.getMonthlyCapsules()
                 }
+                playbackState.value.currentTrack?.id?.let { vid ->
+                    _trackPlaySummary.value = container.database.getTrackListeningSummary(vid)
+                }
             }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            playbackState.map { it.currentTrack?.id }.distinctUntilChanged().collect { vid ->
+                _trackPlaySummary.value = if (vid.isNullOrBlank()) 0 to 0L
+                else container.database.getTrackListeningSummary(vid)
+            }
+        }
+        container.bluetoothEqManager.setOnDeviceChanged { device ->
+            applyBluetoothEqForDevice(device, notifyUser = true)
+        }
+        viewModelScope.launch {
+            delay(500L)
+            applyBluetoothEqForDevice(container.bluetoothEqManager.activeDevice.value, notifyUser = false)
         }
         viewModelScope.launch {
             runCatching { container.musicApi.rotateCookiesIfNeeded() }
@@ -1612,9 +1640,14 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     }
     fun setAppearanceMode(mode: ThemeAppearanceMode) = viewModelScope.launch { container.preferences.setAppearanceMode(mode) }
     fun setAppLanguage(lang: AppLanguage) = viewModelScope.launch {
+        val prev = settings.value.appLanguage
         container.preferences.setAppLanguage(lang)
         container.musicApi.setLocale(lang.code, lang.gl)
         if (!settings.value.offlineMode) loadHome()
+        if (prev != lang) {
+            _restartPromptReason.value =
+                "Bahasa aplikasi diubah ke ${lang.label}. Mulai ulang aplikasi agar seluruh menu, notifikasi, dan katalog tampil segar."
+        }
     }
     fun setLogoStyle(style: LogoStyle) = viewModelScope.launch { container.preferences.setLogoStyle(style) }
     fun setBannerStyle(style: BannerStyle) = viewModelScope.launch { container.preferences.setBannerStyle(style) }
@@ -1671,8 +1704,97 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     fun downloadUpdate() = viewModelScope.launch {
         container.updater.state.value.available?.let { container.updater.downloadAndInstall(it) }
     }
+    fun downloadUpdateInBackground() {
+        val rel = container.updater.state.value.available ?: return
+        container.updater.startBackgroundDownload(rel, dismissDialog = true)
+        showToast("Mengunduh D'Music ${rel.tagName} di latar belakang — pantau di notifikasi")
+    }
     fun openUninstallCurrentApp() = container.updater.openUninstallCurrentApp()
     fun dismissUpdatePrompt() = container.updater.dismissPrompt()
+    fun dismissPlaybackError() = container.playerController.dismissError()
+
+    fun setDynamicIslandLyricsEnabled(on: Boolean) = viewModelScope.launch {
+        container.preferences.setDynamicIslandLyricsEnabled(on)
+        val hasPerm = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M ||
+            android.provider.Settings.canDrawOverlays(container.appContext)
+        if (on && !hasPerm) {
+            showToast("Aktifkan izin 'Tampil di atas aplikasi lain' di Setelan > Widget & Notifikasi")
+        } else {
+            showToast(if (on) "Dynamic Island Lirik diaktifkan" else "Dynamic Island Lirik dimatikan")
+        }
+    }
+
+    fun setBtAutoEqEnabled(on: Boolean) = viewModelScope.launch {
+        container.preferences.setBtAutoEqEnabled(on)
+        if (on) {
+            applyBluetoothEqForDevice(container.bluetoothEqManager.activeDevice.value, notifyUser = true)
+        } else {
+            showToast("Auto-EQ perangkat Bluetooth dimatikan")
+        }
+    }
+
+    fun saveEqProfileForActiveDevice() = viewModelScope.launch {
+        val dev = container.bluetoothEqManager.activeDevice.value
+        val s = settings.value
+        val currentMap = container.bluetoothEqManager.parseProfiles(s.btDeviceEqProfilesJson).toMutableMap()
+        currentMap[dev.key] = DeviceEqProfile(
+            deviceKey = dev.key,
+            deviceName = dev.name,
+            kindName = dev.kind.name,
+            enabled = s.eqEnabled,
+            presetName = s.eqPresetName,
+            bandsDb = s.eqBandsDb,
+        )
+        val serialized = container.bluetoothEqManager.serializeProfiles(currentMap)
+        container.preferences.setBtDeviceEqProfilesJson(serialized)
+        showToast("Profil EQ (${s.eqPresetName}) disimpan untuk ${dev.name}")
+    }
+
+    fun deleteBtEqProfile(deviceKey: String) = viewModelScope.launch {
+        val s = settings.value
+        val currentMap = container.bluetoothEqManager.parseProfiles(s.btDeviceEqProfilesJson).toMutableMap()
+        val removed = currentMap.remove(deviceKey) ?: return@launch
+        container.preferences.setBtDeviceEqProfilesJson(container.bluetoothEqManager.serializeProfiles(currentMap))
+        showToast("Profil EQ untuk ${removed.deviceName} dihapus")
+    }
+
+    private fun applyBluetoothEqForDevice(device: AudioOutputDevice, notifyUser: Boolean) {
+        val s = settings.value
+        if (!s.btAutoEqEnabled) return
+        val profiles = container.bluetoothEqManager.parseProfiles(s.btDeviceEqProfilesJson)
+        val matched = profiles[device.key] ?: return
+        viewModelScope.launch {
+            container.playerController.previewEq(matched.enabled, matched.bandsDb)
+            container.preferences.setEqEnabled(matched.enabled)
+            container.preferences.setEqBands(matched.presetName, matched.bandsDb)
+            if (notifyUser) {
+                showToast("EQ otomatis: ${matched.presetName} (${device.name})")
+            }
+        }
+    }
+
+    fun exportBackupToUri(uri: Uri) = viewModelScope.launch {
+        runCatching { container.backupManager.exportToUri(uri) }
+            .onSuccess { bytes ->
+                val kb = (bytes / 1024f).coerceAtLeast(1f)
+                showToast("Cadangan berhasil diekspor (${"%.1f".format(kb)} KB)")
+            }
+            .onFailure { e ->
+                showToast("Gagal mengekspor cadangan: ${e.message ?: "coba lagi"}", isError = true)
+            }
+    }
+
+    fun importBackupFromUri(uri: Uri) = viewModelScope.launch {
+        runCatching { container.backupManager.importFromUri(uri) }
+            .onSuccess { summary ->
+                refreshStats(force = true)
+                _restartPromptReason.value =
+                    "Cadangan dipulihkan (${summary.historyRestored} riwayat, ${summary.playlistsRestored} playlist). Mulai ulang aplikasi agar seluruh tampilan & tema tersinkronisasi sempurna."
+            }
+            .onFailure { e ->
+                showToast("Berkas cadangan tidak valid: ${e.message ?: "periksa format JSON"}", isError = true)
+            }
+    }
     fun setNotifArtStyle(style: NotificationArtStyle) = viewModelScope.launch { container.preferences.setNotifArtStyle(style) }
     fun setNotifActionLeft(action: NotificationActionChoice) = viewModelScope.launch { container.preferences.setNotifActionLeft(action) }
     fun setNotifActionRight(action: NotificationActionChoice) = viewModelScope.launch { container.preferences.setNotifActionRight(action) }
@@ -1715,6 +1837,12 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         recognizeJob?.cancel()
         recognizeJob = viewModelScope.launch {
             container.songRecognizer.identifyFromLyricsPhrase(phrase)
+        }
+    }
+    fun identifySongFromLyricsHypotheses(hypotheses: List<String>) {
+        recognizeJob?.cancel()
+        recognizeJob = viewModelScope.launch {
+            container.songRecognizer.identifyFromLyricsHypotheses(hypotheses)
         }
     }
     fun setHighQuality(on: Boolean) = viewModelScope.launch { container.preferences.setHighQualityPremium(on) }

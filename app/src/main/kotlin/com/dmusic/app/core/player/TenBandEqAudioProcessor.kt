@@ -55,6 +55,30 @@ class TenBandEqAudioProcessor : BaseAudioProcessor() {
             a2 = rawA2 / rawA0
         }
 
+        fun configureLowPass(freqHz: Double, sampleRate: Double, q: Double = 0.70710678) {
+            val w0 = 2.0 * PI * freqHz.coerceIn(20.0, sampleRate * 0.45) / sampleRate
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * q)
+            val rawA0 = 1.0 + alpha
+            b0 = ((1.0 - cosW0) * 0.5) / rawA0
+            b1 = (1.0 - cosW0) / rawA0
+            b2 = ((1.0 - cosW0) * 0.5) / rawA0
+            a1 = (-2.0 * cosW0) / rawA0
+            a2 = (1.0 - alpha) / rawA0
+        }
+
+        fun configureHighPass(freqHz: Double, sampleRate: Double, q: Double = 0.70710678) {
+            val w0 = 2.0 * PI * freqHz.coerceIn(20.0, sampleRate * 0.45) / sampleRate
+            val cosW0 = cos(w0)
+            val alpha = sin(w0) / (2.0 * q)
+            val rawA0 = 1.0 + alpha
+            b0 = ((1.0 + cosW0) * 0.5) / rawA0
+            b1 = (-(1.0 + cosW0)) / rawA0
+            b2 = ((1.0 + cosW0) * 0.5) / rawA0
+            a1 = (-2.0 * cosW0) / rawA0
+            a2 = (1.0 - alpha) / rawA0
+        }
+
         fun process(input: Double): Double {
             val out = b0 * input + z1
             z1 = b1 * input - a1 * out + z2
@@ -76,12 +100,14 @@ class TenBandEqAudioProcessor : BaseAudioProcessor() {
     @Volatile
     private var vocalRemoverEnabled: Boolean = false
     @Volatile
-    private var vocalLevel: Float = 0.30f // 0.0 = max vocal removal, 1.0 = full vocals
+    private var vocalLevel: Float = 0.15f // 0.0 = max vocal removal, 1.0 = full vocals
     private val gainsDb = FloatArray(BAND_FREQS_HZ.size) { 0f }
     private var filters: Array<Array<Biquad>> = emptyArray()
-    // Low-pass filter state for bass-preserving vocal removal (keeps sub-bass <160Hz centered!)
-    private var bassLpState: Double = 0.0
-    private var bassLpAlpha: Double = 0.02
+    // Studio 3-band Mid crossover: preserves punchy sub-bass (<150Hz) and crisp cymbals/air (>4.4kHz)
+    // while deeply cancelling the center-panned lead vocal band (150Hz..4.4kHz)!
+    private val midBassLp1 = Biquad()
+    private val midBassLp2 = Biquad()
+    private val midAirHp = Biquad()
     private var sampleRateHz: Double = 48_000.0
     private var channels: Int = 2
 
@@ -119,9 +145,12 @@ class TenBandEqAudioProcessor : BaseAudioProcessor() {
             sampleRateHz = inputAudioFormat.sampleRate.toDouble().coerceAtLeast(8000.0)
             channels = inputAudioFormat.channelCount.coerceIn(1, 8)
             filters = Array(channels) { Array(BAND_FREQS_HZ.size) { Biquad() } }
-            val cutoffHz = 165.0
-            bassLpAlpha = (2.0 * PI * cutoffHz) / (2.0 * PI * cutoffHz + sampleRateHz)
-            bassLpState = 0.0
+            midBassLp1.configureLowPass(150.0, sampleRateHz)
+            midBassLp2.configureLowPass(150.0, sampleRateHz)
+            midAirHp.configureHighPass(4400.0, sampleRateHz)
+            midBassLp1.resetState()
+            midBassLp2.resetState()
+            midAirHp.resetState()
             recomputeLocked()
         }
         return inputAudioFormat
@@ -130,14 +159,18 @@ class TenBandEqAudioProcessor : BaseAudioProcessor() {
     override fun onFlush() {
         synchronized(lock) {
             filters.forEach { ch -> ch.forEach { it.resetState() } }
-            bassLpState = 0.0
+            midBassLp1.resetState()
+            midBassLp2.resetState()
+            midAirHp.resetState()
         }
     }
 
     override fun onReset() {
         synchronized(lock) {
             filters = emptyArray()
-            bassLpState = 0.0
+            midBassLp1.resetState()
+            midBassLp2.resetState()
+            midAirHp.resetState()
         }
     }
 
@@ -166,25 +199,29 @@ class TenBandEqAudioProcessor : BaseAudioProcessor() {
             val preGain = if (maxBoost > 1.0f) 10.0.pow(-maxBoost * 0.24 / 20.0) else 1.0
 
             if (doSing && chCount == 2) {
-                // Stereo frame-by-frame processing: bass-preserving Mid/Side vocal reduction + EQ
+                // Studio 3-band Linkwitz-Riley Mid/Side Karaoke Isolator:
+                // 4th-order low-pass (<150Hz) keeps kick/bass punchy, 2nd-order high-pass (>4.4kHz) preserves hi-hats,
+                // quadratic curve deeply attenuates lead vocal core (150Hz..4.4kHz), + side width & loudness makeup!
                 val frameCount = remaining / 4
                 val vKeep = vocalLevel.toDouble().coerceIn(0.0, 1.0)
-                val sideBoost = 1.0 + (1.0 - vKeep) * 0.35
-                val alpha = bassLpAlpha
+                val vocalGain = vKeep * vKeep
+                val removeAmt = 1.0 - vKeep
+                val sideBoost = 1.0 + removeAmt * 0.65
+                val makeup = 1.0 + removeAmt * 0.28
                 for (f in 0 until frameCount) {
                     val lIn = inputBuffer.short.toDouble() / 32768.0
                     val rIn = inputBuffer.short.toDouble() / 32768.0
                     val mid = 0.5 * (lIn + rIn)
                     val side = 0.5 * (lIn - rIn)
-                    // Preserve low-end bass/kick (<165Hz) from mid so karaoke still sounds full & punchy!
-                    bassLpState += alpha * (mid - bassLpState)
-                    val bassMid = bassLpState
-                    val vocalBandMid = mid - bassMid
-                    val newMid = bassMid + vocalBandMid * vKeep
+
+                    val bassMid = midBassLp2.process(midBassLp1.process(mid))
+                    val airMid = midAirHp.process(mid) * 0.75
+                    val vocalCore = mid - bassMid - airMid
+                    val newMid = bassMid + airMid + vocalCore * vocalGain
                     val newSide = side * sideBoost
 
-                    var lOut = (newMid + newSide) * preGain
-                    var rOut = (newMid - newSide) * preGain
+                    var lOut = (newMid + newSide) * preGain * makeup
+                    var rOut = (newMid - newSide) * preGain * makeup
                     if (doEq) {
                         val fL = filters[0]
                         val fR = filters[1]
