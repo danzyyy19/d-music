@@ -549,7 +549,7 @@ fun NowPlayingScreen(
     trackPlaySummary: Pair<Int, Long> = 0 to 0L,
     onDismissError: () -> Unit = {},
     onToggleBtAutoEq: (Boolean) -> Unit = {},
-    onSaveEqProfileForDevice: () -> Unit = {},
+    onSaveEqProfileForDevice: (Boolean, String, List<Float>) -> Unit = { _, _, _ -> },
     onDeleteEqProfileForDevice: () -> Unit = {},
     onToggleDynamicIsland: (Boolean) -> Unit = {},
     onOpenCarMode: () -> Unit = {},
@@ -1004,7 +1004,10 @@ private fun MiniLyricsCustomizeDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
@@ -1334,7 +1337,8 @@ private fun PlayerMainPane(
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
         label = "artScale",
     )
-    val showMiniLyrics = settings.showMiniLyricsOnPlayer && !state.videoMode
+    val hasAnyMiniLayer = settings.miniLyricsShowOriginal || settings.miniLyricsShowRomanization || settings.miniLyricsShowTranslation
+    val showMiniLyrics = settings.showMiniLyricsOnPlayer && !state.videoMode && hasAnyMiniLayer
     val portraitArtFrac by animateFloatAsState(
         targetValue = when {
             isLandscape -> if (showMiniLyrics) 0.70f else 0.84f
@@ -1956,9 +1960,9 @@ private fun PlayerMainPane(
                 }
             }
 
-            Spacer(Modifier.height(if (isLandscape) 6.dp else 10.dp))
+            Spacer(Modifier.height(if (isLandscape) 4.dp else 8.dp))
 
-            // Clean, symmetrical 5-action Studio Dock (no more cramped 12-chip scroll bar!)
+            // Airy, frameless 5-icon studio action bar (zero heavy boxes — Apple Music / Aeri craft!)
             val hasMoreActive = settings.eqEnabled ||
                 state.singEnabled ||
                 state.playbackSpeed != 1.0f ||
@@ -1971,14 +1975,15 @@ private fun PlayerMainPane(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (isLandscape) 14.dp else 20.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(horizontal = if (isLandscape) 12.dp else 18.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PlayerDockButton(
                     icon = Icons.Rounded.Lyrics,
                     label = strings.tabLyrics,
                     active = state.lyricsBundle.sources.isNotEmpty(),
+                    showActiveDot = false,
                     onClick = onOpenLyrics,
                     modifier = Modifier.weight(1f),
                 )
@@ -1986,6 +1991,7 @@ private fun PlayerMainPane(
                     icon = Icons.Rounded.Subtitles,
                     label = "Mini",
                     active = settings.showMiniLyricsOnPlayer,
+                    showActiveDot = settings.showMiniLyricsOnPlayer,
                     onClick = onToggleMiniLyrics,
                     onLongClick = onOpenMiniLyricsSettings,
                     modifier = Modifier.weight(1f),
@@ -1999,15 +2005,16 @@ private fun PlayerMainPane(
                 )
                 PlayerDockButton(
                     icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                    label = if (state.queue.size > 1) "${strings.tabQueue} (${state.queue.size})" else strings.tabQueue,
+                    label = strings.tabQueue,
                     active = false,
+                    badgeCount = if (state.queue.size > 1) state.queue.size else null,
                     onClick = onOpenQueue,
                     modifier = Modifier.weight(1f),
                 )
                 PlayerDockButton(
                     icon = Icons.Rounded.MoreHoriz,
                     label = "Lainnya",
-                    active = false,
+                    active = hasMoreActive,
                     showIndicatorDot = hasMoreActive,
                     onClick = onOpenMoreSheet,
                     modifier = Modifier.weight(1f),
@@ -2054,23 +2061,37 @@ private fun PlayerDockButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     active: Boolean,
+    showActiveDot: Boolean = false,
     showIndicatorDot: Boolean = false,
+    badgeCount: Int? = null,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val visuals = LocalAppVisuals.current
     val haptics = LocalHapticFeedback.current
-    val bgColor = if (active) visuals.accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f)
-    val borderColor = if (active) visuals.accent.copy(alpha = 0.52f) else Color.White.copy(alpha = 0.10f)
+    var pressed by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.86f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        label = "dockPressScale",
+    )
 
+    // Frameless, borderless floating studio icon with soft press physics & delicate active indicator dot
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(bgColor)
-            .border(0.7.dp, borderColor, RoundedCornerShape(14.dp))
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(16.dp))
             .pointerInput(onClick, onLongClick) {
                 detectTapGestures(
+                    onPress = {
+                        pressed = true
+                        tryAwaitRelease()
+                        pressed = false
+                    },
                     onTap = { onClick() },
                     onLongPress = if (onLongClick != null) {
                         {
@@ -2087,12 +2108,19 @@ private fun PlayerDockButton(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Box {
+            Box(
+                modifier = Modifier.size(28.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
-                    tint = if (active) Color.White else Color.White.copy(alpha = 0.86f),
-                    modifier = Modifier.size(19.dp),
+                    tint = when {
+                        showActiveDot -> visuals.accentOnDark
+                        active -> Color.White
+                        else -> Color.White.copy(alpha = 0.72f)
+                    },
+                    modifier = Modifier.size(22.dp),
                 )
                 if (showIndicatorDot) {
                     Box(
@@ -2102,15 +2130,44 @@ private fun PlayerDockButton(
                             .clip(CircleShape)
                             .background(visuals.accent),
                     )
+                } else if (badgeCount != null && badgeCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.22f))
+                            .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (badgeCount > 99) "99" else "$badgeCount",
+                            color = Color.White,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            lineHeight = 9.sp,
+                        )
+                    }
                 }
             }
             Text(
                 text = label,
-                color = if (active) Color.White else Color.White.copy(alpha = 0.78f),
+                color = when {
+                    showActiveDot -> visuals.accentOnDark
+                    active -> Color.White.copy(alpha = 0.94f)
+                    else -> Color.White.copy(alpha = 0.62f)
+                },
                 fontSize = 10.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                fontWeight = if (active || showActiveDot) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+            // Delicate 4dp studio indicator dot under active toggle (zero box needed!)
+            Box(
+                modifier = Modifier
+                    .size(width = if (showActiveDot) 12.dp else 4.dp, height = 3.dp)
+                    .clip(CircleShape)
+                    .background(if (showActiveDot) visuals.accentOnDark else Color.Transparent),
             )
         }
     }
@@ -2159,7 +2216,10 @@ private fun PlayerMoreSheetDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -2359,7 +2419,7 @@ fun EqualizerDialog(
     onPreviewBands: (Boolean, List<Float>) -> Unit = { _, _ -> },
     onUpdateBands: (String, List<Float>) -> Unit,
     onToggleBtAutoEq: (Boolean) -> Unit = {},
-    onSaveProfileForDevice: () -> Unit = {},
+    onSaveProfileForDevice: (Boolean, String, List<Float>) -> Unit = { _, _, _ -> },
     onDeleteProfileForDevice: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -2379,7 +2439,10 @@ fun EqualizerDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -2472,7 +2535,7 @@ fun EqualizerDialog(
                             .clip(RoundedCornerShape(9.dp))
                             .clickable {
                                 onUpdateBands(localPreset, localBands)
-                                onSaveProfileForDevice()
+                                onSaveProfileForDevice(localEnabled, localPreset, localBands)
                             },
                     ) {
                         Text(
@@ -2720,8 +2783,9 @@ private fun VerticalEqFader(
                 .fillMaxWidth()
                 .pointerInput(label) {
                     detectTapGestures { pos ->
-                        val h = size.height.toFloat().coerceAtLeast(1f)
-                        val frac = (1f - (pos.y / h)).coerceIn(0f, 1f)
+                        val pad = 10.dp.toPx()
+                        val trackH = (size.height.toFloat() - pad * 2f).coerceAtLeast(1f)
+                        val frac = (1f - ((pos.y - pad) / trackH)).coerceIn(0f, 1f)
                         val db = ((frac * 24f) - 12f)
                         val snapped = (kotlin.math.round(db * 2f) / 2f).coerceIn(-12f, 12f)
                         onChangeRef.value(snapped)
@@ -2732,8 +2796,9 @@ private fun VerticalEqFader(
                     detectVerticalDragGestures(
                         onVerticalDrag = { change, _ ->
                             change.consume()
-                            val h = size.height.toFloat().coerceAtLeast(1f)
-                            val frac = (1f - (change.position.y / h)).coerceIn(0f, 1f)
+                            val pad = 10.dp.toPx()
+                            val trackH = (size.height.toFloat() - pad * 2f).coerceAtLeast(1f)
+                            val frac = (1f - ((change.position.y - pad) / trackH)).coerceIn(0f, 1f)
                             val db = ((frac * 24f) - 12f)
                             val snapped = (kotlin.math.round(db * 2f) / 2f).coerceIn(-12f, 12f)
                             onChangeRef.value(snapped)
@@ -2836,7 +2901,10 @@ private fun SleepTimerDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),

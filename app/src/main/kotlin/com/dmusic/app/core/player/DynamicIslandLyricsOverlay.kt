@@ -67,6 +67,7 @@ class DynamicIslandLyricsOverlay(
     private var isShowing = false
     private var isExpanded = false
     private var lastArtUrl: String? = null
+    private var lastArtBitmap: Bitmap? = null
     private var lastLyricText: String = ""
     private var lastTitle: String = ""
     private var lastArtist: String = ""
@@ -184,11 +185,17 @@ class DynamicIslandLyricsOverlay(
         playBtnView?.setImageResource(
             if (lastPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         )
+        lastArtBitmap?.let { bmp ->
+            if (!bmp.isRecycled) {
+                artView?.setImageBitmap(bmp)
+            }
+        }
     }
 
     private fun loadArtBitmap(url: String?) {
         artJob?.cancel()
         if (url.isNullOrBlank()) {
+            lastArtBitmap = null
             mainHandler.post { artView?.setImageResource(R.drawable.ic_launcher_foreground) }
             return
         }
@@ -204,6 +211,7 @@ class DynamicIslandLyricsOverlay(
                 }.getOrNull()
             }
             if (bmp != null) {
+                lastArtBitmap = bmp
                 artView?.setImageBitmap(bmp)
             }
         }

@@ -537,7 +537,10 @@ fun SongInfoDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -874,7 +877,10 @@ fun PacePitchSingDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -1168,7 +1174,10 @@ fun CastOutputDialog(onDismiss: () -> Unit) {
         mutableStateOf(router?.getSelectedRoute(MediaRouter.ROUTE_TYPE_LIVE_AUDIO)?.name?.toString().orEmpty())
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = visuals.surface,
@@ -1268,7 +1277,10 @@ fun AddToPlaylistDialog(
     val visuals = LocalAppVisuals.current
     var newTitle by remember { mutableStateOf("") }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = visuals.surface,

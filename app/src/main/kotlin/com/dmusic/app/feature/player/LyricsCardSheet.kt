@@ -121,15 +121,15 @@ fun LyricsCardDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val selectableLines = remember(lines) { lines.filter { !it.isInstrumental && it.text.isNotBlank() } }
-    val initialSelected = remember(selectableLines) {
+    val selectableLines = remember(track.id, lines) { lines.filter { !it.isInstrumental && it.text.isNotBlank() } }
+    val initialSelected = remember(track.id, selectableLines) {
         val activeIdx = selectableLines.indexOfLast { it.startMs <= activePositionMs }.coerceAtLeast(0)
         buildList {
             if (activeIdx in selectableLines.indices) add(activeIdx)
             if (activeIdx + 1 in selectableLines.indices) add(activeIdx + 1)
         }
     }
-    val pickedIndices = remember(selectableLines) { mutableStateListOf<Int>().apply { addAll(initialSelected) } }
+    val pickedIndices = remember(track.id, selectableLines) { mutableStateListOf<Int>().apply { addAll(initialSelected) } }
     var cardTheme by remember { mutableStateOf(LyricsCardTheme.AlbumMood) }
     var ratio by remember { mutableStateOf(LyricsCardRatio.Story) }
     var includeTranslation by remember { mutableStateOf(false) }
@@ -142,7 +142,10 @@ fun LyricsCardDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -347,8 +350,11 @@ fun LyricsCardDialog(
                                         includeTranslation = includeTranslation,
                                         fallbackAccent = visuals.accent.toArgb(),
                                     )
-                                    savePosterToGallery(context, bmp, track.title)
-                                    bmp.recycle()
+                                    try {
+                                        savePosterToGallery(context, bmp, track.title)
+                                    } finally {
+                                        bmp.recycle()
+                                    }
                                 }
                                 exporting = false
                                 onMessage(if (res.isSuccess) "Kartu lirik disimpan ke Galeri (Pictures/D'Music)" else "Gagal menyimpan gambar")
@@ -373,8 +379,11 @@ fun LyricsCardDialog(
                                         includeTranslation = includeTranslation,
                                         fallbackAccent = visuals.accent.toArgb(),
                                     )
-                                    sharePosterImage(context, bmp, track.title)
-                                    bmp.recycle()
+                                    try {
+                                        sharePosterImage(context, bmp, track.title)
+                                    } finally {
+                                        bmp.recycle()
+                                    }
                                 }
                                 exporting = false
                                 if (res.isFailure) onMessage("Gagal membagikan kartu lirik")
@@ -548,10 +557,15 @@ private suspend fun renderLyricsPosterBitmap(
     out
 }
 
-private suspend fun sharePosterImage(context: Context, bitmap: Bitmap, title: String) = withContext(Dispatchers.IO) {
-    val dir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
-    val file = File(dir, "dmusic_lyric_card_${System.currentTimeMillis()}.png")
-    FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 96, out) }
+private suspend fun sharePosterImage(context: Context, bitmap: Bitmap, title: String) {
+    val file = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "shared_cards").apply { mkdirs() }
+        // Keep cache tidy by removing previously shared temporary card files
+        dir.listFiles()?.forEach { old -> runCatching { old.delete() } }
+        val outFile = File(dir, "dmusic_lyric_card_${System.currentTimeMillis()}.png")
+        FileOutputStream(outFile).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 96, out) }
+        outFile
+    }
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     val shareIntent = Intent(Intent.ACTION_SEND).apply {
         type = "image/png"
@@ -562,7 +576,9 @@ private suspend fun sharePosterImage(context: Context, bitmap: Bitmap, title: St
     val chooser = Intent.createChooser(shareIntent, "Bagikan Kartu Lirik").apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    context.startActivity(chooser)
+    withContext(Dispatchers.Main) {
+        context.startActivity(chooser)
+    }
 }
 
 private suspend fun savePosterToGallery(context: Context, bitmap: Bitmap, title: String) = withContext(Dispatchers.IO) {

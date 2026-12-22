@@ -781,6 +781,14 @@ class AppUpdater(
         private const val UPDATE_NOTIF_ID = 4095
 
         val BUNDLED_CHANGELOG: String = """
+            v0.6.1 - Ikon Bawah Pemutar Tanpa Kotak, Kunci Modal Hanya Tutup Lewat X & Perbaikan 9 Bug Kritis
+            • Desain Ulang Bilah Ikon Bawah Pemutar (Tanpa Kotak): Menghapus kotak/bingkai di sekeliling 5 ikon bawah Now Playing sehingga ikon melayang bersih dan lega di atas latar album, dengan efek tekan pegas taktil, lencana angka antrean ringkas, dan titik indikator halus saat aktif
+            • Seluruh 33 Modal Terkunci dari Ketukan Luar: Seluruh dialog/modal di aplikasi kini menetapkan dismissOnClickOutside = false sehingga hanya bisa ditutup lewat tombol X atau tombol aksi resmi (tidak lagi tertutup tidak sengaja saat tersentuh area luar)
+            • Perbaikan Kritis Berbagi Kartu Kutipan Lirik: Menambahkan path shared_cards/ pada file_paths.xml (sebelumnya gagal FileProvider saat klik Bagikan), membersihkan cache PNG sementara otomatis, membungkus bitmap.recycle() dengan try/finally, dan menjalankan intent berbagi di Main thread
+            • Perbaikan Kritis Cari Lewat Nyanyi (Android 11–15): Menambahkan deklarasi <queries> RecognitionService di AndroidManifest.xml agar SpeechRecognizer tertanam tidak diblokir visibilitas paket Android modern
+            • Perbaikan Race Condition Simpan Profil EQ Bluetooth: Tombol Simpan di Equalizer kini langsung menyimpan nilai fader & preset terkini secara atomik tanpa membaca state DataStore lama, ditambah kalibrasi sentuhan tepat 1:1 pada 10 fader vertikal
+            • Perbaikan Gestur Mode Berkendara (Car Mode), Status Bar Mode Terang, Dynamic Island & Lirik Mini: Memperbaiki label ketuk ganda Car Mode yang sempat tertukar akibat state basi, status bar Mode Terang di Car Mode, sinkronisasi offset lirik global & sampul album di Dynamic Island, serta pencegahan ruang kosong Lirik Mini bila semua lapisan teks dimatikan
+
             v0.6.0 - Rombak Total UI Studio (Zero AI-Slop), Dynamic Island Lirik, Kartu Lirik, Auto-EQ Bluetooth, Backup JSON & Mode Berkendara
             • Pemutar Now Playing Lebih Bersih & Minimalis: Mengganti 12 chip bawah yang padat menjadi 5 tombol simetris (Lirik, Mini, Kartu, Antrean, Lainnya ···) lengkap dengan panel Studio "Kontrol & Alat Pemutar" yang rapi
             • Sampul Album Tetap Statis Saat Lirik Mini Berjalan: Slot tinggi Lirik Mini kini tetap (fixed-height) sehingga sampul album tidak pernah bergeser naik-turun ketika baris lirik berganti

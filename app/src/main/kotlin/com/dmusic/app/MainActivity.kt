@@ -12,6 +12,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -424,7 +425,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
 
         SideEffect {
             val window = activity?.window ?: return@SideEffect
-            val useDarkIcons = visuals.isLight && !nowPlayingOpen
+            val useDarkIcons = visuals.isLight && !nowPlayingOpen && !carModeOpen
             val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = useDarkIcons
             controller.isAppearanceLightNavigationBars = useDarkIcons
@@ -751,7 +752,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                                         savedBtEqProfiles = savedBtEqProfiles,
                                         onSetDynamicIslandLyrics = vm::setDynamicIslandLyricsEnabled,
                                         onSetBtAutoEqEnabled = vm::setBtAutoEqEnabled,
-                                        onSaveEqProfileForDevice = vm::saveEqProfileForActiveDevice,
+                                        onSaveEqProfileForDevice = { en, pr, b -> vm.saveEqProfileForActiveDevice(en, pr, b) },
                                         onDeleteBtEqProfile = vm::deleteBtEqProfile,
                                         onExportBackup = {
                                             val stamp = java.text.SimpleDateFormat("yyyyMMdd", Locale.US).format(java.util.Date())
@@ -984,7 +985,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                         trackPlaySummary = trackPlaySummary,
                         onDismissError = vm::dismissPlaybackError,
                         onToggleBtAutoEq = vm::setBtAutoEqEnabled,
-                        onSaveEqProfileForDevice = vm::saveEqProfileForActiveDevice,
+                        onSaveEqProfileForDevice = { en, pr, b -> vm.saveEqProfileForActiveDevice(en, pr, b) },
                         onDeleteEqProfileForDevice = { vm.deleteBtEqProfile(activeAudioDevice.key) },
                         onToggleDynamicIsland = vm::setDynamicIslandLyricsEnabled,
                         onOpenCarMode = { carModeOpen = true },
@@ -1340,7 +1341,10 @@ private fun AppRestartDialog(
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = visuals.surface,

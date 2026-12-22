@@ -1244,4 +1244,44 @@ class MusicAppTest {
         val avgOut = sumAbs / count
         assertTrue("Centered 1kHz vocal should be strongly attenuated (avgOut=$avgOut)", avgOut < 3500.0)
     }
+
+    @Test
+    fun v061ManifestFilePathsAndStrictModalLocks() {
+        val projectRoot = java.io.File(System.getProperty("user.dir") ?: ".")
+        val appDir = if (java.io.File(projectRoot, "src/main/AndroidManifest.xml").exists()) projectRoot
+        else java.io.File(projectRoot, "app")
+
+        // 1. Android 11+ SpeechRecognizer visibility query MUST be present
+        val manifest = java.io.File(appDir, "src/main/AndroidManifest.xml").readText()
+        assertTrue(
+            "AndroidManifest.xml must declare RecognitionService query for Android 11+ in-app Sing/Hum!",
+            manifest.contains("android.speech.RecognitionService"),
+        )
+
+        // 2. FileProvider MUST expose shared_cards/ for Share Lyrics Card
+        val filePaths = java.io.File(appDir, "src/main/res/xml/file_paths.xml").readText()
+        assertTrue(
+            "file_paths.xml must expose shared_cards/ for LyricsCardSheet FileProvider!",
+            filePaths.contains("shared_cards/"),
+        )
+
+        // 3. Every Dialog(...) in src/main/kotlin MUST disable dismissOnClickOutside
+        val kotlinDir = java.io.File(appDir, "src/main/kotlin")
+        val offenders = mutableListOf<String>()
+        var dialogCount = 0
+        kotlinDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { file ->
+            val lines = file.readLines()
+            lines.forEachIndexed { idx, line ->
+                if (Regex("""^\s*(?:Alert)?Dialog\(""").containsMatchIn(line)) {
+                    dialogCount++
+                    val block = lines.subList(idx, minOf(idx + 9, lines.size)).joinToString("\n")
+                    if (!block.contains("dismissOnClickOutside = false")) {
+                        offenders.add("${file.name}:${idx + 1}")
+                    }
+                }
+            }
+        }
+        assertTrue("Expected dialogs to be audited", dialogCount >= 30)
+        assertEquals("Every modal Dialog must set dismissOnClickOutside = false", emptyList<String>(), offenders)
+    }
 }

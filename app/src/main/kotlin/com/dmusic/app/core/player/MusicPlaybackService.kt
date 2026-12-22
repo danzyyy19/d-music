@@ -68,6 +68,8 @@ class MusicPlaybackService : MediaSessionService() {
     private var latestStyledMeta: MediaMetadata? = null
     @Volatile
     private var lockscreenEnabledFlag: Boolean = false
+    @Volatile
+    private var globalLyricOffsetMs: Int = 0
     private var screenOffReceiver: BroadcastReceiver? = null
     private var dynamicIslandOverlay: DynamicIslandLyricsOverlay? = null
     private val sessionListeners = CopyOnWriteArraySet<Player.Listener>()
@@ -261,12 +263,15 @@ class MusicPlaybackService : MediaSessionService() {
         mediaSession = session
         controller.attachPlayer(exo)
 
-        // Track Lockscreen Player preference and launch LockScreenActivity automatically when screen locks during playback
+        // Track Lockscreen Player preference and global lyric offset
         serviceScope.launch {
             preferences.settings
-                .map { it.lockscreenEnabled }
+                .map { it.lockscreenEnabled to it.lyricOffsetMs }
                 .distinctUntilChanged()
-                .collect { enabled -> lockscreenEnabledFlag = enabled }
+                .collect { (enabled, offsetMs) ->
+                    lockscreenEnabledFlag = enabled
+                    globalLyricOffsetMs = offsetMs
+                }
         }
 
         // Dynamic Island floating synced lyrics pill (runs lightweight 300ms ticker ONLY while enabled & playing!)
@@ -301,7 +306,7 @@ class MusicPlaybackService : MediaSessionService() {
                                 }
                                 island.show()
                                 val lyricData = st.activeLyrics
-                                val effOffset = st.songLyricOffsetMs ?: 0
+                                val effOffset = st.songLyricOffsetMs ?: globalLyricOffsetMs
                                 val posMs = (controller.positionMs.value + 140L + effOffset -
                                     if (st.videoMode) st.videoOffsetMs else 0L).coerceAtLeast(0L)
                                 val lines = lyricData?.lines.orEmpty()

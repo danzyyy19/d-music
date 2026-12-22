@@ -335,7 +335,7 @@ fun SettingsAndThemesScreen(
     savedBtEqProfiles: List<DeviceEqProfile> = emptyList(),
     onSetDynamicIslandLyrics: (Boolean) -> Unit = {},
     onSetBtAutoEqEnabled: (Boolean) -> Unit = {},
-    onSaveEqProfileForDevice: () -> Unit = {},
+    onSaveEqProfileForDevice: (Boolean, String, List<Float>) -> Unit = { _, _, _ -> },
     onDeleteBtEqProfile: (String) -> Unit = {},
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
@@ -1778,7 +1778,10 @@ private fun DiscordRpcSettingsDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
@@ -2406,7 +2409,10 @@ private fun <T> SingleChoicePickerDialog(
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = visuals.surface,
@@ -2485,7 +2491,10 @@ private fun FontPickerDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -2625,7 +2634,10 @@ private fun LogoPickerDialog(
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = visuals.surface,
@@ -2667,7 +2679,10 @@ fun BannerPickerDialog(
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = visuals.surface,
@@ -2742,7 +2757,10 @@ private fun JamSettingsDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -3071,7 +3089,10 @@ private fun ScrobbleSettingsDialog(
     var lfmSecret by remember(settings.lastFmApiSecret) { mutableStateOf(settings.lastFmApiSecret) }
     var lfmSession by remember(settings.lastFmSessionKey) { mutableStateOf(settings.lastFmSessionKey) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = visuals.surface,
@@ -3134,7 +3155,10 @@ fun ChangelogDialog(
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = visuals.surface,
@@ -3187,8 +3211,11 @@ fun UpdateAvailableDialog(
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
-    // Always dismissible — background download continues in Android notification!
-    Dialog(onDismissRequest = onDismiss) {
+    // Always dismissible via X — background download continues in Android notification!
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = visuals.surface,
@@ -3432,7 +3459,10 @@ private fun NotificationCustomizerDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
@@ -3700,7 +3730,10 @@ private fun LockScreenCustomizerDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -3882,7 +3915,10 @@ fun TranslationLanguagePickerDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = visuals.surface,
@@ -4119,7 +4155,10 @@ fun FullThemeGalleryDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -4425,7 +4464,10 @@ fun GoogleSignInDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+        ),
     ) {
         Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF0C0A0E)) {
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {

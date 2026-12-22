@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.dmusic.app.SpotifyTransferUiState
 import com.dmusic.app.core.designsystem.LocalAppVisuals
@@ -203,11 +204,14 @@ fun SongRecognitionDialog(
         }
     }
 
-    Dialog(onDismissRequest = {
-        stopInAppSingRecognizer()
-        onCancel()
-        onDismiss()
-    }) {
+    Dialog(
+        onDismissRequest = {
+            stopInAppSingRecognizer()
+            onCancel()
+            onDismiss()
+        },
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = visuals.surface,
@@ -477,7 +481,10 @@ fun SpotifyTransferDialog(
     val visuals = LocalAppVisuals.current
     var link by remember { mutableStateOf("") }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = visuals.surface,
@@ -615,7 +622,10 @@ fun CreateOrEditPlaylistDialog(
     var title by remember { mutableStateOf(initialTitle) }
     var desc by remember { mutableStateOf(initialDescription) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = visuals.surface,
@@ -693,7 +703,10 @@ fun ProxySettingsDialog(
     var urlInput by remember { mutableStateOf(customUrl) }
     val validCustom = selectedMode != ProxyMode.Custom || ProxyUrlParser.parse(urlInput) != null
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = visuals.surface,
@@ -770,7 +783,10 @@ fun ChannelSwitcherDialog(
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = visuals.surface,
@@ -837,7 +853,10 @@ fun LocalMusicFolderDialog(
     val visuals = LocalAppVisuals.current
     var picked by remember(selectedFolders) { mutableStateOf(selectedFolders) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = visuals.surface,

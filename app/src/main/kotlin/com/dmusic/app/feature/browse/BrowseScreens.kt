@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.dmusic.app.feature.settings.DMusicPrimaryButton
 import com.dmusic.app.feature.settings.DMusicSecondaryButton
 import androidx.compose.material3.Button
@@ -2488,7 +2489,10 @@ private fun ConfirmActionDialog(
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = visuals.surface,

@@ -1733,21 +1733,26 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun saveEqProfileForActiveDevice() = viewModelScope.launch {
+    fun saveEqProfileForActiveDevice(
+        eqEnabled: Boolean = settings.value.eqEnabled,
+        presetName: String = settings.value.eqPresetName,
+        bandsDb: List<Float> = settings.value.eqBandsDb,
+    ) = viewModelScope.launch {
         val dev = container.bluetoothEqManager.activeDevice.value
         val s = settings.value
+        val cleanBands = List(10) { idx -> bandsDb.getOrElse(idx) { 0f }.coerceIn(-12f, 12f) }
         val currentMap = container.bluetoothEqManager.parseProfiles(s.btDeviceEqProfilesJson).toMutableMap()
         currentMap[dev.key] = DeviceEqProfile(
             deviceKey = dev.key,
             deviceName = dev.name,
             kindName = dev.kind.name,
-            enabled = s.eqEnabled,
-            presetName = s.eqPresetName,
-            bandsDb = s.eqBandsDb,
+            enabled = eqEnabled,
+            presetName = presetName,
+            bandsDb = cleanBands,
         )
         val serialized = container.bluetoothEqManager.serializeProfiles(currentMap)
         container.preferences.setBtDeviceEqProfilesJson(serialized)
-        showToast("Profil EQ (${s.eqPresetName}) disimpan untuk ${dev.name}")
+        showToast("Profil EQ ($presetName) disimpan untuk ${dev.name}")
     }
 
     fun deleteBtEqProfile(deviceKey: String) = viewModelScope.launch {

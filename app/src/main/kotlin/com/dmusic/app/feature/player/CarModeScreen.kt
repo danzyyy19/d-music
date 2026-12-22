@@ -49,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,6 +102,10 @@ fun CarModeScreen(
     val posMs by positionMsFlow.collectAsStateWithLifecycle()
     val track = state.currentTrack
     val isLiked = track?.id?.let { it in state.likedIds } == true
+    val isPlayingRef = rememberUpdatedState(state.isPlaying)
+    val onTogglePlayPauseRef = rememberUpdatedState(onTogglePlayPause)
+    val onSkipNextRef = rememberUpdatedState(onSkipNext)
+    val onSkipPrevRef = rememberUpdatedState(onSkipPrev)
 
     var dragAccumX by remember { mutableFloatStateOf(0f) }
     var gestureFeedback by remember { mutableStateOf<String?>(null) }
@@ -134,8 +139,9 @@ fun CarModeScreen(
                 detectTapGestures(
                     onDoubleTap = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onTogglePlayPause()
-                        gestureFeedback = if (state.isPlaying) "Dijeda" else "Diputar"
+                        val wasPlaying = isPlayingRef.value
+                        onTogglePlayPauseRef.value()
+                        gestureFeedback = if (wasPlaying) "Dijeda" else "Diputar"
                     },
                 )
             }
@@ -147,12 +153,12 @@ fun CarModeScreen(
                         when {
                             dragAccumX < -120f -> {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onSkipNext()
+                                onSkipNextRef.value()
                                 gestureFeedback = "Lagu berikutnya →"
                             }
                             dragAccumX > 120f -> {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onSkipPrev()
+                                onSkipPrevRef.value()
                                 gestureFeedback = "← Lagu sebelumnya"
                             }
                         }
