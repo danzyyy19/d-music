@@ -1,7 +1,14 @@
 package com.dmusic.app.feature.settings
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,6 +41,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -47,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,11 +79,16 @@ import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.dmusic.app.core.designsystem.LocalAppVisuals
 import com.dmusic.app.core.model.Track
+import com.dmusic.app.core.vault.DynamicIslandSize
+import com.dmusic.app.core.vault.DynamicIslandStyle
+import com.dmusic.app.core.vault.DynamicIslandSurface
 import com.dmusic.app.core.vault.UserSettings
 import com.dmusic.app.core.vault.WidgetCornerStyle
 import com.dmusic.app.core.vault.WidgetStylePreset
 import com.dmusic.app.core.vault.WidgetSurfaceMode
+import kotlin.math.PI
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** Guarantees >= 4.5:1 legible ink on any dynamic album accent (including bright yellow/mint covers). */
 internal fun onAccentInk(accent: Color): Color =
@@ -150,6 +164,8 @@ internal fun DMusicSlider(
     val span = (range.endInclusive - range.start).coerceAtLeast(0.0001f)
     val fraction = ((value - range.start) / span).coerceIn(0f, 1f)
     val density = LocalDensity.current
+    val currentOnChange by rememberUpdatedState(onValueChange)
+    val currentOnFinish by rememberUpdatedState(onValueChangeFinished)
 
     fun snap(rawFraction: Float): Float {
         val f = rawFraction.coerceIn(0f, 1f)
@@ -167,18 +183,18 @@ internal fun DMusicSlider(
             .pointerInput(range, steps) {
                 detectTapGestures { offset ->
                     val w = size.width.toFloat().coerceAtLeast(1f)
-                    onValueChange(snap(offset.x / w))
-                    onValueChangeFinished()
+                    currentOnChange(snap(offset.x / w))
+                    currentOnFinish()
                 }
             }
             .pointerInput(range, steps) {
                 detectHorizontalDragGestures(
-                    onDragEnd = { onValueChangeFinished() },
-                    onDragCancel = { onValueChangeFinished() },
+                    onDragEnd = { currentOnFinish() },
+                    onDragCancel = { currentOnFinish() },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         val w = size.width.toFloat().coerceAtLeast(1f)
-                        onValueChange(snap(change.position.x / w))
+                        currentOnChange(snap(change.position.x / w))
                     },
                 )
             },
@@ -891,6 +907,402 @@ private fun WidgetPreviewArt(
             )
         } else {
             Icon(Icons.Rounded.MusicNote, null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(size * 0.45f))
+        }
+    }
+}
+
+/**
+ * Interactive iPhone-style Dynamic Island Studio embedded cleanly inside Settings › Widget & notifikasi.
+ * Tap the live phone preview stage to test the damped spring Compact <-> Expanded morph in real time.
+ */
+@Composable
+internal fun DynamicIslandStudioSection(
+    settings: UserSettings,
+    currentTrack: Track?,
+    onSetStyle: (DynamicIslandStyle) -> Unit,
+    onSetSurface: (DynamicIslandSurface) -> Unit,
+    onSetSize: (DynamicIslandSize) -> Unit,
+    onSetShowWaveform: (Boolean) -> Unit,
+    onSetHideInApp: (Boolean) -> Unit,
+    onSetHideWhenPaused: (Boolean) -> Unit,
+    onSetOffset: (Int, Int) -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    var previewExpanded by remember { mutableStateOf(false) }
+    var draftX by remember(settings.dynamicIslandOffsetX) { mutableFloatStateOf(settings.dynamicIslandOffsetX.toFloat()) }
+    var draftY by remember(settings.dynamicIslandOffsetY) { mutableFloatStateOf(settings.dynamicIslandOffsetY.toFloat()) }
+
+    val title = currentTrack?.title ?: "Sesi Potret"
+    val artist = currentTrack?.artistLine ?: "eńau, Ari Lesmana"
+    val thumb = currentTrack?.bestThumbUrl(240)
+    val lyricSample = "Semua yang pernah kita lalui bersama"
+
+    val isLightSurface = settings.dynamicIslandSurface == DynamicIslandSurface.FrostedLight
+    val islandBg = when (settings.dynamicIslandSurface) {
+        DynamicIslandSurface.OledBlack -> Color(0xFF000000)
+        DynamicIslandSurface.FrostedDark -> Color(0xE612141C)
+        DynamicIslandSurface.AlbumAdaptive -> Color(0xF21A1424)
+        DynamicIslandSurface.FrostedLight -> Color(0xF5F6F7FB)
+    }
+    val islandBorder = when (settings.dynamicIslandSurface) {
+        DynamicIslandSurface.OledBlack -> Color(0x28FFFFFF)
+        DynamicIslandSurface.FrostedDark -> Color(0x32FFFFFF)
+        DynamicIslandSurface.AlbumAdaptive -> visuals.accent.copy(alpha = 0.42f)
+        DynamicIslandSurface.FrostedLight -> Color(0x2010121C)
+    }
+    val primaryInk = if (isLightSurface) Color(0xFF111218) else Color.White
+    val secondaryInk = if (isLightSurface) Color(0x99111218) else Color(0xAAFFFFFF)
+
+    val compactTargetW = when (settings.dynamicIslandStyle) {
+        DynamicIslandStyle.Minimal -> 152.dp
+        DynamicIslandStyle.Lyrics -> 238.dp
+        DynamicIslandStyle.TrackInfo -> 228.dp
+    } * settings.dynamicIslandSize.widthFactor
+
+    val pillWidth by animateDpAsState(
+        targetValue = if (previewExpanded) 316.dp else compactTargetW.coerceIn(136.dp, 286.dp),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
+        label = "island_w",
+    )
+    val pillHeight by animateDpAsState(
+        targetValue = if (previewExpanded) 156.dp else if (settings.dynamicIslandStyle == DynamicIslandStyle.TrackInfo) 40.dp else 36.dp,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
+        label = "island_h",
+    )
+    val pillCorner by animateDpAsState(
+        targetValue = if (previewExpanded) 30.dp else 20.dp,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f),
+        label = "island_r",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        // Realistic phone top status-bar preview stage (tap island to spring-morph!)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (previewExpanded) 216.dp else 112.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(
+                    Brush.verticalGradient(
+                        if (visuals.isLight) listOf(Color(0xFFDFE4F0), Color(0xFFEAEFF7))
+                        else listOf(Color(0xFF0E111B), Color(0xFF151929)),
+                    )
+                )
+                .border(0.8.dp, visuals.text.copy(alpha = 0.08f), RoundedCornerShape(20.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { previewExpanded = !previewExpanded }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            // Subtle simulated status bar clock & indicators
+            Row(
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "09:41",
+                    color = visuals.text.copy(alpha = 0.45f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    if (previewExpanded) "Ketuk untuk ringkas" else "Ketuk pil untuk pratinjau",
+                    color = visuals.text.copy(alpha = 0.42f),
+                    fontSize = 10.sp,
+                )
+            }
+
+            // Live Spring-Morphing iPhone Dynamic Island Pill
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 24.dp)
+                    .width(pillWidth)
+                    .height(pillHeight)
+                    .clip(RoundedCornerShape(pillCorner))
+                    .background(islandBg)
+                    .border(0.8.dp, islandBorder, RoundedCornerShape(pillCorner)),
+            ) {
+                if (!previewExpanded) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WidgetPreviewArt(thumb = thumb, size = 22.dp, corner = 6.dp, accent = visuals.accent)
+                        if (settings.dynamicIslandStyle == DynamicIslandStyle.Minimal) {
+                            Spacer(Modifier.weight(1f))
+                        } else {
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (settings.dynamicIslandStyle == DynamicIslandStyle.Lyrics) lyricSample else title,
+                                    color = primaryInk,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (settings.dynamicIslandStyle == DynamicIslandStyle.TrackInfo) {
+                                    Text(
+                                        text = artist,
+                                        color = secondaryInk,
+                                        fontSize = 9.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        if (settings.dynamicIslandShowWaveform) {
+                            IslandPreviewWaveform(color = visuals.accent)
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            WidgetPreviewArt(thumb = thumb, size = 44.dp, corner = 11.dp, accent = visuals.accent)
+                            Spacer(Modifier.width(11.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(title, color = primaryInk, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(artist, color = secondaryInk, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (settings.dynamicIslandShowWaveform) {
+                                Spacer(Modifier.width(8.dp))
+                                IslandPreviewWaveform(color = visuals.accent)
+                            }
+                        }
+
+                        // Slim iOS progress bar + elapsed/remaining
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("1:24", color = secondaryInk, fontSize = 10.sp)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(3.5.dp)
+                                    .clip(CircleShape)
+                                    .background(primaryInk.copy(alpha = 0.18f)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.42f)
+                                        .height(3.5.dp)
+                                        .clip(CircleShape)
+                                        .background(visuals.accent),
+                                )
+                            }
+                            Text("-2:08", color = secondaryInk, fontSize = 10.sp)
+                        }
+
+                        // Transport controls
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.Favorite, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.SkipPrevious, null, tint = primaryInk, modifier = Modifier.size(22.dp))
+                            Icon(Icons.Rounded.Pause, null, tint = primaryInk, modifier = Modifier.size(26.dp))
+                            Icon(Icons.Rounded.SkipNext, null, tint = primaryInk, modifier = Modifier.size(22.dp))
+                            Icon(Icons.Rounded.Close, null, tint = secondaryInk, modifier = Modifier.size(17.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Mode selector
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Model pil", color = visuals.textDim, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            DMusicSegmentedBar(
+                options = DynamicIslandStyle.entries,
+                selected = settings.dynamicIslandStyle,
+                labelOf = { it.label },
+                onSelect = onSetStyle,
+            )
+        }
+
+        // Surface selector
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Permukaan", color = visuals.textDim, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            DMusicSegmentedBar(
+                options = DynamicIslandSurface.entries,
+                selected = settings.dynamicIslandSurface,
+                labelOf = { it.label },
+                onSelect = onSetSurface,
+            )
+        }
+
+        // Size selector
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Ukuran pil", color = visuals.textDim, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            DMusicSegmentedBar(
+                options = DynamicIslandSize.entries,
+                selected = settings.dynamicIslandSize,
+                labelOf = { it.label },
+                onSelect = onSetSize,
+            )
+        }
+
+        // Fine cutout alignment sliders (Y & X) + 1-tap Reset
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Posisi vertikal (Y)", color = visuals.text, fontSize = 14.sp)
+                Text("${draftY.roundToInt()} dp", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+            DMusicSlider(
+                value = draftY,
+                range = 0f..120f,
+                onValueChange = { draftY = it },
+                onValueChangeFinished = { onSetOffset(draftX.roundToInt(), draftY.roundToInt()) },
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Geser horizontal (X)", color = visuals.text, fontSize = 14.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (draftX.roundToInt() == 0) "Tengah" else "${if (draftX > 0) "+" else ""}${draftX.roundToInt()} dp",
+                        color = visuals.textDim,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (settings.dynamicIslandOffsetX != 0 || settings.dynamicIslandOffsetY != 6) {
+                        Text(
+                            "Reset",
+                            color = visuals.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    draftX = 0f
+                                    draftY = 6f
+                                    onSetOffset(0, 6)
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+            DMusicSlider(
+                value = draftX,
+                range = -100f..100f,
+                onValueChange = { draftX = it },
+                onValueChangeFinished = { onSetOffset(draftX.roundToInt(), draftY.roundToInt()) },
+            )
+        }
+
+        // Behavior toggles
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onSetShowWaveform(!settings.dynamicIslandShowWaveform) }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Gelombang audio hidup", color = visuals.text, fontSize = 14.sp)
+                Text("Animasi spektrum 5-bar sewarna sampul album", color = visuals.textDim, fontSize = 12.sp)
+            }
+            DMusicToggle(checked = settings.dynamicIslandShowWaveform, onCheckedChange = onSetShowWaveform)
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onSetHideInApp(!settings.dynamicIslandHideInApp) }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Sembunyikan di dalam D'Music", color = visuals.text, fontSize = 14.sp)
+                Text("Tampil hanya saat Anda membuka aplikasi lain", color = visuals.textDim, fontSize = 12.sp)
+            }
+            DMusicToggle(checked = settings.dynamicIslandHideInApp, onCheckedChange = onSetHideInApp)
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onSetHideWhenPaused(!settings.dynamicIslandHideWhenPaused) }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Sembunyikan otomatis saat dijeda", color = visuals.text, fontSize = 14.sp)
+                Text("Pil hilang halus 3,5 detik setelah musik dijeda", color = visuals.textDim, fontSize = 12.sp)
+            }
+            DMusicToggle(checked = settings.dynamicIslandHideWhenPaused, onCheckedChange = onSetHideWhenPaused)
+        }
+
+        Text(
+            text = "Tips: Ketuk pil untuk memperluas kontrol, geser kiri/kanan untuk ganti lagu, atau tekan tahan pil untuk menyeret posisi.",
+            color = visuals.textFaint,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+        )
+    }
+}
+
+@Composable
+private fun IslandPreviewWaveform(color: Color) {
+    val transition = rememberInfiniteTransition(label = "island_wave")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(1400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "wave_phase",
+    )
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.height(14.dp),
+    ) {
+        val weights = listOf(0.68f, 0.90f, 1.0f, 0.86f, 0.64f)
+        weights.forEachIndexed { idx, env ->
+            val hFrac = (0.35f + 0.55f * ((sin(phase + idx * 1.15f) + 1f) * 0.5f)) * env
+            Box(
+                modifier = Modifier
+                    .width(2.5.dp)
+                    .height((14f * hFrac).coerceIn(3f, 14f).dp)
+                    .clip(CircleShape)
+                    .background(color),
+            )
         }
     }
 }

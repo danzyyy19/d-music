@@ -198,20 +198,32 @@ class PlayerController(
     private val audioFocusManager: SmoothAudioFocusManager by lazy {
         SmoothAudioFocusManager(
             context = context,
+            isCurrentlyPlaying = {
+                exoPlayer?.isPlaying == true || exoPlayer?.playWhenReady == true || isLoadingNewTrack || userIntendedPlaying
+            },
             onDuckGainChanged = { gain ->
                 audioFocusDuckGain = gain
                 if (!dualCrossfadeActive) {
                     exoPlayer?.volume = (baseGain * gain).coerceIn(0.01f, 1.0f)
                 }
             },
-            onPauseForFocusLoss = { transient ->
-                if (!transient) userIntendedPlaying = false
+            onPauseForFocusLoss = { willAutoResume ->
+                pausedForAudioFocus = willAutoResume
+                if (!willAutoResume) {
+                    userIntendedPlaying = false
+                }
                 cancelDualCrossfade()
                 exoPlayer?.pause()
             },
-            onResumeAfterTransientLoss = {
+            onResumeAfterFocusLoss = {
+                pausedForAudioFocus = false
                 if (userIntendedPlaying) {
-                    exoPlayer?.play()
+                    val p = exoPlayer
+                    if (p != null && p.mediaItemCount > 0) {
+                        ensureServiceStarted(promoteForeground = true)
+                        acquireTransitionLocks()
+                        p.play()
+                    }
                 }
             },
         )
@@ -224,6 +236,8 @@ class PlayerController(
     private var isLoadingNewTrack: Boolean = false
     @Volatile
     private var userIntendedPlaying: Boolean = false
+    @Volatile
+    private var pausedForAudioFocus: Boolean = false
     @Volatile
     private var isWaitingForNetworkRecovery: Boolean = false
     private var recoveryTrackIndex: Int = -1
@@ -244,7 +258,37 @@ class PlayerController(
 
     fun shouldStayInForeground(): Boolean {
         val st = _state.value
-        return userIntendedPlaying || st.isPlaying || st.isBuffering || isLoadingNewTrack || isWaitingForNetworkRecovery
+        return userIntendedPlaying ||
+            pausedForAudioFocus ||
+            audioFocusManager.isWaitingToAutoResume ||
+            st.isPlaying ||
+            st.isBuffering ||
+            isLoadingNewTrack ||
+            isWaitingForNetworkRecovery
+    }
+
+    private fun requestFocusForAutoPlay(autoPlay: Boolean): Boolean {
+        if (!autoPlay) {
+            pausedForAudioFocus = false
+            return false
+        }
+        return when (audioFocusManager.requestFocus()) {
+            FocusRequestResult.GRANTED -> {
+                pausedForAudioFocus = false
+                true
+            }
+            FocusRequestResult.DELAYED -> {
+                // Phone call or active interruption: prepare paused and auto-resume once AUDIOFOCUS_GAIN fires!
+                pausedForAudioFocus = true
+                userIntendedPlaying = true
+                false
+            }
+            FocusRequestResult.FAILED -> {
+                pausedForAudioFocus = false
+                userIntendedPlaying = false
+                false
+            }
+        }
     }
 
     private val resumeFile = File(context.filesDir, "resume_session.json")
@@ -380,8 +424,10 @@ class PlayerController(
         val hifi = currentSettings.hifiEnhancer
         val sing = _state.value.singEnabled
         val singLvl = _state.value.singVocalLevel
-        eqProcessor.update(enabled, bandsDb, hifi, sing, singLvl)
-        eqProcessorSecondary.update(enabled, bandsDb, hifi, sing, singLvl)
+        val mono = currentSettings.monoAudio
+        val balance = currentSettings.audioBalance
+        eqProcessor.update(enabled, bandsDb, hifi, sing, singLvl, mono, balance)
+        eqProcessorSecondary.update(enabled, bandsDb, hifi, sing, singLvl, mono, balance)
     }
 
     /** Real-time 0ms EQ preview while user drags sliders (before DataStore commits on release). */
@@ -1014,6 +1060,22 @@ class PlayerController(
                 }
                 if (!currentSettings.offlineMode && nextTrack.localUri == null) {
                     launch { scrobbler.updateNowPlaying(nextTrack, currentSettings) }
+                    if (currentSettings.sponsorBlockEnabled) {
+                        launch(Dispatchers.IO) {
+                            val segs = runCatching { ytm.sponsorBlockSegments(nextTrack.id) }.getOrDefault(emptyList())
+                            if (newGen == playbackGeneration) {
+                                _state.update { cur -> if (cur.currentTrack?.id == nextTrack.id) cur.copy(sponsorSegments = segs) else cur }
+                            }
+                        }
+                    }
+                    if (currentSettings.showSeekbarHeatmap) {
+                        heatmapJob = launch(Dispatchers.IO) {
+                            val hm = runCatching { ytm.heatmap(nextTrack.id) }.getOrNull()
+                            if (newGen == playbackGeneration) {
+                                _state.update { cur -> if (cur.currentTrack?.id == nextTrack.id) cur.copy(heatmap = hm) else cur }
+                            }
+                        }
+                    }
                 }
             }
             val stNow = _state.value
@@ -1294,6 +1356,21 @@ class PlayerController(
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
 
+    init {
+        scope.launch(Dispatchers.IO) {
+            val savedLikes = runCatching { db.listLikedIds() }.getOrDefault(emptySet())
+            if (savedLikes.isNotEmpty()) {
+                _state.update { st -> st.copy(likedIds = st.likedIds + savedLikes) }
+            }
+        }
+    }
+
+    fun mergePersistedLikes(videoIds: Collection<String>) {
+        if (videoIds.isEmpty()) return
+        _state.update { st -> st.copy(likedIds = st.likedIds + videoIds) }
+        scope.launch(Dispatchers.IO) { runCatching { db.mergeLikedIds(videoIds) } }
+    }
+
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
 
@@ -1346,6 +1423,7 @@ class PlayerController(
             lastTickElapsedMs = SystemClock.elapsedRealtime()
             lastTickPlayerPosMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: lastTickPlayerPosMs
             if (isPlaying) {
+                pausedForAudioFocus = false
                 userIntendedPlaying = true
                 bufferingStallStartElapsedMs = 0L
                 cancelNetworkRecovery()
@@ -1362,8 +1440,16 @@ class PlayerController(
             if (!isPlaying) {
                 if (trackHeardMs >= 10_000L) checkpointHistory("paused")
                 saveResumeSnapshot()
-                if (exoPlayer?.playWhenReady == false && !isLoadingNewTrack && !isWaitingForNetworkRecovery) {
+                if (exoPlayer?.playWhenReady == false &&
+                    !pausedForAudioFocus &&
+                    !audioFocusManager.isWaitingToAutoResume &&
+                    !isLoadingNewTrack &&
+                    !isWaitingForNetworkRecovery
+                ) {
                     userIntendedPlaying = false
+                    cancelDualCrossfade()
+                    audioFocusManager.cancelPendingAutoResume()
+                    audioFocusManager.abandonFocus()
                     releaseTransitionLocks()
                 }
             }
@@ -1585,9 +1671,52 @@ class PlayerController(
             awaitingFirstResumePlay = false
             playTrackAt(st.currentIndex.coerceIn(0, st.queue.lastIndex), startAtMs = pendingResumeStartMs.takeIf { it > 0L } ?: _positionMs.value, autoPlay = true)
         } else {
-            userIntendedPlaying = true
-            exoPlayer?.play()
+            playFromExternalControl()
         }
+    }
+
+    /** Routed from MediaSession / Notification / Lockscreen / Bluetooth / Android Auto Play commands. */
+    fun playFromExternalControl() {
+        val st = _state.value
+        if (st.queue.isEmpty()) {
+            resumeFromColdStart()
+            return
+        }
+        if (awaitingFirstResumePlay && st.currentIndex in st.queue.indices) {
+            awaitingFirstResumePlay = false
+            playTrackAt(st.currentIndex, startAtMs = pendingResumeStartMs, autoPlay = true)
+            return
+        }
+        val p = exoPlayer ?: run {
+            if (st.currentIndex in st.queue.indices) {
+                playTrackAt(st.currentIndex, startAtMs = _positionMs.value, autoPlay = true)
+            }
+            return
+        }
+        if (p.mediaItemCount == 0 && st.currentIndex in st.queue.indices) {
+            playTrackAt(st.currentIndex, startAtMs = _positionMs.value, autoPlay = true)
+            return
+        }
+        ensureServiceStarted(promoteForeground = true)
+        val canStart = requestFocusForAutoPlay(true)
+        if (!canStart) return
+        userIntendedPlaying = true
+        acquireTransitionLocks()
+        if (p.playbackState == Player.STATE_ENDED || p.playbackState == Player.STATE_IDLE) {
+            playTrackAt(st.currentIndex, forceReload = true, startAtMs = _positionMs.value, autoPlay = true, fromTrackEnd = true)
+        } else {
+            p.play()
+        }
+    }
+
+    /** Routed from MediaSession / Notification / Lockscreen / Bluetooth / Android Auto Pause commands. */
+    fun pauseFromExternalControl() {
+        pausedForAudioFocus = false
+        userIntendedPlaying = false
+        cancelDualCrossfade()
+        exoPlayer?.pause()
+        audioFocusManager.abandonFocus()
+        releaseTransitionLocks()
     }
 
     private fun saveResumeSnapshot(synchronous: Boolean = false) {
@@ -1627,6 +1756,7 @@ class PlayerController(
         exoPlayer?.skipSilenceEnabled = settings.skipSilence
         secondaryExoPlayer?.skipSilenceEnabled = settings.skipSilence
         audioFocusManager.smoothDuckingEnabled = settings.smoothAudioDucking
+        audioFocusManager.autoResumeAfterMedia = settings.autoResumeAfterMedia
         audioDiskCache.updateQuotaMb(settings.audioCacheLimitMb)
         syncEqProcessors(enabled = settings.eqEnabled, bandsDb = settings.eqBandsDb)
         applyNormalization(_state.value.streamInfo?.loudnessDb)
@@ -1673,9 +1803,12 @@ class PlayerController(
     }
 
     fun ensureServiceStarted(promoteForeground: Boolean = false) {
-        if (promoteForeground) {
+        if (promoteForeground && exoPlayer != null) {
             runCatching {
                 ContextCompat.startForegroundService(context, Intent(context, MusicPlaybackService::class.java))
+            }.onFailure {
+                // Safe fallback on Android 12–15 when started from background/widget before media is ready
+                runCatching { context.startService(Intent(context, MusicPlaybackService::class.java)) }
             }
         }
         if (exoPlayer != null) return
@@ -1707,6 +1840,7 @@ class PlayerController(
         player.skipSilenceEnabled = currentSettings.skipSilence
         secondary?.skipSilenceEnabled = currentSettings.skipSilence
         audioFocusManager.smoothDuckingEnabled = currentSettings.smoothAudioDucking
+        audioFocusManager.autoResumeAfterMedia = currentSettings.autoResumeAfterMedia
         syncEqProcessors()
         applyPlaybackParameters()
         startPositionTicker()
@@ -1849,16 +1983,23 @@ class PlayerController(
     }
 
     fun onStoppedFromNotification() {
+        pausedForAudioFocus = false
         userIntendedPlaying = false
+        cancelDualCrossfade()
         cancelNetworkRecovery()
         clearPrequeuedNextInExo()
         playJob?.cancel()
         pendingSkipJob?.cancel()
         isLoadingNewTrack = false
+        audioFocusManager.abandonFocus()
         releaseTransitionLocks()
         flushHistory("quit", synchronous = true)
         saveResumeSnapshot(synchronous = true)
         discordRpc.updatePresence(null)
+        // Release MediaController binding so MusicPlaybackService.stopSelf() actually destroys the service cleanly!
+        serviceConnectJob?.cancel()
+        controller?.let { runCatching { it.release() } }
+        controller = null
         _state.update { it.copy(isPlaying = false, isBuffering = false, isWaitingForNetwork = false) }
     }
 
@@ -1880,6 +2021,9 @@ class PlayerController(
             if (st.queue.isEmpty()) st.copy(queue = listOf(track))
             else st.copy(queue = st.queue + track)
         }
+        clearPrequeuedNextInExo()
+        scheduleNextTrackPrefetch()
+        saveResumeSnapshot()
         _events.tryEmit("Ditambahkan ke antrean: ${track.title}" to false)
     }
 
@@ -1952,6 +2096,7 @@ class PlayerController(
     }
 
     fun togglePlayPause() {
+        if (!isApplyingJamSync && jamGuestCommandSender?.invoke("toggle", null, null) == true) return
         val st = _state.value
         if (st.queue.isEmpty()) {
             resumeFromColdStart()
@@ -1959,12 +2104,14 @@ class PlayerController(
         }
         // Allow user to pause/cancel cleanly even while stuck loading or recovering over weak car signal!
         if (isLoadingNewTrack || isWaitingForNetworkRecovery) {
+            pausedForAudioFocus = false
             userIntendedPlaying = false
             isLoadingNewTrack = false
             playJob?.cancel()
             pendingSkipJob?.cancel()
             cancelNetworkRecovery()
             exoPlayer?.playWhenReady = false
+            audioFocusManager.abandonFocus()
             releaseTransitionLocks()
             _state.update { it.copy(isPlaying = false, isBuffering = false, isWaitingForNetwork = false, error = null) }
             return
@@ -1985,6 +2132,7 @@ class PlayerController(
             return
         }
         if (p.isPlaying || p.playWhenReady) {
+            pausedForAudioFocus = false
             userIntendedPlaying = false
             cancelDualCrossfade()
             p.pause()
@@ -1992,7 +2140,13 @@ class PlayerController(
             releaseTransitionLocks()
         } else {
             ensureServiceStarted(promoteForeground = true)
-            audioFocusManager.requestFocus()
+            val canStart = requestFocusForAutoPlay(true)
+            if (!canStart) {
+                if (pausedForAudioFocus) {
+                    _events.tryEmit("Akan diputar otomatis setelah panggilan selesai" to false)
+                }
+                return
+            }
             userIntendedPlaying = true
             acquireTransitionLocks()
             if (p.playbackState == Player.STATE_ENDED || p.playbackState == Player.STATE_IDLE) {
@@ -2001,7 +2155,6 @@ class PlayerController(
                 p.play()
             }
         }
-        if (!isApplyingJamSync) jamGuestCommandSender?.invoke("toggle", null, null)
     }
 
     fun seekTo(positionMs: Long) {
@@ -2529,6 +2682,7 @@ class PlayerController(
             val set = if (nowLiked) st.likedIds + track.id else st.likedIds - track.id
             st.copy(likedIds = set)
         }
+        scope.launch(Dispatchers.IO) { runCatching { db.setTrackLiked(track.id, nowLiked) } }
         pushWidgetSnapshot(immediate = true)
         _events.tryEmit((if (nowLiked) "Ditambahkan ke Favorit" else "Dihapus dari Favorit") to false)
         if (track.localUri == null) {
@@ -2658,11 +2812,11 @@ class PlayerController(
                     val source = buildAudioMediaSource(track, resolved = null, offlinePath = null, localUri = track.localUri)
                     isLoadingNewTrack = false
                     cancelNetworkRecovery()
-                    if (autoPlay) audioFocusManager.requestFocus()
+                    val shouldStart = requestFocusForAutoPlay(autoPlay)
                     player.setMediaSource(source)
                     if (startAtMs > 0) player.seekTo(startAtMs)
                     player.prepare()
-                    player.playWhenReady = autoPlay
+                    player.playWhenReady = shouldStart
                     applyNormalization(null)
                     applyPlaybackParameters()
                     val info = ResolvedStream(
@@ -2699,11 +2853,11 @@ class PlayerController(
                     val source = buildAudioMediaSource(track, resolved = null, offlinePath = offline.audioPath, localUri = null)
                     isLoadingNewTrack = false
                     cancelNetworkRecovery()
-                    if (autoPlay) audioFocusManager.requestFocus()
+                    val shouldStart = requestFocusForAutoPlay(autoPlay)
                     player.setMediaSource(source)
                     if (startAtMs > 0) player.seekTo(startAtMs)
                     player.prepare()
-                    player.playWhenReady = autoPlay
+                    player.playWhenReady = shouldStart
                     applyNormalization(null)
                     applyPlaybackParameters()
 
@@ -2754,11 +2908,11 @@ class PlayerController(
                         val source = buildAudioMediaSource(track = track, resolved = null, offlinePath = null, localUri = null, forceCacheKeyOnly = true)
                         isLoadingNewTrack = false
                         cancelNetworkRecovery()
-                        if (autoPlay) audioFocusManager.requestFocus()
+                        val shouldStart = requestFocusForAutoPlay(autoPlay)
                         player.setMediaSource(source)
                         if (startAtMs > 0) player.seekTo(startAtMs)
                         player.prepare()
-                        player.playWhenReady = autoPlay
+                        player.playWhenReady = shouldStart
                         applyNormalization(null)
                         applyPlaybackParameters()
                         val info = ResolvedStream(
@@ -2914,11 +3068,11 @@ class PlayerController(
                 if (gen != playbackGeneration) return@launch
                 isLoadingNewTrack = false
                 cancelNetworkRecovery()
-                if (autoPlay) audioFocusManager.requestFocus()
+                val shouldStart = requestFocusForAutoPlay(autoPlay)
                 player.setMediaSource(source)
                 if (startAtMs > 0) player.seekTo(startAtMs)
                 player.prepare()
-                player.playWhenReady = autoPlay
+                player.playWhenReady = shouldStart
                 applyNormalization(resolved.loudnessDb)
                 applyPlaybackParameters()
 

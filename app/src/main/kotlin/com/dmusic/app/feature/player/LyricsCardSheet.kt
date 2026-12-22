@@ -114,6 +114,7 @@ fun LyricsCardDialog(
     track: Track,
     lines: List<LyricLine>,
     activePositionMs: Long,
+    isSynced: Boolean = true,
     onMessage: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -122,8 +123,12 @@ fun LyricsCardDialog(
     val scope = rememberCoroutineScope()
 
     val selectableLines = remember(track.id, lines) { lines.filter { !it.isInstrumental && it.text.isNotBlank() } }
-    val initialSelected = remember(track.id, selectableLines) {
-        val activeIdx = selectableLines.indexOfLast { it.startMs <= activePositionMs }.coerceAtLeast(0)
+    val initialSelected = remember(track.id, selectableLines, isSynced) {
+        val activeIdx = if (isSynced) {
+            selectableLines.indexOfLast { it.startMs <= activePositionMs }.coerceAtLeast(0)
+        } else {
+            0
+        }
         buildList {
             if (activeIdx in selectableLines.indices) add(activeIdx)
             if (activeIdx + 1 in selectableLines.indices) add(activeIdx + 1)

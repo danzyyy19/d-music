@@ -157,6 +157,25 @@ enum class WidgetCornerStyle(val label: String, val radiusDp: Int) {
     Crisp("Tegas", 12),
 }
 
+enum class DynamicIslandStyle(val label: String, val subtitle: String) {
+    Lyrics("Lirik", "Sampul, lirik sinkron & gelombang"),
+    Minimal("Ringkas", "Gaya iPhone murni tanpa teks"),
+    TrackInfo("Judul", "Sampul, judul lagu & gelombang"),
+}
+
+enum class DynamicIslandSurface(val label: String) {
+    OledBlack("OLED"),
+    FrostedDark("Kaca"),
+    AlbumAdaptive("Sampul"),
+    FrostedLight("Terang"),
+}
+
+enum class DynamicIslandSize(val label: String, val widthFactor: Float) {
+    Compact("Kecil", 0.88f),
+    Medium("Sedang", 1.0f),
+    Wide("Lebar", 1.14f),
+}
+
 data class UserSettings(
     val themeId: String = "aeri",
     val appearanceMode: ThemeAppearanceMode = ThemeAppearanceMode.System,
@@ -200,8 +219,16 @@ data class UserSettings(
     val lockscreenLyricMode: LockscreenLyricMode = LockscreenLyricMode.SingleLine,
     val lockscreenShowRomanization: Boolean = false,
     val lockscreenShowTranslation: Boolean = true,
-    // Dynamic Island floating lyrics overlay
+    // Dynamic Island floating lyrics overlay (iPhone-style fluid & customizable)
     val dynamicIslandLyricsEnabled: Boolean = false,
+    val dynamicIslandStyle: DynamicIslandStyle = DynamicIslandStyle.Lyrics,
+    val dynamicIslandSurface: DynamicIslandSurface = DynamicIslandSurface.OledBlack,
+    val dynamicIslandSize: DynamicIslandSize = DynamicIslandSize.Medium,
+    val dynamicIslandShowWaveform: Boolean = true,
+    val dynamicIslandHideInApp: Boolean = true,
+    val dynamicIslandHideWhenPaused: Boolean = true,
+    val dynamicIslandOffsetX: Int = 0,
+    val dynamicIslandOffsetY: Int = 6,
     // Playback & DSP
     val highQualityPremium: Boolean = true,
     val volumeNormalization: Boolean = true,
@@ -213,10 +240,13 @@ data class UserSettings(
     val eqEnabled: Boolean = false,
     val eqPresetName: String = "Flat",
     val eqBandsDb: List<Float> = List(10) { 0f },
+    val monoAudio: Boolean = false,
+    val audioBalance: Float = 0f, // -1f Left .. 0f Center .. +1f Right
     val btAutoEqEnabled: Boolean = true,
     val btDeviceEqProfilesJson: String = "{}",
     val crossfadeSec: Int = 0,
     val smoothAudioDucking: Boolean = true,
+    val autoResumeAfterMedia: Boolean = true,
     val audioCacheLimitMb: Int = 250, // 0 = Off, 100..2048 MB SimpleCache LRU quota
     // Network & Proxy
     val proxyMode: ProxyMode = ProxyMode.System,
@@ -295,6 +325,14 @@ class AppPreferences(private val context: Context) {
         val LOCKSCREEN_ROMAN = booleanPreferencesKey("lockscreen_roman")
         val LOCKSCREEN_TRANS = booleanPreferencesKey("lockscreen_trans")
         val DYNAMIC_ISLAND_LYRICS = booleanPreferencesKey("dynamic_island_lyrics")
+        val DYNAMIC_ISLAND_STYLE = stringPreferencesKey("dynamic_island_style")
+        val DYNAMIC_ISLAND_SURFACE = stringPreferencesKey("dynamic_island_surface")
+        val DYNAMIC_ISLAND_SIZE = stringPreferencesKey("dynamic_island_size")
+        val DYNAMIC_ISLAND_WAVEFORM = booleanPreferencesKey("dynamic_island_waveform")
+        val DYNAMIC_ISLAND_HIDE_IN_APP = booleanPreferencesKey("dynamic_island_hide_in_app")
+        val DYNAMIC_ISLAND_HIDE_PAUSED = booleanPreferencesKey("dynamic_island_hide_paused")
+        val DYNAMIC_ISLAND_OFFSET_X = intPreferencesKey("dynamic_island_offset_x")
+        val DYNAMIC_ISLAND_OFFSET_Y = intPreferencesKey("dynamic_island_offset_y")
         val HQ_PREMIUM = booleanPreferencesKey("hq_premium")
         val NORMALIZATION = booleanPreferencesKey("normalization")
         val SKIP_SILENCE = booleanPreferencesKey("skip_silence")
@@ -305,10 +343,13 @@ class AppPreferences(private val context: Context) {
         val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
         val EQ_PRESET = stringPreferencesKey("eq_preset")
         val EQ_BANDS = stringPreferencesKey("eq_bands")
+        val MONO_AUDIO = booleanPreferencesKey("mono_audio")
+        val AUDIO_BALANCE_PCT = intPreferencesKey("audio_balance_pct")
         val BT_AUTO_EQ = booleanPreferencesKey("bt_auto_eq")
         val BT_EQ_PROFILES = stringPreferencesKey("bt_eq_profiles_json")
         val CROSSFADE_SEC = intPreferencesKey("crossfade_sec")
         val SMOOTH_AUDIO_DUCKING = booleanPreferencesKey("smooth_audio_ducking")
+        val AUTO_RESUME_AFTER_MEDIA = booleanPreferencesKey("auto_resume_after_media")
         val AUDIO_CACHE_LIMIT_MB = intPreferencesKey("audio_cache_limit_mb")
         val PROXY_MODE = stringPreferencesKey("proxy_mode")
         val PROXY_CUSTOM_URL = stringPreferencesKey("proxy_custom_url")
@@ -397,6 +438,17 @@ class AppPreferences(private val context: Context) {
             lockscreenShowRomanization = p[Keys.LOCKSCREEN_ROMAN] ?: false,
             lockscreenShowTranslation = p[Keys.LOCKSCREEN_TRANS] ?: true,
             dynamicIslandLyricsEnabled = p[Keys.DYNAMIC_ISLAND_LYRICS] ?: false,
+            dynamicIslandStyle = DynamicIslandStyle.entries.firstOrNull { it.name == p[Keys.DYNAMIC_ISLAND_STYLE] }
+                ?: DynamicIslandStyle.Lyrics,
+            dynamicIslandSurface = DynamicIslandSurface.entries.firstOrNull { it.name == p[Keys.DYNAMIC_ISLAND_SURFACE] }
+                ?: DynamicIslandSurface.OledBlack,
+            dynamicIslandSize = DynamicIslandSize.entries.firstOrNull { it.name == p[Keys.DYNAMIC_ISLAND_SIZE] }
+                ?: DynamicIslandSize.Medium,
+            dynamicIslandShowWaveform = p[Keys.DYNAMIC_ISLAND_WAVEFORM] ?: true,
+            dynamicIslandHideInApp = p[Keys.DYNAMIC_ISLAND_HIDE_IN_APP] ?: true,
+            dynamicIslandHideWhenPaused = p[Keys.DYNAMIC_ISLAND_HIDE_PAUSED] ?: true,
+            dynamicIslandOffsetX = (p[Keys.DYNAMIC_ISLAND_OFFSET_X] ?: 0).coerceIn(-120, 120),
+            dynamicIslandOffsetY = (p[Keys.DYNAMIC_ISLAND_OFFSET_Y] ?: 6).coerceIn(0, 160),
             highQualityPremium = p[Keys.HQ_PREMIUM] ?: true,
             volumeNormalization = p[Keys.NORMALIZATION] ?: true,
             skipSilence = p[Keys.SKIP_SILENCE] ?: false,
@@ -407,10 +459,13 @@ class AppPreferences(private val context: Context) {
             eqEnabled = p[Keys.EQ_ENABLED] ?: false,
             eqPresetName = p[Keys.EQ_PRESET] ?: "Flat",
             eqBandsDb = bands,
+            monoAudio = p[Keys.MONO_AUDIO] ?: false,
+            audioBalance = ((p[Keys.AUDIO_BALANCE_PCT] ?: 0).coerceIn(-100, 100)) / 100f,
             btAutoEqEnabled = p[Keys.BT_AUTO_EQ] ?: true,
             btDeviceEqProfilesJson = p[Keys.BT_EQ_PROFILES]?.takeIf { it.isNotBlank() } ?: "{}",
             crossfadeSec = (p[Keys.CROSSFADE_SEC] ?: 0).coerceIn(0, 12),
             smoothAudioDucking = p[Keys.SMOOTH_AUDIO_DUCKING] ?: true,
+            autoResumeAfterMedia = p[Keys.AUTO_RESUME_AFTER_MEDIA] ?: true,
             audioCacheLimitMb = (p[Keys.AUDIO_CACHE_LIMIT_MB] ?: 250).coerceIn(0, 2048),
             proxyMode = ProxyMode.entries.firstOrNull { it.name == p[Keys.PROXY_MODE] } ?: ProxyMode.System,
             proxyCustomUrl = p[Keys.PROXY_CUSTOM_URL] ?: "",
@@ -550,6 +605,14 @@ class AppPreferences(private val context: Context) {
         p[Keys.LOCKSCREEN_ROMAN] = s.lockscreenShowRomanization
         p[Keys.LOCKSCREEN_TRANS] = s.lockscreenShowTranslation
         p[Keys.DYNAMIC_ISLAND_LYRICS] = s.dynamicIslandLyricsEnabled
+        p[Keys.DYNAMIC_ISLAND_STYLE] = s.dynamicIslandStyle.name
+        p[Keys.DYNAMIC_ISLAND_SURFACE] = s.dynamicIslandSurface.name
+        p[Keys.DYNAMIC_ISLAND_SIZE] = s.dynamicIslandSize.name
+        p[Keys.DYNAMIC_ISLAND_WAVEFORM] = s.dynamicIslandShowWaveform
+        p[Keys.DYNAMIC_ISLAND_HIDE_IN_APP] = s.dynamicIslandHideInApp
+        p[Keys.DYNAMIC_ISLAND_HIDE_PAUSED] = s.dynamicIslandHideWhenPaused
+        p[Keys.DYNAMIC_ISLAND_OFFSET_X] = s.dynamicIslandOffsetX.coerceIn(-120, 120)
+        p[Keys.DYNAMIC_ISLAND_OFFSET_Y] = s.dynamicIslandOffsetY.coerceIn(0, 160)
         p[Keys.HQ_PREMIUM] = s.highQualityPremium
         p[Keys.NORMALIZATION] = s.volumeNormalization
         p[Keys.SKIP_SILENCE] = s.skipSilence
@@ -559,10 +622,13 @@ class AppPreferences(private val context: Context) {
         p[Keys.EQ_ENABLED] = s.eqEnabled
         p[Keys.EQ_PRESET] = s.eqPresetName
         p[Keys.EQ_BANDS] = serializeEqBands(s.eqBandsDb)
+        p[Keys.MONO_AUDIO] = s.monoAudio
+        p[Keys.AUDIO_BALANCE_PCT] = (s.audioBalance * 100f).toInt().coerceIn(-100, 100)
         p[Keys.BT_AUTO_EQ] = s.btAutoEqEnabled
         p[Keys.BT_EQ_PROFILES] = s.btDeviceEqProfilesJson.ifBlank { "{}" }
         p[Keys.CROSSFADE_SEC] = s.crossfadeSec.coerceIn(0, 12)
         p[Keys.SMOOTH_AUDIO_DUCKING] = s.smoothAudioDucking
+        p[Keys.AUTO_RESUME_AFTER_MEDIA] = s.autoResumeAfterMedia
         p[Keys.AUDIO_CACHE_LIMIT_MB] = s.audioCacheLimitMb.coerceIn(0, 2048)
         p[Keys.NOTIF_ART_STYLE] = s.notifArtStyle.name
         p[Keys.NOTIF_ACTION_LEFT] = s.notifActionLeft.name
@@ -605,6 +671,21 @@ class AppPreferences(private val context: Context) {
     }
     suspend fun setCrossfadeSec(sec: Int) = context.danzyDataStore.edit { it[Keys.CROSSFADE_SEC] = sec.coerceIn(0, 12) }
     suspend fun setSmoothAudioDucking(on: Boolean) = context.danzyDataStore.edit { it[Keys.SMOOTH_AUDIO_DUCKING] = on }
+    suspend fun setAutoResumeAfterMedia(on: Boolean) = context.danzyDataStore.edit { it[Keys.AUTO_RESUME_AFTER_MEDIA] = on }
+    suspend fun setMonoAudio(on: Boolean) = context.danzyDataStore.edit { it[Keys.MONO_AUDIO] = on }
+    suspend fun setAudioBalance(balance: Float) = context.danzyDataStore.edit {
+        it[Keys.AUDIO_BALANCE_PCT] = (balance.coerceIn(-1f, 1f) * 100f).toInt()
+    }
+    suspend fun setDynamicIslandStyle(style: DynamicIslandStyle) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_STYLE] = style.name }
+    suspend fun setDynamicIslandSurface(surface: DynamicIslandSurface) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_SURFACE] = surface.name }
+    suspend fun setDynamicIslandSize(size: DynamicIslandSize) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_SIZE] = size.name }
+    suspend fun setDynamicIslandShowWaveform(on: Boolean) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_WAVEFORM] = on }
+    suspend fun setDynamicIslandHideInApp(on: Boolean) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_HIDE_IN_APP] = on }
+    suspend fun setDynamicIslandHideWhenPaused(on: Boolean) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_HIDE_PAUSED] = on }
+    suspend fun setDynamicIslandOffset(offsetX: Int, offsetY: Int) = context.danzyDataStore.edit {
+        it[Keys.DYNAMIC_ISLAND_OFFSET_X] = offsetX.coerceIn(-120, 120)
+        it[Keys.DYNAMIC_ISLAND_OFFSET_Y] = offsetY.coerceIn(0, 160)
+    }
     suspend fun setAudioCacheLimitMb(mb: Int) = context.danzyDataStore.edit { it[Keys.AUDIO_CACHE_LIMIT_MB] = mb.coerceIn(0, 2048) }
     suspend fun setDownloadOpus(on: Boolean) = context.danzyDataStore.edit { it[Keys.DOWNLOAD_OPUS] = on }
     suspend fun setDownloadFolder(uri: String, label: String) = context.danzyDataStore.edit {

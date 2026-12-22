@@ -368,6 +368,9 @@ fun WaveSeekbar(
     var dragging by remember { mutableStateOf(false) }
     var dragFrac by remember { mutableFloatStateOf(progress) }
     val shown = (if (dragging) dragFrac else progress).coerceIn(0f, 1f)
+    val onSeekPreviewState = androidx.compose.runtime.rememberUpdatedState(onSeekPreview)
+    val onSeekCommitState = androidx.compose.runtime.rememberUpdatedState(onSeekCommit)
+    val onSeekCancelState = androidx.compose.runtime.rememberUpdatedState(onSeekCancel)
 
     val waveAmp by animateFloatAsState(
         targetValue = if (isPlaying && style == SeekbarWaveStyle.Squiggly) 1f else 0f,
@@ -398,7 +401,7 @@ fun WaveSeekbar(
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    onSeekCommit(frac)
+                    onSeekCommitState.value(frac)
                 }
             }
             .pointerInput(Unit) {
@@ -406,20 +409,20 @@ fun WaveSeekbar(
                     onDragStart = { offset ->
                         dragging = true
                         dragFrac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        onSeekPreview(dragFrac)
+                        onSeekPreviewState.value(dragFrac)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         dragFrac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        onSeekPreview(dragFrac)
+                        onSeekPreviewState.value(dragFrac)
                     },
                     onDragEnd = {
                         dragging = false
-                        onSeekCommit(dragFrac)
+                        onSeekCommitState.value(dragFrac)
                     },
                     onDragCancel = {
                         dragging = false
-                        onSeekCancel()
+                        onSeekCancelState.value()
                     },
                 )
             },

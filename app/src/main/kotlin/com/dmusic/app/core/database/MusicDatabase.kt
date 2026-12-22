@@ -284,6 +284,14 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_melody_video ON melody_fingerprints(video_id)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS liked_tracks (
+                video_id TEXT PRIMARY KEY,
+                liked_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -301,6 +309,58 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
                     """.trimIndent()
                 )
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ Persistent Favorites (Likes)
+
+    @Synchronized
+    fun listLikedIds(): Set<String> {
+        val out = LinkedHashSet<String>()
+        readableDatabase.rawQuery(
+            "SELECT video_id FROM liked_tracks ORDER BY liked_at_ms DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                if (!id.isNullOrBlank()) out.add(id)
+            }
+        }
+        return out
+    }
+
+    @Synchronized
+    fun setTrackLiked(videoId: String, liked: Boolean) {
+        if (videoId.isBlank()) return
+        if (liked) {
+            val cv = ContentValues().apply {
+                put("video_id", videoId)
+                put("liked_at_ms", System.currentTimeMillis())
+            }
+            writableDatabase.insertWithOnConflict("liked_tracks", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        } else {
+            writableDatabase.delete("liked_tracks", "video_id = ?", arrayOf(videoId))
+        }
+    }
+
+    @Synchronized
+    fun mergeLikedIds(videoIds: Collection<String>) {
+        if (videoIds.isEmpty()) return
+        val now = System.currentTimeMillis()
+        writableDatabase.beginTransaction()
+        try {
+            videoIds.forEach { id ->
+                if (id.isNotBlank()) {
+                    val cv = ContentValues().apply {
+                        put("video_id", id)
+                        put("liked_at_ms", now)
+                    }
+                    writableDatabase.insertWithOnConflict("liked_tracks", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+                }
+            }
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
         }
     }
 
@@ -1261,7 +1321,7 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
 
     companion object {
         private const val DB_NAME = "danzy_music.db"
-        private const val DB_VERSION = 6
+        private const val DB_VERSION = 7
         private const val BACKUP_FILE_NAME = "dmusic_history_backup.json"
 
         private val MONTH_NAMES_ID = arrayOf(

@@ -83,6 +83,8 @@ import com.dmusic.app.core.designsystem.AppTheme
 import com.dmusic.app.core.designsystem.LocalAppVisuals
 import com.dmusic.app.core.designsystem.rememberAlbumColors
 import com.dmusic.app.core.model.LyricLine
+import com.dmusic.app.core.model.LyricSync
+import com.dmusic.app.core.player.AppForegroundTracker
 import com.dmusic.app.core.vault.LockscreenClockStyle
 import com.dmusic.app.core.vault.LockscreenLyricMode
 import com.dmusic.app.core.vault.LockscreenStyle
@@ -174,7 +176,18 @@ class LockScreenActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        AppForegroundTracker.isLockscreenVisible = true
+    }
+
+    override fun onPause() {
+        AppForegroundTracker.isLockscreenVisible = false
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        AppForegroundTracker.isLockscreenVisible = false
         unlockReceiver?.let { runCatching { unregisterReceiver(it) } }
         unlockReceiver = null
         super.onDestroy()
@@ -225,12 +238,13 @@ private fun LockScreenPlayerContent(
         SimpleDateFormat("EEEE, d MMMM", loc).format(Date(nowMs))
     }
 
-    // Active synced lyric index calculation (respects song lyric offset)
+    // Active synced lyric index calculation (respects song lyric offset; never freezes on last line for plain lyrics)
     val lyricData = playback.activeLyrics
     val effectiveOffset = playback.songLyricOffsetMs ?: settings.lyricOffsetMs
     val lyricPosMs = (positionMs + effectiveOffset - if (playback.videoMode) playback.videoOffsetMs else 0L).coerceAtLeast(0L)
     val activeLyricIdx = remember(lyricData, lyricPosMs / 120L) {
-        val lines = lyricData?.lines.orEmpty()
+        if (lyricData == null || lyricData.sync == LyricSync.None) return@remember -1
+        val lines = lyricData.lines
         if (lines.isEmpty()) -1
         else lines.indexOfLast { !it.isInstrumental && it.startMs <= lyricPosMs }.coerceAtLeast(-1)
     }

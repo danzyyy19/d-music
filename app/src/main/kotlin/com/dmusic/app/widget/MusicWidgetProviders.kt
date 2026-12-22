@@ -24,19 +24,28 @@ import kotlinx.coroutines.launch
 
 class DMusicCardWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        MusicWidgetUpdater.requestUpdate(context, immediate = true)
+        val pendingResult = goAsync()
+        MusicWidgetUpdater.requestUpdate(context, immediate = true) {
+            runCatching { pendingResult.finish() }
+        }
     }
 }
 
 class DMusicCompactWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        MusicWidgetUpdater.requestUpdate(context, immediate = true)
+        val pendingResult = goAsync()
+        MusicWidgetUpdater.requestUpdate(context, immediate = true) {
+            runCatching { pendingResult.finish() }
+        }
     }
 }
 
 class DMusicVinylWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        MusicWidgetUpdater.requestUpdate(context, immediate = true)
+        val pendingResult = goAsync()
+        MusicWidgetUpdater.requestUpdate(context, immediate = true) {
+            runCatching { pendingResult.finish() }
+        }
     }
 }
 
@@ -107,7 +116,12 @@ object MusicWidgetUpdater {
         )
     }
 
-    fun requestUpdate(context: Context, snapshot: WidgetSnapshot? = null, immediate: Boolean = false) {
+    fun requestUpdate(
+        context: Context,
+        snapshot: WidgetSnapshot? = null,
+        immediate: Boolean = false,
+        onFinished: (() -> Unit)? = null,
+    ) {
         val appCtx = context.applicationContext
         if (snapshot != null) {
             saveSnapshot(appCtx, snapshot)
@@ -116,33 +130,45 @@ object MusicWidgetUpdater {
         val cardIds = mgr.getAppWidgetIds(ComponentName(appCtx, DMusicCardWidgetProvider::class.java))
         val compactIds = mgr.getAppWidgetIds(ComponentName(appCtx, DMusicCompactWidgetProvider::class.java))
         val vinylIds = mgr.getAppWidgetIds(ComponentName(appCtx, DMusicVinylWidgetProvider::class.java))
-        if (cardIds.isEmpty() && compactIds.isEmpty() && vinylIds.isEmpty()) return
+        if (cardIds.isEmpty() && compactIds.isEmpty() && vinylIds.isEmpty()) {
+            onFinished?.invoke()
+            return
+        }
 
-        updateJob?.cancel()
-        updateJob = scope.launch {
-            if (!immediate) delay(120L)
-            val snap = snapshot ?: loadSnapshot(appCtx)
-            val app = appCtx as? MusicApplication
-            val settings = runCatching { app?.container?.preferences?.settings?.first() }.getOrNull() ?: UserSettings()
-            val artBmp = MusicWidgetRenderer.loadAlbumBitmap(appCtx, snap.thumbUrl)
+        if (onFinished == null) {
+            updateJob?.cancel()
+        }
+        val job = scope.launch {
+            try {
+                if (!immediate) delay(120L)
+                val snap = snapshot ?: loadSnapshot(appCtx)
+                val app = appCtx as? MusicApplication
+                val settings = runCatching { app?.container?.preferences?.settings?.first() }.getOrNull() ?: UserSettings()
+                val artBmp = MusicWidgetRenderer.loadAlbumBitmap(appCtx, snap.thumbUrl)
 
-            if (cardIds.isNotEmpty()) {
-                val cardStyle = when (settings.widgetStylePreset) {
-                    WidgetStylePreset.PosterFull -> WidgetStylePreset.PosterFull
-                    WidgetStylePreset.VinylTurntable -> WidgetStylePreset.VinylTurntable
-                    else -> WidgetStylePreset.EditorialCard
+                if (cardIds.isNotEmpty()) {
+                    val cardStyle = when (settings.widgetStylePreset) {
+                        WidgetStylePreset.PosterFull -> WidgetStylePreset.PosterFull
+                        WidgetStylePreset.VinylTurntable -> WidgetStylePreset.VinylTurntable
+                        else -> WidgetStylePreset.EditorialCard
+                    }
+                    val views = buildCardViews(appCtx, snap, settings, artBmp, cardStyle)
+                    cardIds.forEach { id -> runCatching { mgr.updateAppWidget(id, views) } }
                 }
-                val views = buildCardViews(appCtx, snap, settings, artBmp, cardStyle)
-                cardIds.forEach { id -> runCatching { mgr.updateAppWidget(id, views) } }
+                if (compactIds.isNotEmpty()) {
+                    val views = buildCompactViews(appCtx, snap, settings, artBmp)
+                    compactIds.forEach { id -> runCatching { mgr.updateAppWidget(id, views) } }
+                }
+                if (vinylIds.isNotEmpty()) {
+                    val views = buildVinylViews(appCtx, snap, settings, artBmp)
+                    vinylIds.forEach { id -> runCatching { mgr.updateAppWidget(id, views) } }
+                }
+            } finally {
+                onFinished?.invoke()
             }
-            if (compactIds.isNotEmpty()) {
-                val views = buildCompactViews(appCtx, snap, settings, artBmp)
-                compactIds.forEach { id -> runCatching { mgr.updateAppWidget(id, views) } }
-            }
-            if (vinylIds.isNotEmpty()) {
-                val views = buildVinylViews(appCtx, snap, settings, artBmp)
-                vinylIds.forEach { id -> runCatching { mgr.updateAppWidget(id, views) } }
-            }
+        }
+        if (onFinished == null) {
+            updateJob = job
         }
     }
 

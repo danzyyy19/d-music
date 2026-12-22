@@ -13,10 +13,13 @@ import coil3.SingletonImageLoader
 import com.dmusic.app.core.network.NetworkFactory
 import com.dmusic.app.core.network.NetworkMonitor
 import com.dmusic.app.core.player.AudioDiskCacheManager
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
 import okhttp3.OkHttpClient
@@ -65,6 +68,7 @@ class AppHealthManager(
     private val networkMonitor: NetworkMonitor,
 ) {
     private val appCtx = context.applicationContext
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _snapshot = MutableStateFlow(AppHealthSnapshot())
     val snapshot: StateFlow<AppHealthSnapshot> = _snapshot.asStateFlow()
 
@@ -127,26 +131,33 @@ class AppHealthManager(
 
     /**
      * Called automatically by `MusicApplication.onTrimMemory` / `onLowMemory` when Android signals memory pressure.
+     * On routine app switches (`TRIM_MEMORY_UI_HIDDEN`), only trims in-memory image cache (keeps warm HTTP sockets!).
+     * On real memory pressure, evicts sockets and cleans temp files off the Main thread.
      */
     @Suppress("DEPRECATION")
     fun onTrimMemory(level: Int) {
+        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            runCatching { SingletonImageLoader.get(appCtx).memoryCache?.clear() }
+            return
+        }
         val critical = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
         if (!critical) return
 
         runCatching {
             SingletonImageLoader.get(appCtx).memoryCache?.clear()
         }
-        httpClients.forEach { client ->
-            runCatching { client.connectionPool.evictAll() }
+        ioScope.launch {
+            httpClients.forEach { client ->
+                runCatching { client.connectionPool.evictAll() }
+            }
+            val prunedDns = NetworkFactory.sharedDns.pruneExpired()
+            val freedTemp = purgeStaleTempFiles()
+            autoRecoveryCount++
+            lastRecoveryTimeMs = System.currentTimeMillis()
+            lastRecoveryNote = "Auto-trim memori (level $level) · DNS -$prunedDns · Temp -${formatBytes(freedTemp)}"
+            runCatching { Log.i(TAG, lastRecoveryNote) }
         }
-        val prunedDns = NetworkFactory.sharedDns.pruneExpired()
-        val freedTemp = purgeStaleTempFiles()
-        autoRecoveryCount++
-        lastRecoveryTimeMs = System.currentTimeMillis()
-        lastRecoveryNote = "Auto-trim memori (level $level) · DNS -$prunedDns · Temp -${formatBytes(freedTemp)}"
-        runCatching { Log.i(TAG, lastRecoveryNote) }
     }
 
     suspend fun clearAudioCache(): Long = withContext(Dispatchers.IO) {
@@ -161,9 +172,9 @@ class AppHealthManager(
         runCatching {
             val loader = SingletonImageLoader.get(appCtx)
             loader.memoryCache?.clear()
+            // Always use Coil's own diskCache.clear() so we never corrupt its open DiskLruCache journal!
             loader.diskCache?.clear()
         }
-        if (dir.exists()) runCatching { dir.deleteRecursively() }
         refreshSnapshot()
         before
     }

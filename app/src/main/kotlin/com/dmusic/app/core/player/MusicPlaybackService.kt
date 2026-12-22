@@ -184,6 +184,15 @@ class MusicPlaybackService : MediaLibraryService() {
             override fun hasNextMediaItem(): Boolean = true
             override fun hasPreviousMediaItem(): Boolean = true
 
+            // Route external Play/Pause (Notification, Bluetooth, Lockscreen, Android Auto) through PlayerController
+            // so SmoothAudioFocusManager and call/video auto-resume ALWAYS stay 100% synchronized!
+            override fun play() = controller.playFromExternalControl()
+            override fun pause() = controller.pauseFromExternalControl()
+            override fun setPlayWhenReady(playWhenReady: Boolean) {
+                if (playWhenReady) controller.playFromExternalControl()
+                else controller.pauseFromExternalControl()
+            }
+
             override fun seekToNext() = controller.skipNext()
             override fun seekToNextMediaItem() = controller.skipNext()
             override fun seekToPrevious() = controller.skipPrevious()
@@ -446,45 +455,77 @@ class MusicPlaybackService : MediaLibraryService() {
             },
         )
 
-        // Track Lockscreen Player preference and global lyric offset
+        // Hydrate ALL user settings directly in Service so headless cold starts (Widget / Bluetooth / Android Auto)
+        // immediately honor EQ, crossfade, audio cache quota, proxy, offline mode, and audio focus preferences!
         serviceScope.launch {
-            preferences.settings
-                .map { it.lockscreenEnabled to it.lyricOffsetMs }
-                .distinctUntilChanged()
-                .collect { (enabled, offsetMs) ->
-                    lockscreenEnabledFlag = enabled
-                    globalLyricOffsetMs = offsetMs
-                }
+            preferences.settings.collect { s ->
+                lockscreenEnabledFlag = s.lockscreenEnabled
+                globalLyricOffsetMs = s.lyricOffsetMs
+                app.container.proxyController.update(s.proxyMode, s.proxyCustomUrl)
+                controller.updateSettings(s)
+                app.container.discordRpc.updateSettings(s)
+            }
         }
 
-        // Dynamic Island floating synced lyrics pill (runs lightweight 300ms ticker ONLY while enabled & playing!)
+        // iPhone-style fluid Dynamic Island overlay (live customizable, smart auto-hide in-app & on pause!)
         val island = DynamicIslandLyricsOverlay(
             context = this,
             onTogglePlayPause = controller::togglePlayPause,
             onSkipPrev = controller::skipPrevious,
             onSkipNext = controller::skipNext,
+            onToggleLike = controller::toggleLikeCurrent,
+            onSeekTo = controller::seekTo,
+            onPositionChanged = { xDp, yDp ->
+                serviceScope.launch { preferences.setDynamicIslandOffset(xDp, yDp) }
+            },
             onDisableOverlay = {
                 serviceScope.launch { preferences.setDynamicIslandLyricsEnabled(false) }
             },
         )
         dynamicIslandOverlay = island
         serviceScope.launch {
+            preferences.settings
+                .map {
+                    DynamicIslandConfig(
+                        style = it.dynamicIslandStyle,
+                        surface = it.dynamicIslandSurface,
+                        size = it.dynamicIslandSize,
+                        showWaveform = it.dynamicIslandShowWaveform,
+                        offsetXdp = it.dynamicIslandOffsetX,
+                        offsetYdp = it.dynamicIslandOffsetY,
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { cfg -> island.updateConfig(cfg) }
+        }
+        serviceScope.launch {
             var tickerJob: kotlinx.coroutines.Job? = null
             preferences.settings
-                .map { it.dynamicIslandLyricsEnabled }
+                .map { Triple(it.dynamicIslandLyricsEnabled, it.dynamicIslandHideInApp, it.dynamicIslandHideWhenPaused) }
                 .distinctUntilChanged()
-                .collect { enabled ->
+                .collect { (enabled, hideInApp, hideWhenPaused) ->
                     tickerJob?.cancel()
                     if (!enabled) {
                         island.hide()
                     } else {
                         tickerJob = launch {
+                            var pausedSinceMs = 0L
                             while (isActive) {
                                 val st = controller.state.value
                                 val curTrack = st.currentTrack
-                                if (curTrack == null || !island.canDraw()) {
+                                val blockedByForeground = (hideInApp && AppForegroundTracker.isAppInForeground) ||
+                                    AppForegroundTracker.isLockscreenVisible
+                                val nowMs = android.os.SystemClock.elapsedRealtime()
+                                if (st.isPlaying) {
+                                    pausedSinceMs = 0L
+                                } else if (pausedSinceMs == 0L) {
+                                    pausedSinceMs = nowMs
+                                }
+                                val pausedTooLong = hideWhenPaused && !st.isPlaying && (nowMs - pausedSinceMs) >= 3_500L
+
+                                if (curTrack == null || !island.canDraw() || blockedByForeground || pausedTooLong) {
                                     island.hide()
-                                    delay(1200L)
+                                    delay(700L)
                                     continue
                                 }
                                 island.show()
@@ -492,19 +533,25 @@ class MusicPlaybackService : MediaLibraryService() {
                                 val effOffset = st.songLyricOffsetMs ?: globalLyricOffsetMs
                                 val posMs = (controller.positionMs.value + 140L + effOffset -
                                     if (st.videoMode) st.videoOffsetMs else 0L).coerceAtLeast(0L)
-                                val lines = lyricData?.lines.orEmpty()
-                                val activeLine = if (lines.isNotEmpty()) {
-                                    lines.lastOrNull { !it.isInstrumental && it.startMs <= posMs }
+                                // Guard against LyricSync.None (plain lyrics have startMs=0L on every line -> never freeze on final line!)
+                                val activeLine = if (lyricData != null &&
+                                    lyricData.sync != com.dmusic.app.core.model.LyricSync.None &&
+                                    lyricData.lines.isNotEmpty()
+                                ) {
+                                    lyricData.lines.lastOrNull { !it.isInstrumental && it.startMs <= posMs }
                                 } else null
                                 island.updateContent(
                                     title = curTrack.title,
                                     artist = curTrack.artistLine,
                                     lyricLine = activeLine?.text,
                                     subLine = activeLine?.translation ?: activeLine?.romanization,
-                                    artUrl = curTrack.bestThumbUrl(160),
+                                    artUrl = curTrack.bestThumbUrl(240),
                                     isPlaying = st.isPlaying,
+                                    isLiked = curTrack.id in st.likedIds,
+                                    positionMs = controller.positionMs.value,
+                                    durationMs = st.durationMs,
                                 )
-                                delay(if (st.isPlaying) 300L else 900L)
+                                delay(if (st.isPlaying) 250L else 600L)
                             }
                         }
                     }
@@ -674,7 +721,7 @@ class MusicPlaybackService : MediaLibraryService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     @OptIn(UnstableApi::class)

@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -62,13 +64,14 @@ class OfflineDownloadManager(
     private val db: MusicDatabase,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadSemaphore = Semaphore(permits = 3)
     private val dir = File(context.filesDir, "downloads").apply { mkdirs() }
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    private val _downloads = MutableStateFlow(db.listDownloads())
+    private val _downloads = MutableStateFlow<List<DownloadedTrack>>(emptyList())
     val downloads: StateFlow<List<DownloadedTrack>> = _downloads.asStateFlow()
 
-    private val _offlinePlaylists = MutableStateFlow(db.listOfflinePlaylists())
+    private val _offlinePlaylists = MutableStateFlow<List<OfflinePlaylistRecord>>(emptyList())
     val offlinePlaylists: StateFlow<List<OfflinePlaylistRecord>> = _offlinePlaylists.asStateFlow()
 
     private val _activeTasks = MutableStateFlow<Map<String, DownloadTaskState>>(emptyMap())
@@ -79,6 +82,12 @@ class OfflineDownloadManager(
 
     private val _events = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 12)
     val events: SharedFlow<Pair<String, Boolean>> = _events.asSharedFlow()
+
+    init {
+        scope.launch {
+            runCatching { refreshDownloadStates() }
+        }
+    }
 
     private fun refreshDownloadStates() {
         _downloads.value = db.listDownloads()
@@ -220,89 +229,91 @@ class OfflineDownloadManager(
         _events.tryEmit("Mengunduh ${track.title}..." to false)
 
         scope.launch {
-            runCatching {
-                val want = if (preferOpus) StreamWant.Opus else StreamWant.Aac
-                val stream = ytm.resolveStream(track.id, highQualityPremium = true, want = want, allowHls = false)
-                if (stream.isHls) error("Format HLS tidak didukung untuk unduhan offline")
-                val ext = if (stream.codec == AudioCodec.Opus) "opus" else "m4a"
-                val safeName = sanitizeFilename("${track.artistLine} - ${track.title}")
-                val audioFile = File(dir, "${track.id}.$ext")
+            downloadSemaphore.withPermit {
+                runCatching {
+                    val want = if (preferOpus) StreamWant.Opus else StreamWant.Aac
+                    val stream = ytm.resolveStream(track.id, highQualityPremium = true, want = want, allowHls = false)
+                    if (stream.isHls) error("Format HLS tidak didukung untuk unduhan offline")
+                    val ext = if (stream.codec == AudioCodec.Opus) "opus" else "m4a"
+                    val safeName = sanitizeFilename("${track.artistLine} - ${track.title}")
+                    val audioFile = File(dir, "${track.id}.$ext")
 
-                // Remove any previous format file or prior export if re-downloading in a different format
-                db.getDownload(track.id)?.let { prev ->
-                    if (prev.audioPath != audioFile.absolutePath) {
-                        runCatching { File(prev.audioPath).delete() }
+                    // Remove any previous format file or prior export if re-downloading in a different format
+                    db.getDownload(track.id)?.let { prev ->
+                        if (prev.audioPath != audioFile.absolutePath) {
+                            runCatching { File(prev.audioPath).delete() }
+                        }
+                        runCatching { deleteExportedPublicFile(prev, customFolderUri) }
                     }
-                    runCatching { deleteExportedPublicFile(prev, customFolderUri) }
-                }
 
-                downloadBinary(stream.url, stream.userAgent, audioFile, stream.sizeBytes) { frac ->
-                    _activeTasks.update { map ->
-                        val cur = map[track.id] ?: return@update map
-                        map + (track.id to cur.copy(progress = frac))
+                    downloadBinary(stream.url, stream.userAgent, audioFile, stream.sizeBytes) { frac ->
+                        _activeTasks.update { map ->
+                            val cur = map[track.id] ?: return@update map
+                            map + (track.id to cur.copy(progress = frac))
+                        }
                     }
-                }
 
-                // Save cover art locally
-                val thumbFile = track.bestThumbUrl(544)?.let { url ->
-                    val f = File(dir, "${track.id}.jpg")
-                    runCatching { downloadBinary(url, stream.userAgent, f, 0L) {} }.getOrNull()
-                    f.takeIf { it.exists() }
-                }
+                    // Save cover art locally
+                    val thumbFile = track.bestThumbUrl(544)?.let { url ->
+                        val f = File(dir, "${track.id}.jpg")
+                        runCatching { downloadBinary(url, stream.userAgent, f, 0L) {} }.getOrNull()
+                        f.takeIf { it.exists() }
+                    }
 
-                // Save full rich offline karaoke lyrics (.lyrics.json + .lrc sidecar)
-                val lyricsPath = runCatching {
-                    val bundle = lyricsRepo.fetchAll(track, stream.durationMs.toInt())
-                    val best = bundle.sources.firstOrNull() ?: return@runCatching null
-                    val enriched = lyricsRepo.enrichWithExtras(
-                        lyrics = best,
-                        wantRomanization = wantRomanization,
-                        wantTranslation = wantTranslation,
-                        targetLang = translationTargetLang,
+                    // Save full rich offline karaoke lyrics (.lyrics.json + .lrc sidecar)
+                    val lyricsPath = runCatching {
+                        val bundle = lyricsRepo.fetchAll(track, stream.durationMs.toInt())
+                        val best = bundle.sources.firstOrNull() ?: return@runCatching null
+                        val enriched = lyricsRepo.enrichWithExtras(
+                            lyrics = best,
+                            wantRomanization = wantRomanization,
+                            wantTranslation = wantTranslation,
+                            targetLang = translationTargetLang,
+                        )
+                        val jsonFile = File(dir, "${track.id}.lyrics.json").apply {
+                            writeText(json.encodeToString(LyricsData.serializer(), enriched))
+                        }
+                        val lrcText = exportToLrc(enriched)
+                        if (lrcText.isNotBlank()) {
+                            File(dir, "${track.id}.lrc").writeText(lrcText)
+                        }
+                        jsonFile.absolutePath
+                    }.getOrNull()
+
+                    var exportedUri: String? = null
+                    var actualFolderLabel = folderLabel
+                    if (exportToMusicFolder) {
+                        if (customFolderUri.isNotBlank()) {
+                            exportedUri = runCatching { exportToSafFolder(audioFile, customFolderUri, "$safeName.$ext", ext) }.getOrNull()
+                        }
+                        if (exportedUri == null) {
+                            exportedUri = runCatching { exportToPublicMusic(audioFile, "$safeName.$ext", ext) }.getOrNull()
+                            if (exportedUri != null) actualFolderLabel = "Music/D'Music"
+                        }
+                    }
+
+                    val kbps = ((stream.bitrateBps ?: 128_000L) / 1000L).toInt()
+                    val item = DownloadedTrack(
+                        track = track,
+                        audioPath = audioFile.absolutePath,
+                        thumbPath = thumbFile?.absolutePath,
+                        lyricsPath = lyricsPath,
+                        exportedUri = exportedUri,
+                        format = ext.uppercase(),
+                        bitrateKbps = kbps,
+                        sizeBytes = audioFile.length(),
+                        downloadedAtMs = System.currentTimeMillis(),
                     )
-                    val jsonFile = File(dir, "${track.id}.lyrics.json").apply {
-                        writeText(json.encodeToString(LyricsData.serializer(), enriched))
+                    db.upsertDownload(item)
+                    refreshDownloadStates()
+                    _activeTasks.update { it - track.id }
+                    _events.tryEmit("Berhasil mengunduh ${track.title} ($actualFolderLabel)" to false)
+                }.onFailure { err ->
+                    _activeTasks.update { map ->
+                        map + (track.id to DownloadTaskState(track.id, track.title, 0f, failed = true, error = err.message))
                     }
-                    val lrcText = exportToLrc(enriched)
-                    if (lrcText.isNotBlank()) {
-                        File(dir, "${track.id}.lrc").writeText(lrcText)
-                    }
-                    jsonFile.absolutePath
-                }.getOrNull()
-
-                var exportedUri: String? = null
-                var actualFolderLabel = folderLabel
-                if (exportToMusicFolder) {
-                    if (customFolderUri.isNotBlank()) {
-                        exportedUri = runCatching { exportToSafFolder(audioFile, customFolderUri, "$safeName.$ext", ext) }.getOrNull()
-                    }
-                    if (exportedUri == null) {
-                        exportedUri = runCatching { exportToPublicMusic(audioFile, "$safeName.$ext", ext) }.getOrNull()
-                        if (exportedUri != null) actualFolderLabel = "Music/D'Music"
-                    }
+                    _events.tryEmit("Gagal mengunduh ${track.title}" to true)
                 }
-
-                val kbps = ((stream.bitrateBps ?: 128_000L) / 1000L).toInt()
-                val item = DownloadedTrack(
-                    track = track,
-                    audioPath = audioFile.absolutePath,
-                    thumbPath = thumbFile?.absolutePath,
-                    lyricsPath = lyricsPath,
-                    exportedUri = exportedUri,
-                    format = ext.uppercase(),
-                    bitrateKbps = kbps,
-                    sizeBytes = audioFile.length(),
-                    downloadedAtMs = System.currentTimeMillis(),
-                )
-                db.upsertDownload(item)
-                refreshDownloadStates()
-                _activeTasks.update { it - track.id }
-                _events.tryEmit("Berhasil mengunduh ${track.title} ($actualFolderLabel)" to false)
-            }.onFailure { err ->
-                _activeTasks.update { map ->
-                    map + (track.id to DownloadTaskState(track.id, track.title, 0f, failed = true, error = err.message))
-                }
-                _events.tryEmit("Gagal mengunduh ${track.title}" to true)
             }
         }
     }

@@ -1,36 +1,29 @@
-## D'Music v0.7.0
+## D'Music v0.8.0
 
-Rilis besar arsitektur performa, audio, dan stabilitas **D'Music v0.7.0** yang menghadirkan **6 peningkatan inti**: build rilis **R8 + Resource Shrinking + ART Baseline Profiles**, **Cache Audio Disk (`ExoPlayer SimpleCache`)** dengan batas kuota LRU, dukungan penuh **Android Auto (`MediaLibraryService`)**, **Crossfade Dual-Player Equal-Power & Audio Focus Ducking halus**, **Pengenalan Senandung Akustik (*YIN Pitch Contour Fingerprinting*)**, serta **Diagnostik & Auto-Recovery Kesehatan Memori + OkHttp Disk Cache 32 MB**.
+Pembaruan besar untuk keandalan audio harian, tampilan **Dynamic Island ala iPhone yang bisa dikustomisasi penuh**, pembukaan tautan musik langsung dari aplikasi lain, kontrol **Mono & L/R Balance**, serta perbaikan 18 bug hasil audit menyeluruh di seluruh kode.
 
-### Fitur & Perubahan Utama
+### Perubahan Utama
 
-#### 1. R8 Minification + Resource Shrinking + Baseline Profiles di Build Rilis
-- Mengaktifkan `isMinifyEnabled = true`, `isShrinkResources = true`, aturan lengkap `proguard-rules.pro`, serta **ART Baseline Profiles** (`baseline-prof.txt` + `androidx.profileinstaller`) pada jalur `assembleRelease` & GitHub Actions CI sehingga APK lebih ringan dan waktu buka dingin (*cold start*) lebih cepat.
-- Mempertahankan fallback kunci penandatanganan yang konsisten dengan `v0.6.x` agar pembaruan OTA berjalan mulus tanpa perlu *uninstall*.
+#### 1. Auto-Resume Musik Setelah Telpon, Video WhatsApp & Media Lain
+- Memperbaiki akar bug yang menyebabkan flag pemutaran terhapus saat panggilan masuk (`AUDIOFOCUS_LOSS_TRANSIENT`) dan saat kontrol ditekan dari notifikasi/Bluetooth/Android Auto.
+- Menjaga *Foreground Service* tetap aktif selama masa jeda fokus audio sehingga Android 14/15 tetap mengizinkan aplikasi meminta fokus audio kembali dari latar belakang.
+- Menambahkan pemantauan `AudioManager.AudioPlaybackCallback` (API 26+) sehingga ketika musik terjeda karena memutar video WhatsApp, Reels, TikTok, atau YouTube, musik akan otomatis lanjut halus setelah video benar-benar selesai (~1,6 detik) tanpa mengalahkan jeda manual atau cabut headset. Sakelar pengaturan tersedia di **Setelan › Audio & equalizer › Lanjutkan otomatis setelah telpon & video**.
 
-#### 2. Cache Audio Disk Terkelola (`ExoPlayer SimpleCache` dengan Batas Kuota LRU)
-- Stream audio kini dibungkus `CacheDataSource` (`SimpleCache` + `LeastRecentlyUsedCacheEvictor`) dengan kunci stabil per `trackId` (`dmusic_audio_v1_<id>`).
-- Lagu yang sering atau baru diputar terbuka instan (0 ms) tanpa menyedot kuota ulang — bahkan saat URL bertanda tangan YouTube berotasi atau jaringan melemah.
-- Kuota cache dapat dipilih bebas di **Setelan › Offline & penyimpanan › Cache audio disk** (**Mati**, **100 MB**, **250 MB**, **500 MB**, **1 GB**, **2 GB**).
+#### 2. Dynamic Island ala iPhone & Studio Kustomisasi Langsung
+- Mengganti overlay lama dengan animasi pegas teredam (*damped spring*) yang melebar dan mengempis mulus seperti iPhone, lengkap dengan efek tekan mikro saat disentuh, 5 bilah *waveform* 60fps yang mengambil warna dari sampul album, bilah progres yang bisa langsung digeser/diketuk, ikon vektor modern, gestur geser kiri/kanan dengan *rubber-band* untuk ganti lagu, geser ke atas untuk menutup kartu, dan tahan + seret yang posisinya tersimpan.
+- Halaman baru **Dynamic Island Studio** di **Setelan › Widget & notifikasi** menghadirkan pratinjau interaktif yang bisa diketuk langsung untuk melihat bentuk Ringkas dan Penuh, pilihan 3 mode (**Lirik**, **Minimalis**, **Info Lagu**), 4 permukaan (**Hitam OLED**, **Kaca Gelap**, **Adaptif Album**, **Kaca Terang**), 3 ukuran (**Ringkas**, **Sedang**, **Lebar**), penggeser posisi vertikal/horizontal, serta opsi **Sembunyikan di dalam D'Music** dan **Sembunyikan saat dijeda**.
 
-#### 3. Android Auto `MediaLibraryService` Penuh
-- Meningkatkan `MusicPlaybackService` menjadi `MediaLibraryService` penuh dilengkapi `automotive_app_desc.xml` dan filter `MediaBrowserService`.
-- Menyajikan pohon katalog siap jelajah di layar mobil (*Terakhir Diputar*, *Musik Offline*, *Playlist*, *Sering Diputar*) beserta dukungan pencarian suara Google Assistant (`onSearch` / `onGetSearchResult`).
+#### 3. Deep Links & Android Share Sheet + Audio Mono & L/R Balance
+- **Buka & Bagikan Tautan Langsung:** Ketuk atau bagikan tautan YouTube, YouTube Music, Spotify, atau undangan *Listen Together* (Jam) dari WhatsApp maupun browser langsung ke D'Music untuk langsung memutar atau membuka detailnya.
+- **Audio Mono & Keseimbangan Kiri/Kanan (L/R Balance):** Kontrol DSP real-time baru di **Setelan › Audio & equalizer** bagi pengguna satu earphone (TWS sebelah) atau untuk menyetel keseimbangan kanal kiri dan kanan.
 
-#### 4. Crossfade Dual-Player Equal-Power & Audio Focus Ducking Halus
-- Menambahkan mesin **Dual-Deck ExoPlayer (Deck A + Deck B)** dengan sinkronisasi 10-Band EQ dan kurva *equal-power* ($\cos^2\theta + \sin^2\theta = 1$) sehingga lagu berikutnya mulai tumpang tindih secara mulus lalu mengambil alih sesi lewat `MediaLibrarySession.setPlayer(...)` tanpa jeda.
-- Menambahkan **Smooth Audio Focus Ducking** berbasis kurva kosinus (`1.0 → 0.24` dalam 260 ms, naik kembali dalam 420 ms) agar volume musik meredup dan kembali lembut saat arahan navigasi Maps atau notifikasi berbunyi (dapat diatur di **Setelan › Audio & equalizer**).
-
-#### 5. Pengenalan Senandung Akustik (*YIN Pitch Contour Fingerprinting* Offline/Hybrid)
-- Menambahkan mode **Senandung** di dialog **Kenali Lagu** yang langsung menangkap senandung (*"hmm-hmm"*) atau siulan melalui mikrofon dengan algoritma **YIN F0** + penyaringan median 5-frame + osiloskop kontur nada real-time (`Canvas`).
-- Kontur interval semitone (*transposition-invariant* — tetap cocok meski dinyanyikan lebih tinggi/rendah) dan kode Parsons dicocokkan via **Dynamic Time Warping (DTW)** terhadap bank melodi bawaan & tabel SQLite `melody_fingerprints` offline, lalu dihidrasi online ke YouTube Music — lengkap dengan tombol 1 ketuk **Simpan nada untuk lagu aktif**.
-
-#### 6. Diagnostik & Auto-Recovery Kesehatan Memori + OkHttp Disk Cache (32 MB)
-- Menambahkan cache disk HTTP OkHttp 32 MB (`okhttp_http_cache`) pada klien latar belakang serta mengaitkan `Application.onTrimMemory` / `onLowMemory` ke `AppHealthManager` untuk pembersihan RAM, soket idle, DNS kedaluwarsa, dan berkas sementara secara otomatis.
-- Halaman baru **Setelan › Kesehatan & memori** menampilkan pemakaian RAM JVM real-time, rincian seluruh cache (**SimpleCache Audio**, **Coil Sampul**, **Lirik**, **OkHttp**), tombol **Bersihkan** per kategori, tombol 1 ketuk **Optimalkan Memori & Jaringan Sekarang**, serta pemeriksaan cepat izin latar belakang (**Bebas Penghemat Baterai**, **Overlay**, **Notifikasi**).
+#### 4. Audit & Perbaikan 18 Bug Mendalam
+- **Audio & EQ:** Memperbaiki lonjakan distorsi -16% pada `softLimit()` di `TenBandEqAudioProcessor` menjadi kurva *soft-knee* kontinu $C^1$ bebas *crackling*; memperbaiki kebocoran referensi ViewModel pada Auto-EQ Bluetooth dengan memindahkannya ke `AppContainer`; memperbaiki pengambilan SponsorBlock & Heatmap setelah transisi Crossfade Dual-Deck; memastikan `addToQueue()` langsung memicu *pre-queue gapless* dan pembaruan snapshot; memperbaiki *double-toggle* Jam Guest; serta membuat kuota cache disk `0 MB` langsung aktif tanpa membuat ulang ExoPlayer.
+- **UI, Lirik & Interaksi:** Memperbaiki closure basi pada `WaveSeekbar` dan `DMusicSlider` agar gestur geser tidak melompat ke nilai lama; menjaga seluruh tampilan lirik (Dynamic Island, Layar Kunci, Mode Berkendara, Lirik Mini, dan Kartu Kutipan Lirik) agar lirik tanpa stempel waktu tidak membeku di baris terakhir; memperbaiki tombol unduh gagal agar bisa langsung diketuk untuk mencoba ulang; memperbaiki kontras teks Info Lagu pada Mode Terang.
+- **Stabilitas & Privasi:** Menyimpan daftar lagu Favorit secara permanen di SQLite (`DB_VERSION = 7`); membatasi antrean unduh paralel maksimal 3 lagu bersamaan (`Semaphore(3)`) serta memindahkan baca database unduhan keluar dari *Main thread*; menambahkan `goAsync()` pada 3 provider Widget Layar Utama; memperbaiki `onTrimMemory(TRIM_MEMORY_UI_HIDDEN)` & `clearImageCache()` agar tidak memutus soket atau merusak cache Coil saat berpindah aplikasi; serta mengecualikan berkas token Discord dan sesi Google dari *cloud backup* Android (`backup_rules.xml` & `data_extraction_rules.xml`).
 
 ### Cara Memperbarui
-- Buka **D'Music** lalu ketuk **Unduh & Pasang** atau **Unduh di Latar** pada dialog pembaruan (atau lewat **Setelan › Tentang D'Music › Periksa pembaruan sekarang**).
-- Atau unduh **`DMusic-v0.7.0.apk`** di bawah dan pasang langsung tanpa perlu *uninstall*.
+- Buka **D'Music**, lalu ketuk **Unduh & Pasang** atau **Unduh di Latar** pada dialog pembaruan (atau melalui **Setelan › Tentang D'Music › Periksa pembaruan sekarang**).
+- Atau unduh **`DMusic-v0.8.0.apk`** di bawah dan pasang langsung tanpa perlu mencopot versi sebelumnya.
 
 <sub>Copyright 2026 danzyyy · GPL-3.0 · [Saweria](https://saweria.co/danzyyy19)</sub>

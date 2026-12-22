@@ -617,7 +617,7 @@ fun SongInfoDialog(
                         ) {
                             Text(
                                 text = track.title,
-                                color = visuals.text,
+                                color = Color.White,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 2,
@@ -625,7 +625,7 @@ fun SongInfoDialog(
                             )
                             Text(
                                 text = track.artistLine,
-                                color = visuals.textDim,
+                                color = Color.White.copy(alpha = 0.78f),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,

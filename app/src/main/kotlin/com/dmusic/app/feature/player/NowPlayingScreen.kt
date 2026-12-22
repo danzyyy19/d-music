@@ -888,6 +888,7 @@ fun NowPlayingScreen(
             track = track,
             lines = state.activeLyrics?.lines.orEmpty(),
             activePositionMs = livePositionMs,
+            isSynced = state.activeLyrics?.sync != com.dmusic.app.core.model.LyricSync.None,
             onMessage = onShowToast,
             onDismiss = { showLyricsCardDialog = false },
         )
@@ -1189,8 +1190,8 @@ private fun InlineMiniLyricsStrip(
     val leadMs = if (lyricData?.sync == com.dmusic.app.core.model.LyricSync.Word) 150L else 115L
     val lyricPosMs = (positionMs + leadMs + effectiveOffset - if (state.videoMode) state.videoOffsetMs else 0L).coerceAtLeast(0L)
     val lines = lyricData?.lines.orEmpty()
-    val activeIdx = remember(lines, lyricPosMs / 60L) {
-        if (lines.isEmpty()) -1
+    val activeIdx = remember(lyricData, lyricPosMs / 60L) {
+        if (lyricData == null || lyricData.sync == com.dmusic.app.core.model.LyricSync.None || lines.isEmpty()) -1
         else lines.indexOfLast { !it.isInstrumental && it.startMs <= lyricPosMs }.coerceAtLeast(-1)
     }
     val activeLine = lines.getOrNull(activeIdx)
@@ -1803,7 +1804,11 @@ private fun PlayerMainPane(
                     Icon(Icons.Rounded.Info, "Info Lagu", tint = Color.White.copy(alpha = 0.78f), modifier = Modifier.size(21.dp))
                 }
 
-                IconButton(onClick = onDownloadCurrent, enabled = !isDownloaded && downloadTask == null, modifier = Modifier.size(38.dp)) {
+                IconButton(
+                    onClick = onDownloadCurrent,
+                    enabled = !isDownloaded && (downloadTask == null || downloadTask.failed),
+                    modifier = Modifier.size(38.dp),
+                ) {
                     when {
                         downloadTask != null && !downloadTask.failed -> {
                             CircularProgressIndicator(
@@ -1812,6 +1817,9 @@ private fun PlayerMainPane(
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(22.dp),
                             )
+                        }
+                        downloadTask != null && downloadTask.failed -> {
+                            Icon(Icons.Rounded.Refresh, "Coba unduh lagi", tint = Color(0xFFFFB74D), modifier = Modifier.size(23.dp))
                         }
                         isDownloaded -> {
                             Icon(Icons.Rounded.DownloadDone, "Tersimpan offline", tint = Color(0xFF81C784), modifier = Modifier.size(24.dp))

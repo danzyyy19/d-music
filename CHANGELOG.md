@@ -2,6 +2,20 @@
 
 Catatan perubahan untuk setiap rilis **D'Music**. Ringkasan versi terbaru juga tampil langsung di dialog pembaruan dalam aplikasi dan di [GitHub Releases](https://github.com/danzyyy19/d-music/releases).
 
+## [v0.8.0] - 2026-12-22
+
+### Auto-resume audio, Dynamic Island ala iPhone & audit 18 bug
+- **Auto-resume telpon, video WhatsApp & media lain:** Memperbaiki bug status pemutaran yang terhapus saat `AUDIOFOCUS_LOSS_TRANSIENT`, menyambungkan seluruh kontrol notifikasi/Bluetooth/Android Auto ke `SmoothAudioFocusManager`, menjaga *Foreground Service* tetap aktif selama jeda fokus audio (Android 15), dan memantau `AudioManager.AudioPlaybackCallback` (API 26+) agar musik otomatis lanjut halus setelah telpon atau video eksternal selesai tanpa mengganggu jeda manual maupun cabut headset.
+- **Dynamic Island ala iPhone + Dynamic Island Studio:** Mengganti kapsul statis lama dengan animasi pegas teredam (*damped spring*), efek tekan mikro, 5 bilah *waveform* 60fps berwarna sampul album, *seekbar* interaktif, ikon vektor modern, gestur geser kiri/kanan (*rubber-band*) & geser atas, tahan + seret tersimpan, serta studio kustomisasi langsung di **Setelan › Widget & notifikasi** (3 mode, 4 permukaan, 3 ukuran, posisi Y/X, dan sembunyi otomatis di dalam aplikasi / saat jeda).
+- **Deep Links & Android Share Sheet:** Mendukung pembukaan langsung dan menu Bagikan untuk tautan YouTube, YouTube Music, Spotify, serta undangan room Listen Together (Jam).
+- **Audio Mono & Keseimbangan Kiri/Kanan (L/R Balance):** Menambahkan kontrol DSP real-time di **Setelan › Audio & equalizer** untuk pemakaian satu earphone maupun kalibrasi kanal stereo.
+- **Audit & perbaikan 18 bug mendalam:** Kurva *soft-knee* kontinu $C^1$ pada `TenBandEqAudioProcessor.softLimit()`, perbaikan closure basi pada `WaveSeekbar` & `DMusicSlider`, penyimpanan permanen Favorit di SQLite DB v7, penjaga `LyricSync.None` di 5 tampilan lirik, coba ulang tombol unduh gagal, pembatas 3 unduhan paralel + inisialisasi asinkron di `OfflineDownloadManager`, `goAsync()` pada Widget Layar Utama, pemindahan Auto-EQ Bluetooth ke `AppContainer`, perbaikan `AppHealthManager.onTrimMemory` & `clearImageCache`, perbaikan kontras Mode Terang Info Lagu, serta pengecualian token Discord & sesi Google dari *cloud backup* Android.
+
+## [v0.7.0] - 2026-12-22
+
+### Arsitektur performa, audio & Android Auto
+- R8 Minification + Resource Shrinking + ART Baseline Profiles, Cache Audio Disk (`ExoPlayer SimpleCache`), Android Auto `MediaLibraryService` penuh, Crossfade Dual-Player Equal-Power & Audio Focus Ducking halus, Pengenalan Senandung Akustik (YIN Pitch Contour), serta halaman Kesehatan & Memori + OkHttp Disk Cache 32 MB.
+
 ## [v0.4.5] - 2026-12-22
 
 ### Perbaikan kritis Discord Rich Presence

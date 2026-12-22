@@ -1356,4 +1356,87 @@ class MusicAppTest {
         assertTrue("AndroidManifest.xml must declare Android Auto metadata", manifest.contains("com.google.android.gms.car.application"))
         assertTrue("AndroidManifest.xml must declare MediaLibraryService", manifest.contains("androidx.media3.session.MediaLibraryService"))
     }
+
+    @Test
+    fun v080SoftLimiterContinuityMonoBalanceDynamicIslandPhysicsAndDeepLinks() {
+        // 1. C1-continuous softLimit() has zero discontinuity at +/-0.85, is strictly monotonic & stays within (-1, 1)
+        val belowKnee = com.dmusic.app.core.player.TenBandEqAudioProcessor.softLimit(0.8499)
+        val atKnee = com.dmusic.app.core.player.TenBandEqAudioProcessor.softLimit(0.85)
+        val aboveKnee = com.dmusic.app.core.player.TenBandEqAudioProcessor.softLimit(0.8501)
+        assertEquals(0.8499, belowKnee, 1e-6)
+        assertEquals(0.85, atKnee, 1e-6)
+        assertTrue("softLimit must not drop across 0.85 knee (got $aboveKnee)", aboveKnee > atKnee && (aboveKnee - atKnee) < 0.001)
+        assertTrue("softLimit must be symmetric", kotlin.math.abs(com.dmusic.app.core.player.TenBandEqAudioProcessor.softLimit(-1.4) + com.dmusic.app.core.player.TenBandEqAudioProcessor.softLimit(1.4)) < 1e-6)
+        assertTrue("softLimit must saturate below 1.0", com.dmusic.app.core.player.TenBandEqAudioProcessor.softLimit(5.0) in 0.98..0.999)
+
+        // 2. Mono downmix & L/R Stereo Balance DSP verification
+        val eq = com.dmusic.app.core.player.TenBandEqAudioProcessor()
+        eq.configure(
+            androidx.media3.common.audio.AudioProcessor.AudioFormat(48_000, 2, androidx.media3.common.C.ENCODING_PCM_16BIT)
+        )
+        // Left-only input (L=20000, R=0) with Mono Downmix ON -> both channels should equal ~10000
+        eq.update(isEnabled = false, bandsDb = List(10) { 0f }, isHifiEnhancer = false, isVocalRemover = false, isMonoDownmix = true, balance = 0f)
+        assertTrue("Processor must stay active when monoDownmix is true", eq.isActive)
+        eq.flush()
+        val monoIn = java.nio.ByteBuffer.allocateDirect(64 * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        repeat(64) {
+            monoIn.putShort(20_000.toShort())
+            monoIn.putShort(0.toShort())
+        }
+        monoIn.flip()
+        eq.queueInput(monoIn)
+        val monoOut = eq.output
+        val outL = monoOut.short.toInt()
+        val outR = monoOut.short.toInt()
+        assertEquals("Mono downmix should equalize L & R channels", outL, outR)
+        assertTrue("Mono average of (20000, 0) should be ~10000 (got $outL)", outL in 9500..10500)
+
+        // Full-Right balance (+1.0) on stereo (L=15000, R=15000) -> L muted, R preserved
+        eq.update(isEnabled = false, bandsDb = List(10) { 0f }, isHifiEnhancer = false, isVocalRemover = false, isMonoDownmix = false, balance = 1.0f)
+        assertTrue("Processor must stay active when balance != 0", eq.isActive)
+        eq.flush()
+        val balIn = java.nio.ByteBuffer.allocateDirect(64 * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        repeat(64) {
+            balIn.putShort(15_000.toShort())
+            balIn.putShort(15_000.toShort())
+        }
+        balIn.flip()
+        eq.queueInput(balIn)
+        val balOut = eq.output
+        val balL = balOut.short.toInt()
+        val balR = balOut.short.toInt()
+        assertEquals("Full-right balance should mute Left channel", 0, balL)
+        assertTrue("Full-right balance should preserve Right channel (got $balR)", balR in 14_500..15_500)
+
+        // 3. Dynamic Island iPhone spring, easing, and rubber-band curves
+        assertEquals(0f, com.dmusic.app.core.player.DynamicIslandLyricsOverlay.dampedSpringCurve(0f), 0.001f)
+        assertEquals(1f, com.dmusic.app.core.player.DynamicIslandLyricsOverlay.dampedSpringCurve(1f), 0.001f)
+        val midSpring = com.dmusic.app.core.player.DynamicIslandLyricsOverlay.dampedSpringCurve(0.45f)
+        assertTrue("Spring curve should overshoot smoothly near mid-flight (got $midSpring)", midSpring in 0.90f..1.12f)
+        assertEquals(0f, com.dmusic.app.core.player.DynamicIslandLyricsOverlay.easeOutCubic(0f), 0.001f)
+        assertEquals(1f, com.dmusic.app.core.player.DynamicIslandLyricsOverlay.easeOutCubic(1f), 0.001f)
+        val rbSmall = com.dmusic.app.core.player.DynamicIslandLyricsOverlay.rubberBand(20f, 100f)
+        val rbLarge = com.dmusic.app.core.player.DynamicIslandLyricsOverlay.rubberBand(200f, 100f)
+        assertTrue("Rubber band must resist large displacements sublinearly", rbLarge > rbSmall && rbLarge < 100f)
+        assertEquals(-rbSmall, com.dmusic.app.core.player.DynamicIslandLyricsOverlay.rubberBand(-20f, 100f), 0.001f)
+
+        // 4. Deep Links, Android Share Sheet & Secure Cloud Backup exclusion rules
+        val projectRoot = java.io.File(System.getProperty("user.dir") ?: ".")
+        val appDir = if (java.io.File(projectRoot, "src/main/AndroidManifest.xml").exists()) projectRoot
+        else java.io.File(projectRoot, "app")
+        val manifest = java.io.File(appDir, "src/main/AndroidManifest.xml").readText()
+        assertTrue("Manifest must support YouTube Music deep links", manifest.contains("music.youtube.com"))
+        assertTrue("Manifest must support Spotify deep links", manifest.contains("open.spotify.com"))
+        assertTrue("Manifest must support dmusic:// scheme", manifest.contains("android:scheme=\"dmusic\""))
+        assertTrue("Manifest must support Android Share Sheet", manifest.contains("android.intent.action.SEND"))
+        assertTrue("Manifest must wire backup_rules.xml", manifest.contains("@xml/backup_rules"))
+        assertTrue("Manifest must wire data_extraction_rules.xml", manifest.contains("@xml/data_extraction_rules"))
+
+        val backupRules = java.io.File(appDir, "src/main/res/xml/backup_rules.xml").readText()
+        val dataRules = java.io.File(appDir, "src/main/res/xml/data_extraction_rules.xml").readText()
+        assertTrue("backup_rules must exclude Discord vault", backupRules.contains("dmusic_discord_vault.xml"))
+        assertTrue("backup_rules must exclude session backup", backupRules.contains("dmusic_session_backup.xml"))
+        assertTrue("data_extraction_rules must exclude Discord vault", dataRules.contains("dmusic_discord_vault.xml"))
+        assertTrue("data_extraction_rules must exclude session backup", dataRules.contains("dmusic_session_backup.xml"))
+    }
 }

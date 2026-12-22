@@ -99,6 +99,10 @@ import com.dmusic.app.core.designsystem.LocalAppVisuals
 import com.dmusic.app.core.designsystem.rememberAlbumColors
 import com.dmusic.app.core.model.Target
 import com.dmusic.app.core.model.Track
+import com.dmusic.app.core.player.AppForegroundTracker
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import com.dmusic.app.feature.browse.ChannelSwitcherDialog
 import com.dmusic.app.feature.browse.DetailScreen
 import com.dmusic.app.feature.browse.ExploreScreen
@@ -136,19 +140,55 @@ private enum class RootTab(val icon: ImageVector) {
 }
 
 class MainActivity : ComponentActivity() {
+    private val _pendingDeepLink = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        extractLinkFromIntent(intent)?.let { _pendingDeepLink.value = it }
         val container = (application as MusicApplication).container
         setContent {
             val vm: MusicAppViewModel = viewModel(factory = MusicAppViewModel.Factory(container))
-            MusicAppRoot(vm)
+            MusicAppRoot(
+                vm = vm,
+                pendingDeepLinkFlow = _pendingDeepLink.asStateFlow(),
+                onConsumeDeepLink = { _pendingDeepLink.value = null },
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractLinkFromIntent(intent)?.let { _pendingDeepLink.value = it }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AppForegroundTracker.isAppInForeground = true
+    }
+
+    override fun onPause() {
+        AppForegroundTracker.isAppInForeground = false
+        super.onPause()
+    }
+
+    private fun extractLinkFromIntent(intent: Intent?): String? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> intent.dataString?.takeIf { it.isNotBlank() }
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+            else -> null
         }
     }
 }
 
 @Composable
-private fun MusicAppRoot(vm: MusicAppViewModel) {
+private fun MusicAppRoot(
+    vm: MusicAppViewModel,
+    pendingDeepLinkFlow: StateFlow<String?>,
+    onConsumeDeepLink: () -> Unit,
+) {
     val context = LocalContext.current
     val view = LocalView.current
     val activity = view.context as? Activity
@@ -216,8 +256,17 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
     }
 
     val splashShown by vm.splashShown.collectAsStateWithLifecycle()
+    val pendingDeepLink by pendingDeepLinkFlow.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableStateOf(RootTab.Home) }
     var nowPlayingOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingDeepLink) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        onConsumeDeepLink()
+        vm.handleSharedOrDeepLink(link) {
+            nowPlayingOpen = true
+        }
+    }
     var carModeOpen by remember { mutableStateOf(false) }
     var karaokeLaunchToken by remember { mutableStateOf(0) }
     var lyricsOrVideoWakeActive by remember { mutableStateOf(false) }
@@ -753,6 +802,13 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                                         activeAudioDevice = activeAudioDevice,
                                         savedBtEqProfiles = savedBtEqProfiles,
                                         onSetDynamicIslandLyrics = vm::setDynamicIslandLyricsEnabled,
+                                        onSetDynamicIslandStyle = vm::setDynamicIslandStyle,
+                                        onSetDynamicIslandSurface = vm::setDynamicIslandSurface,
+                                        onSetDynamicIslandSize = vm::setDynamicIslandSize,
+                                        onSetDynamicIslandShowWaveform = vm::setDynamicIslandShowWaveform,
+                                        onSetDynamicIslandHideInApp = vm::setDynamicIslandHideInApp,
+                                        onSetDynamicIslandHideWhenPaused = vm::setDynamicIslandHideWhenPaused,
+                                        onSetDynamicIslandOffset = vm::setDynamicIslandOffset,
                                         onSetBtAutoEqEnabled = vm::setBtAutoEqEnabled,
                                         onSaveEqProfileForDevice = { en, pr, b -> vm.saveEqProfileForActiveDevice(en, pr, b) },
                                         onDeleteBtEqProfile = vm::deleteBtEqProfile,
@@ -767,6 +823,9 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                                         healthSnapshot = healthSnapshot,
                                         onRefreshHealth = vm::refreshAppHealth,
                                         onSetSmoothAudioDucking = vm::setSmoothAudioDucking,
+                                        onSetAutoResumeAfterMedia = vm::setAutoResumeAfterMedia,
+                                        onSetMonoAudio = vm::setMonoAudio,
+                                        onSetAudioBalance = vm::setAudioBalance,
                                         onSetAudioCacheLimitMb = vm::setAudioCacheLimitMb,
                                         onClearAudioCache = vm::clearAudioDiskCache,
                                         onClearImageCache = vm::clearImageDiskCache,
@@ -1015,6 +1074,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                         positionMsFlow = vm.playbackPositionMs,
                         activeAudioDevice = activeAudioDevice,
                         isOnline = networkStatus.isOnline,
+                        globalLyricOffsetMs = settings.lyricOffsetMs,
                         onTogglePlayPause = vm.container.playerController::togglePlayPause,
                         onSkipNext = vm.container.playerController::skipNext,
                         onSkipPrev = vm.container.playerController::skipPrevious,

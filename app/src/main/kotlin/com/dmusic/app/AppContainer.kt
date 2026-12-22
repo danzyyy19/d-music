@@ -30,14 +30,20 @@ import com.dmusic.app.core.updater.AppUpdater
 import com.dmusic.app.core.vault.AppBackupManager
 import com.dmusic.app.core.vault.AppPreferences
 import com.dmusic.app.core.vault.SessionVault
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import okhttp3.Cache
 import okhttp3.OkHttpClient
 
 class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val proxyController: DynamicProxyController = DynamicProxyController()
     val networkMonitor: NetworkMonitor = NetworkMonitor(appContext)
@@ -139,6 +145,17 @@ class AppContainer(context: Context) {
                 jamClient.sendGuestCommand(kind = kind, posMs = posMs, index = idx)
             },
         )
+        // App-scoped Bluetooth Auto-EQ watcher: stays alive in background & never leaks a ViewModel!
+        bluetoothEqManager.setOnDeviceChanged { device ->
+            appScope.launch {
+                val s = runCatching { preferences.settings.first() }.getOrNull() ?: return@launch
+                if (!s.btAutoEqEnabled) return@launch
+                val matched = bluetoothEqManager.parseProfiles(s.btDeviceEqProfilesJson)[device.key] ?: return@launch
+                playerController.previewEq(matched.enabled, matched.bandsDb)
+                preferences.setEqEnabled(matched.enabled)
+                preferences.setEqBands(matched.presetName, matched.bandsDb)
+            }
+        }
     }
 
     private val _themes = MutableStateFlow<List<ThemePreset>>(emptyList())

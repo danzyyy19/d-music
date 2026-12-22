@@ -344,6 +344,13 @@ fun SettingsAndThemesScreen(
     activeAudioDevice: AudioOutputDevice = AudioOutputDevice(),
     savedBtEqProfiles: List<DeviceEqProfile> = emptyList(),
     onSetDynamicIslandLyrics: (Boolean) -> Unit = {},
+    onSetDynamicIslandStyle: (com.dmusic.app.core.vault.DynamicIslandStyle) -> Unit = {},
+    onSetDynamicIslandSurface: (com.dmusic.app.core.vault.DynamicIslandSurface) -> Unit = {},
+    onSetDynamicIslandSize: (com.dmusic.app.core.vault.DynamicIslandSize) -> Unit = {},
+    onSetDynamicIslandShowWaveform: (Boolean) -> Unit = {},
+    onSetDynamicIslandHideInApp: (Boolean) -> Unit = {},
+    onSetDynamicIslandHideWhenPaused: (Boolean) -> Unit = {},
+    onSetDynamicIslandOffset: (Int, Int) -> Unit = { _, _ -> },
     onSetBtAutoEqEnabled: (Boolean) -> Unit = {},
     onSaveEqProfileForDevice: (Boolean, String, List<Float>) -> Unit = { _, _, _ -> },
     onDeleteBtEqProfile: (String) -> Unit = {},
@@ -353,6 +360,9 @@ fun SettingsAndThemesScreen(
     healthSnapshot: AppHealthSnapshot = AppHealthSnapshot(),
     onRefreshHealth: () -> Unit = {},
     onSetSmoothAudioDucking: (Boolean) -> Unit = {},
+    onSetAutoResumeAfterMedia: (Boolean) -> Unit = {},
+    onSetMonoAudio: (Boolean) -> Unit = {},
+    onSetAudioBalance: (Float) -> Unit = {},
     onSetAudioCacheLimitMb: (Int) -> Unit = {},
     onClearAudioCache: () -> Unit = {},
     onClearImageCache: () -> Unit = {},
@@ -750,10 +760,10 @@ fun SettingsAndThemesScreen(
                     item(key = "sec_dynamic_island") {
                         val needsOverlay = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
                             !android.provider.Settings.canDrawOverlays(context)
-                        SubSectionTitle("Dynamic Island Lirik")
+                        SubSectionTitle("Dynamic Island")
                         FlatSwitchRow(
-                            title = "Dynamic Island Lirik Mengambang",
-                            subtitle = "Pil lirik elegan di area kamera depan yang tetap tampil saat berpindah aplikasi. Ketuk untuk kontrol cepat, seret untuk menggeser posisi.",
+                            title = "Aktifkan Dynamic Island",
+                            subtitle = "Pil bergaya iPhone di sekitar kamera depan. Ketuk untuk kontrol penuh, geser kiri/kanan untuk ganti lagu.",
                             checked = settings.dynamicIslandLyricsEnabled,
                             onCheckedChange = onSetDynamicIslandLyrics,
                         )
@@ -761,7 +771,7 @@ fun SettingsAndThemesScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                                    .padding(horizontal = 20.dp, vertical = 6.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(visuals.accent.copy(alpha = 0.12f))
                                     .border(0.8.dp, visuals.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
@@ -789,6 +799,18 @@ fun SettingsAndThemesScreen(
                                 Text("Izinkan", color = visuals.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
+                        Spacer(Modifier.height(8.dp))
+                        DynamicIslandStudioSection(
+                            settings = settings,
+                            currentTrack = currentTrack,
+                            onSetStyle = onSetDynamicIslandStyle,
+                            onSetSurface = onSetDynamicIslandSurface,
+                            onSetSize = onSetDynamicIslandSize,
+                            onSetShowWaveform = onSetDynamicIslandShowWaveform,
+                            onSetHideInApp = onSetDynamicIslandHideInApp,
+                            onSetHideWhenPaused = onSetDynamicIslandHideWhenPaused,
+                            onSetOffset = onSetDynamicIslandOffset,
+                        )
                     }
                 }
             }
@@ -897,7 +919,40 @@ fun SettingsAndThemesScreen(
                             onSetSmoothAudioDucking,
                         )
                     }
+                    item(key = "aud_auto_resume") {
+                        FlatSwitchRow(
+                            "Lanjutkan otomatis setelah telpon & video",
+                            "Musik otomatis lanjut halus begitu telpon, voice note, atau video WhatsApp/Reels/YouTube selesai",
+                            settings.autoResumeAfterMedia,
+                            onSetAutoResumeAfterMedia,
+                        )
+                    }
                     item(key = "aud_div") { FlatDivider() }
+                    item(key = "aud_mono") {
+                        FlatSwitchRow(
+                            "Audio Mono",
+                            "Gabungkan kanal kiri & kanan — cocok saat memakai satu earbud saja",
+                            settings.monoAudio,
+                            onSetMonoAudio,
+                        )
+                    }
+                    item(key = "aud_balance") {
+                        val balPct = kotlin.math.round(settings.audioBalance * 100f).toInt()
+                        val balLabel = when {
+                            balPct == 0 -> "Tengah"
+                            balPct < 0 -> "Kiri ${-balPct}%"
+                            else -> "Kanan $balPct%"
+                        }
+                        FlatSliderRow(
+                            label = "Keseimbangan kiri / kanan",
+                            valueText = balLabel,
+                            value = settings.audioBalance,
+                            range = -1f..1f,
+                            steps = 19,
+                            onValueChange = onSetAudioBalance,
+                        )
+                    }
+                    item(key = "aud_div2") { FlatDivider() }
                     item(key = "aud_hq") {
                         FlatSwitchRow("Prioritas 256 kbps Premium", "Audio bitrate tinggi untuk akun YouTube Premium", settings.highQualityPremium, onSetHighQuality)
                     }
@@ -2053,6 +2108,15 @@ private fun FlatSliderRow(
     val liveDisplay = remember(localValue, value, valueText) {
         if (kotlin.math.abs(localValue - value) < 0.001f) {
             valueText
+        } else if (valueText.endsWith("sp")) {
+            "${kotlin.math.round(localValue).toInt()} sp"
+        } else if (valueText == "Tengah" || valueText.startsWith("Kiri ") || valueText.startsWith("Kanan ")) {
+            val pct = kotlin.math.round(localValue * 100f).toInt()
+            when {
+                pct == 0 -> "Tengah"
+                pct < 0 -> "Kiri ${-pct}%"
+                else -> "Kanan $pct%"
+            }
         } else if (valueText.endsWith("%")) {
             "${(localValue * 100).toInt()}%"
         } else if (valueText.contains("detik") || valueText == "Mati") {

@@ -55,19 +55,30 @@ class AudioDiskCacheManager(context: Context) {
     }
 
     /**
-     * Wraps an upstream DataSource.Factory in a read-through/write-through ExoPlayer CacheDataSource
-     * whenever disk caching is enabled (`quotaMb > 0`).
+     * Wraps an upstream DataSource.Factory in a dynamic CacheDataSource that immediately honors
+     * live quota changes (bypassing cache writes when `quotaMb == 0`) without recreating ExoPlayer.
      */
     fun wrapDataSourceFactory(upstream: DataSource.Factory): DataSource.Factory {
-        val cache = synchronized(lock) { getOrCreateCacheLocked() } ?: return upstream
-        val sinkFactory = CacheDataSink.Factory()
-            .setCache(cache)
-            .setFragmentSize(2L * 1024L * 1024L)
-        return CacheDataSource.Factory()
-            .setCache(cache)
-            .setUpstreamDataSourceFactory(upstream)
-            .setCacheWriteDataSinkFactory(sinkFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        return DataSource.Factory {
+            if (quotaMb <= 0) {
+                upstream.createDataSource()
+            } else {
+                val cache = synchronized(lock) { getOrCreateCacheLocked() }
+                if (cache == null) {
+                    upstream.createDataSource()
+                } else {
+                    val sinkFactory = CacheDataSink.Factory()
+                        .setCache(cache)
+                        .setFragmentSize(2L * 1024L * 1024L)
+                    CacheDataSource.Factory()
+                        .setCache(cache)
+                        .setUpstreamDataSourceFactory(upstream)
+                        .setCacheWriteDataSinkFactory(sinkFactory)
+                        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                        .createDataSource()
+                }
+            }
+        }
     }
 
     /**
@@ -109,11 +120,25 @@ class AudioDiskCacheManager(context: Context) {
     }
 
     fun isTrackCached(trackId: String): Boolean {
-        val cache = synchronized(lock) { cacheInstance ?: if (quotaMb > 0) getOrCreateCacheLocked() else null } ?: return false
+        if (quotaMb <= 0) return false
+        val cache = synchronized(lock) { cacheInstance ?: getOrCreateCacheLocked() } ?: return false
         return runCatching {
             val key = cacheKeyForTrack(trackId)
             val spans = cache.getCachedSpans(key)
-            spans.isNotEmpty() && spans.sumOf { it.length } >= 64 * 1024L
+            if (spans.isEmpty()) return@runCatching false
+            // Must contain the start of the stream (offset 0) so offline playback never fails immediately!
+            val hasStart = spans.any { it.position == 0L && it.length > 0L }
+            if (!hasStart) return@runCatching false
+            val cachedBytes = spans.sumOf { it.length }
+            val expectedLen = androidx.media3.datasource.cache.ContentMetadata.getContentLength(
+                cache.getContentMetadata(key)
+            )
+            // Require either complete cached stream (>= 98% of known content length) or >= 1.5 MB contiguous data
+            if (expectedLen > 0L) {
+                cachedBytes >= (expectedLen * 98L) / 100L
+            } else {
+                cachedBytes >= 1536L * 1024L
+            }
         }.getOrDefault(false)
     }
 

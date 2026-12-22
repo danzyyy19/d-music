@@ -87,6 +87,7 @@ fun CarModeScreen(
     positionMsFlow: StateFlow<Long>,
     activeAudioDevice: AudioOutputDevice,
     isOnline: Boolean,
+    globalLyricOffsetMs: Int = 0,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrev: () -> Unit,
@@ -117,9 +118,12 @@ fun CarModeScreen(
         }
     }
 
-    val activeLyric = remember(state.activeLyrics, posMs / 250L) {
-        val lines = state.activeLyrics?.lines.orEmpty()
-        lines.lastOrNull { !it.isInstrumental && it.startMs <= posMs }?.text
+    val lyricData = state.activeLyrics
+    val effectiveOffset = state.songLyricOffsetMs ?: globalLyricOffsetMs
+    val lyricPosMs = (posMs + effectiveOffset - if (state.videoMode) state.videoOffsetMs else 0L).coerceAtLeast(0L)
+    val activeLyric = remember(lyricData, lyricPosMs / 250L) {
+        if (lyricData == null || lyricData.sync == com.dmusic.app.core.model.LyricSync.None) return@remember null
+        lyricData.lines.lastOrNull { !it.isInstrumental && it.startMs <= lyricPosMs }?.text
     }
 
     val cockpitBg = Brush.verticalGradient(

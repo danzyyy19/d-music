@@ -42,6 +42,9 @@ import com.dmusic.app.core.transfer.SpotifyTransferResult
 import com.dmusic.app.core.vault.AppFontChoice
 import com.dmusic.app.core.vault.AppLanguage
 import com.dmusic.app.core.vault.BannerStyle
+import com.dmusic.app.core.vault.DynamicIslandSize
+import com.dmusic.app.core.vault.DynamicIslandStyle
+import com.dmusic.app.core.vault.DynamicIslandSurface
 import com.dmusic.app.core.vault.LogoStyle
 import com.dmusic.app.core.vault.LyricAlignChoice
 import com.dmusic.app.core.vault.LyricDisplayMode
@@ -348,9 +351,6 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
                 _trackPlaySummary.value = if (vid.isNullOrBlank()) 0 to 0L
                 else container.database.getTrackListeningSummary(vid)
             }
-        }
-        container.bluetoothEqManager.setOnDeviceChanged { device ->
-            applyBluetoothEqForDevice(device, notifyUser = true)
         }
         viewModelScope.launch {
             delay(500L)
@@ -1677,6 +1677,9 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
                     .onSuccess { col ->
                         val synced = container.database.isPlaylistAutoSynced(col.id)
                         _detail.value = DetailUiState(target = target, collection = col, isAutoSynced = synced)
+                        if (col.id.equals("LM", ignoreCase = true) || col.id.equals("VLLM", ignoreCase = true)) {
+                            container.playerController.mergePersistedLikes(col.tracks.map { it.id })
+                        }
                         if (synced && !settings.value.offlineMode) {
                             col.tracks.filterNot { container.downloadManager.isDownloaded(it.id) }
                                 .forEach { downloadTrack(it) }
@@ -1810,7 +1813,103 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         if (on && !hasPerm) {
             showToast("Aktifkan izin 'Tampil di atas aplikasi lain' di Setelan > Widget & Notifikasi")
         } else {
-            showToast(if (on) "Dynamic Island Lirik diaktifkan" else "Dynamic Island Lirik dimatikan")
+            showToast(if (on) "Dynamic Island diaktifkan" else "Dynamic Island dimatikan")
+        }
+    }
+
+    fun setDynamicIslandStyle(style: DynamicIslandStyle) = viewModelScope.launch {
+        container.preferences.setDynamicIslandStyle(style)
+    }
+
+    fun setDynamicIslandSurface(surface: DynamicIslandSurface) = viewModelScope.launch {
+        container.preferences.setDynamicIslandSurface(surface)
+    }
+
+    fun setDynamicIslandSize(size: DynamicIslandSize) = viewModelScope.launch {
+        container.preferences.setDynamicIslandSize(size)
+    }
+
+    fun setDynamicIslandShowWaveform(on: Boolean) = viewModelScope.launch {
+        container.preferences.setDynamicIslandShowWaveform(on)
+    }
+
+    fun setDynamicIslandHideInApp(on: Boolean) = viewModelScope.launch {
+        container.preferences.setDynamicIslandHideInApp(on)
+    }
+
+    fun setDynamicIslandHideWhenPaused(on: Boolean) = viewModelScope.launch {
+        container.preferences.setDynamicIslandHideWhenPaused(on)
+    }
+
+    fun setDynamicIslandOffset(offsetX: Int, offsetY: Int) = viewModelScope.launch {
+        container.preferences.setDynamicIslandOffset(offsetX, offsetY)
+    }
+
+    fun setAutoResumeAfterMedia(on: Boolean) = viewModelScope.launch {
+        container.preferences.setAutoResumeAfterMedia(on)
+    }
+
+    fun setMonoAudio(on: Boolean) = viewModelScope.launch {
+        container.preferences.setMonoAudio(on)
+    }
+
+    fun setAudioBalance(balance: Float) = viewModelScope.launch {
+        container.preferences.setAudioBalance(balance)
+    }
+
+    /**
+     * Handles incoming Android Deep Links (`ACTION_VIEW`) and Share Sheet URLs (`ACTION_SEND`):
+     * - YouTube / YouTube Music tracks, albums, playlists, artists
+     * - Spotify track / playlist / album URLs (matched automatically on YouTube Music)
+     * - Listen Together (Jam) room invite links (`?c=CODE`)
+     */
+    fun handleSharedOrDeepLink(rawInput: String, onOpenNowPlaying: () -> Unit = {}) {
+        val url = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE).find(rawInput)?.value?.trim()
+            ?: rawInput.trim()
+        if (url.isBlank()) return
+
+        // 1. Listen Together (Jam) room code link
+        val jamMatch = Regex("""(?:/jam/?\?.*?c=|dmusic://jam/)([A-Za-z0-9_-]{4,12})""", RegexOption.IGNORE_CASE).find(url)
+        if (jamMatch != null) {
+            val code = jamMatch.groupValues[1].uppercase()
+            val guestName = session.value?.accountName?.takeIf { it.isNotBlank() } ?: "Pendengar"
+            container.jamClient.joinRoom(settings.value.jamServerUrl, code, guestName)
+            showToast("Bergabung ke Room Jam $code...")
+            return
+        }
+
+        // 2. Spotify track/playlist/album link -> resolve & play immediately!
+        if (url.contains("spotify.com/", ignoreCase = true) || url.contains("spotify.link/", ignoreCase = true)) {
+            viewModelScope.launch {
+                showToast("Membuka tautan Spotify di D'Music...")
+                runCatching {
+                    val (name, tracks) = container.spotifyTransfer.fetchSpotifyTracks(url)
+                    if (tracks.isEmpty()) throw IllegalStateException("Lagu Spotify tidak ditemukan")
+                    val res = container.spotifyTransfer.matchOnYouTubeMusic(name, tracks.take(25)) { _, _ -> }
+                    if (res.matchedTracks.isNotEmpty()) {
+                        container.playerController.playTrack(res.matchedTracks.first(), res.matchedTracks)
+                        onOpenNowPlaying()
+                        showToast("Memutar dari Spotify: ${res.matchedTracks.first().title}")
+                    } else {
+                        showToast("Tidak menemukan kecocokan lagu Spotify tersebut", isError = true)
+                    }
+                }.onFailure { err ->
+                    showToast("Gagal membuka tautan Spotify: ${err.message ?: "periksa koneksi"}", isError = true)
+                }
+            }
+            return
+        }
+
+        // 3. YouTube / YouTube Music direct link
+        viewModelScope.launch {
+            val target = runCatching { container.musicRepository.resolveDirectLink(url) }.getOrNull()
+            if (target != null) {
+                openTarget(target)
+                if (target is Target.Song) onOpenNowPlaying()
+                showToast("Membuka tautan di D'Music...")
+            } else {
+                showToast("Tautan musik tidak dikenali", isError = true)
+            }
         }
     }
 
