@@ -87,10 +87,11 @@ D'Music talks directly to YouTube Music's InnerTube API and plays audio and vide
 ## What it does
 
 ### Playback and queue
-- Streams Opus 48 kHz (up to ~160 kbps VBR on free accounts) and 256 kbps Opus/AAC automatically when signed in with a YouTube Premium account.
+- Adaptive Wi-Fi vs Cellular (4G/5G) audio quality selectors (`256k+`, `160k`, `128k`, `64k Data Saver`) with automatic bitrate scaling on metered mobile networks and Premium 256 kbps Opus/AAC support when signed in.
+- Smart audio focus & playback arbitration: smoothly ducks or pauses on phone calls, WhatsApp videos, and media playback, then auto-resumes when the interruption ends.
 - Swipe left on the bottom mini-player to skip to the next song, or swipe right to go back.
 - Smart autoplay builds the queue from radio recommendations and your local listening history instead of stepping linearly through search results.
-- Full queue editing (reorder, play next, remove, filter), shuffle, repeat (Off, All, One), speed control (0.5x to 2.0x), A-B loop, and a sleep timer that accepts either a duration or a target clock time.
+- Full queue editing (reorder, play next, remove, filter, **Save Queue as Local Playlist**), shuffle, repeat (Off, All, One), speed control (0.5x to 2.0x), A-B loop, and a sleep timer that accepts either a duration or a target clock time.
 - Official Music Video toggle inside Now Playing with a live resolution picker (Auto, 1080p, 720p, 480p, 360p, 240p) and `segmentMap` timestamp alignment.
 - Song Info dialog showing bitrate, codec, loudness, video ID, and direct links to open any featured artist or album page.
 - Optional SponsorBlock skipping for non-music intros and segments, plus configurable behavior when swiping the app out of Recents.
@@ -98,7 +99,7 @@ D'Music talks directly to YouTube Music's InnerTube API and plays audio and vide
 ### Audio DSP and 10-band equalizer
 - Custom Media3 `AudioProcessor` with 10 peaking biquad filters (`31 Hz` to `16 kHz`) that update in real time as you drag any slider.
 - 10 presets (Flat, Studio Hi-Fi, Hi-Res Clarity, Bass Boost, Vocal, Pop, Rock, Jazz, Acoustic, Night) plus custom per-band saving.
-- Optional Studio Hi-Fi enhancer with soft-clipping headroom protection, `-14 LUFS` loudness normalization, skip silence, and crossfade (0 to 12 seconds).
+- Mono audio downmix, L/R channel balance slider, optional Studio Hi-Fi enhancer with soft-clipping headroom protection, `-14 LUFS` loudness normalization, skip silence, and true dual-player crossfade (0 to 12 seconds).
 
 ### Lyrics and translations
 - Fetches synced and word-level lyrics from Better Lyrics (Apple TTML), Unison, LRCLib, and YouTube Music with automatic fallback and manual source switching.
@@ -110,14 +111,16 @@ D'Music talks directly to YouTube Music's InnerTube API and plays audio and vide
 - Listen Together (Jam) rooms with host playback sync and guest auto-switching.
 - Built-in ListenBrainz and Last.fm scrobbling, microphone song recognition, and Spotify playlist import.
 
-### Offline library and statistics
-- Downloads audio as `.m4a` or `.opus` alongside album covers and offline synced lyrics (including romanization and your chosen translation language).
-- Custom download folder picker (default `Music/D'Music` or any SAF folder), batch offline lyric sync, and offline-only mode.
-- Local SQLite play counter, total listening time, recently played list, and automatic JSON history backup under `Download/DMusic/`.
+### Offline library, local playlists, and statistics
+- Interactive download queue with **Wi-Fi Only Downloads** (auto-pauses on metered 4G/5G and auto-resumes on Wi-Fi) plus per-track Pause, Resume from `.part` byte offset, Force-Cellular, Retry, and Cancel controls.
+- Full offline **Local Playlists** (no Google account required): create, edit, reorder tracks, save any active playback queue as a playlist, and export/import `.m3u8` (universal) or `.json` files. Local playlists also appear in Android Auto and JSON backups.
+- Downloads audio as `.m4a` or `.opus` alongside album covers and offline synced lyrics (including romanization and your chosen translation language), with custom SAF download folders, batch offline lyric sync, and offline-only mode.
+- Local SQLite play counter, total listening time, recently played list, and full JSON v2 settings/playlist/history backup under `Download/DMusic/`.
 
-### Themes and customization
+### Themes, Dynamic Island, and customization
+- **Punch-hole Dynamic Island Studio:** wraps physical front camera punch-holes (Samsung Galaxy A56, Pixel, Xiaomi, etc.) with 1-tap hardware `DisplayCutout` auto-calibration, 4 camera placement modes (`Center`, `Left`, `Right`, `Below`), gap/height/Y-offset sliders, spring expand/collapse physics, and 4 surface styles (`OLED`, `Glass`, `Artwork`, `Frosted Light`).
 - 30 built-in themes plus community theme import, four appearance modes (System, Dark, Light, Match Song), and 10 selectable fonts configurable separately for the UI and lyrics.
-- Custom Home banner (current album art, gradients, or a photo from your gallery), 4 seekbar styles, 5 visualizers, and a notification customizer (extra buttons, cover style, and subtitle format).
+- Custom Home banner (current album art, gradients, or a photo from your gallery), 4 seekbar styles, 5 visualizers, home-screen widgets, and a notification customizer (extra buttons, cover style, and subtitle format).
 
 ## Installation
 

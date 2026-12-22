@@ -445,8 +445,10 @@ class MusicApiClient(
             }
         }
         val datasync = (between(html, "\"datasyncId\":\"", "\"") ?: between(html, "\"DATASYNC_ID\":\"", "\""))?.split("||", limit = 2)
-        val pageId = datasync?.let { (p, u) -> p.takeIf { u.isNotEmpty() } }
-        val userId = datasync?.let { (p, u) -> if (u.isEmpty()) p else u }?.takeIf { it.isNotEmpty() }
+        val dsPrimary = datasync?.getOrNull(0).orEmpty()
+        val dsUser = datasync?.getOrNull(1).orEmpty()
+        val pageId = dsPrimary.takeIf { it.isNotEmpty() && dsUser.isNotEmpty() }
+        val userId = (if (dsUser.isEmpty()) dsPrimary else dsUser).takeIf { it.isNotEmpty() }
         val sessionIndex = between(html, "\"SESSION_INDEX\":\"", "\"")?.toIntOrNull() ?: 0
         val visitorData = between(html, "\"VISITOR_DATA\":\"", "\"")?.takeIf { it.isNotEmpty() }
 

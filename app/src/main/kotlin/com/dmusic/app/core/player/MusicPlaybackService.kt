@@ -193,6 +193,17 @@ class MusicPlaybackService : MediaLibraryService() {
                 else controller.pauseFromExternalControl()
             }
 
+            // Guard against Media3 empty-list wipes after out-of-band Android Auto / Bluetooth resumption handoffs!
+            override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) {
+                if (mediaItems.isEmpty()) return
+                super.setMediaItems(mediaItems, resetPosition)
+            }
+
+            override fun setMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long) {
+                if (mediaItems.isEmpty()) return
+                super.setMediaItems(mediaItems, startIndex, startPositionMs)
+            }
+
             override fun seekToNext() = controller.skipNext()
             override fun seekToNextMediaItem() = controller.skipNext()
             override fun seekToPrevious() = controller.skipPrevious()
@@ -302,11 +313,13 @@ class MusicPlaybackService : MediaLibraryService() {
             ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = serviceScope.future {
                 val allItems = withContext(Dispatchers.IO) {
                     val stats = runCatching { database.getListeningStats() }.getOrDefault(com.dmusic.app.core.database.ListeningStats())
+                    val locals = runCatching { database.listLocalPlaylists() }.getOrDefault(emptyList())
                     autoTree.childrenFor(
                         parentId = parentId,
                         stats = stats,
                         downloads = downloadManager.downloads.value,
                         offlinePlaylists = downloadManager.offlinePlaylists.value,
+                        localPlaylists = locals,
                     )
                 }
                 val paged = AndroidAutoLibraryTree.paginate(allItems, page, pageSize.coerceIn(1, 100))
@@ -462,6 +475,11 @@ class MusicPlaybackService : MediaLibraryService() {
                 lockscreenEnabledFlag = s.lockscreenEnabled
                 globalLyricOffsetMs = s.lyricOffsetMs
                 app.container.proxyController.update(s.proxyMode, s.proxyCustomUrl)
+                downloadManager.setWifiOnlyPolicy(
+                    wifiOnly = s.downloadWifiOnly,
+                    isOnline = app.container.networkMonitor.isOnline,
+                    isMetered = app.container.networkMonitor.isMetered,
+                )
                 controller.updateSettings(s)
                 app.container.discordRpc.updateSettings(s)
             }
@@ -490,6 +508,9 @@ class MusicPlaybackService : MediaLibraryService() {
                         style = it.dynamicIslandStyle,
                         surface = it.dynamicIslandSurface,
                         size = it.dynamicIslandSize,
+                        cameraMode = it.dynamicIslandCameraMode,
+                        cutoutGapDp = it.dynamicIslandCutoutGapDp,
+                        compactHeightDp = it.dynamicIslandCompactHeightDp,
                         showWaveform = it.dynamicIslandShowWaveform,
                         offsetXdp = it.dynamicIslandOffsetX,
                         offsetYdp = it.dynamicIslandOffsetY,

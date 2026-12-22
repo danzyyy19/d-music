@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.dmusic.app.BuildConfig
 import com.dmusic.app.core.database.HistoryBackupRow
+import com.dmusic.app.core.database.LocalPlaylistExportPayload
 import com.dmusic.app.core.database.MusicDatabase
 import com.dmusic.app.core.database.OfflinePlaylistBackupRow
 import com.dmusic.app.core.network.ProxyMode
@@ -54,7 +55,21 @@ data class SettingsBackupPayload(
     val lockscreenShowRomanization: Boolean = false,
     val lockscreenShowTranslation: Boolean = true,
     val dynamicIslandLyricsEnabled: Boolean = false,
+    val dynamicIslandStyle: String = DynamicIslandStyle.Lyrics.name,
+    val dynamicIslandSurface: String = DynamicIslandSurface.OledBlack.name,
+    val dynamicIslandSize: String = DynamicIslandSize.Medium.name,
+    val dynamicIslandCameraMode: String = DynamicIslandCameraMode.WrapCenter.name,
+    val dynamicIslandCutoutGapDp: Int = 30,
+    val dynamicIslandCompactHeightDp: Int = 34,
+    val dynamicIslandShowWaveform: Boolean = true,
+    val dynamicIslandHideInApp: Boolean = true,
+    val dynamicIslandHideWhenPaused: Boolean = true,
+    val dynamicIslandOffsetX: Int = 0,
+    val dynamicIslandOffsetY: Int = 6,
     val highQualityPremium: Boolean = true,
+    val wifiAudioQuality: String = AudioQualityTier.Ultra.name,
+    val cellularAudioQuality: String = AudioQualityTier.Medium.name,
+    val downloadWifiOnly: Boolean = false,
     val volumeNormalization: Boolean = true,
     val skipSilence: Boolean = false,
     val sponsorBlockEnabled: Boolean = true,
@@ -63,10 +78,13 @@ data class SettingsBackupPayload(
     val eqEnabled: Boolean = false,
     val eqPresetName: String = "Flat",
     val eqBandsDb: List<Float> = List(10) { 0f },
+    val monoAudio: Boolean = false,
+    val audioBalance: Float = 0f,
     val btAutoEqEnabled: Boolean = true,
     val btDeviceEqProfilesJson: String = "{}",
     val crossfadeSec: Int = 0,
     val smoothAudioDucking: Boolean = true,
+    val autoResumeAfterMedia: Boolean = true,
     val audioCacheLimitMb: Int = 250,
     val notifArtStyle: String = NotificationArtStyle.Original.name,
     val notifActionLeft: String = NotificationActionChoice.Like.name,
@@ -82,13 +100,15 @@ data class SettingsBackupPayload(
 
 @Serializable
 data class DMusicBackupArchive(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val appVersion: String = BuildConfig.VERSION_NAME,
     val exportedAtMs: Long = System.currentTimeMillis(),
     val settings: SettingsBackupPayload = SettingsBackupPayload(),
     val history: List<HistoryBackupRow> = emptyList(),
     val lyricOffsets: Map<String, Int> = emptyMap(),
     val offlinePlaylists: List<OfflinePlaylistBackupRow> = emptyList(),
+    val likedTrackIds: List<String> = emptyList(),
+    val localPlaylists: List<LocalPlaylistExportPayload> = emptyList(),
 )
 
 data class BackupRestoreSummary(
@@ -155,7 +175,21 @@ class AppBackupManager(
             lockscreenShowRomanization = s.lockscreenShowRomanization,
             lockscreenShowTranslation = s.lockscreenShowTranslation,
             dynamicIslandLyricsEnabled = s.dynamicIslandLyricsEnabled,
+            dynamicIslandStyle = s.dynamicIslandStyle.name,
+            dynamicIslandSurface = s.dynamicIslandSurface.name,
+            dynamicIslandSize = s.dynamicIslandSize.name,
+            dynamicIslandCameraMode = s.dynamicIslandCameraMode.name,
+            dynamicIslandCutoutGapDp = s.dynamicIslandCutoutGapDp,
+            dynamicIslandCompactHeightDp = s.dynamicIslandCompactHeightDp,
+            dynamicIslandShowWaveform = s.dynamicIslandShowWaveform,
+            dynamicIslandHideInApp = s.dynamicIslandHideInApp,
+            dynamicIslandHideWhenPaused = s.dynamicIslandHideWhenPaused,
+            dynamicIslandOffsetX = s.dynamicIslandOffsetX,
+            dynamicIslandOffsetY = s.dynamicIslandOffsetY,
             highQualityPremium = s.highQualityPremium,
+            wifiAudioQuality = s.wifiAudioQuality.name,
+            cellularAudioQuality = s.cellularAudioQuality.name,
+            downloadWifiOnly = s.downloadWifiOnly,
             volumeNormalization = s.volumeNormalization,
             skipSilence = s.skipSilence,
             sponsorBlockEnabled = s.sponsorBlockEnabled,
@@ -164,10 +198,13 @@ class AppBackupManager(
             eqEnabled = s.eqEnabled,
             eqPresetName = s.eqPresetName,
             eqBandsDb = s.eqBandsDb,
+            monoAudio = s.monoAudio,
+            audioBalance = s.audioBalance,
             btAutoEqEnabled = s.btAutoEqEnabled,
             btDeviceEqProfilesJson = s.btDeviceEqProfilesJson,
             crossfadeSec = s.crossfadeSec,
             smoothAudioDucking = s.smoothAudioDucking,
+            autoResumeAfterMedia = s.autoResumeAfterMedia,
             audioCacheLimitMb = s.audioCacheLimitMb,
             notifArtStyle = s.notifArtStyle.name,
             notifActionLeft = s.notifActionLeft.name,
@@ -181,13 +218,15 @@ class AppBackupManager(
             localMusicFolders = s.localMusicFolders.sorted(),
         )
         val archive = DMusicBackupArchive(
-            schemaVersion = 1,
+            schemaVersion = 2,
             appVersion = BuildConfig.VERSION_NAME,
             exportedAtMs = System.currentTimeMillis(),
             settings = payload,
             history = database.exportHistoryForBackup(),
             lyricOffsets = database.exportLyricOffsetsForBackup(),
             offlinePlaylists = database.exportOfflinePlaylistsMetaForBackup(),
+            likedTrackIds = database.listLikedIds().toList(),
+            localPlaylists = database.exportLocalPlaylistsForBackup(),
         )
         json.encodeToString(archive)
     }
@@ -250,7 +289,21 @@ class AppBackupManager(
             lockscreenShowRomanization = p.lockscreenShowRomanization,
             lockscreenShowTranslation = p.lockscreenShowTranslation,
             dynamicIslandLyricsEnabled = p.dynamicIslandLyricsEnabled,
+            dynamicIslandStyle = DynamicIslandStyle.entries.firstOrNull { it.name == p.dynamicIslandStyle } ?: curSettings.dynamicIslandStyle,
+            dynamicIslandSurface = DynamicIslandSurface.entries.firstOrNull { it.name == p.dynamicIslandSurface } ?: curSettings.dynamicIslandSurface,
+            dynamicIslandSize = DynamicIslandSize.entries.firstOrNull { it.name == p.dynamicIslandSize } ?: curSettings.dynamicIslandSize,
+            dynamicIslandCameraMode = DynamicIslandCameraMode.entries.firstOrNull { it.name == p.dynamicIslandCameraMode } ?: curSettings.dynamicIslandCameraMode,
+            dynamicIslandCutoutGapDp = p.dynamicIslandCutoutGapDp.coerceIn(0, 64),
+            dynamicIslandCompactHeightDp = p.dynamicIslandCompactHeightDp.coerceIn(28, 48),
+            dynamicIslandShowWaveform = p.dynamicIslandShowWaveform,
+            dynamicIslandHideInApp = p.dynamicIslandHideInApp,
+            dynamicIslandHideWhenPaused = p.dynamicIslandHideWhenPaused,
+            dynamicIslandOffsetX = p.dynamicIslandOffsetX.coerceIn(-120, 120),
+            dynamicIslandOffsetY = p.dynamicIslandOffsetY.coerceIn(-12, 160),
             highQualityPremium = p.highQualityPremium,
+            wifiAudioQuality = AudioQualityTier.entries.firstOrNull { it.name == p.wifiAudioQuality } ?: curSettings.wifiAudioQuality,
+            cellularAudioQuality = AudioQualityTier.entries.firstOrNull { it.name == p.cellularAudioQuality } ?: curSettings.cellularAudioQuality,
+            downloadWifiOnly = p.downloadWifiOnly,
             volumeNormalization = p.volumeNormalization,
             skipSilence = p.skipSilence,
             sponsorBlockEnabled = p.sponsorBlockEnabled,
@@ -259,10 +312,13 @@ class AppBackupManager(
             eqEnabled = p.eqEnabled,
             eqPresetName = p.eqPresetName.ifBlank { "Flat" },
             eqBandsDb = if (p.eqBandsDb.size == 10) p.eqBandsDb else curSettings.eqBandsDb,
+            monoAudio = p.monoAudio,
+            audioBalance = p.audioBalance.coerceIn(-1f, 1f),
             btAutoEqEnabled = p.btAutoEqEnabled,
             btDeviceEqProfilesJson = p.btDeviceEqProfilesJson.ifBlank { "{}" },
             crossfadeSec = p.crossfadeSec.coerceIn(0, 12),
             smoothAudioDucking = p.smoothAudioDucking,
+            autoResumeAfterMedia = p.autoResumeAfterMedia,
             audioCacheLimitMb = p.audioCacheLimitMb.coerceIn(0, 2048),
             notifArtStyle = NotificationArtStyle.entries.firstOrNull { it.name == p.notifArtStyle } ?: curSettings.notifArtStyle,
             notifActionLeft = NotificationActionChoice.entries.firstOrNull { it.name == p.notifActionLeft } ?: curSettings.notifActionLeft,
@@ -280,10 +336,14 @@ class AppBackupManager(
         val histCount = database.importHistoryFromBackup(archive.history)
         database.importLyricOffsetsFromBackup(archive.lyricOffsets)
         database.importOfflinePlaylistsMetaFromBackup(archive.offlinePlaylists)
+        if (archive.likedTrackIds.isNotEmpty()) {
+            database.mergeLikedIds(archive.likedTrackIds)
+        }
+        val localPlCount = database.importLocalPlaylistsFromBackup(archive.localPlaylists)
         BackupRestoreSummary(
             historyRestored = histCount,
             offsetsRestored = archive.lyricOffsets.size,
-            playlistsRestored = archive.offlinePlaylists.size,
+            playlistsRestored = archive.offlinePlaylists.size + localPlCount,
             languageChanged = restoredLang != curSettings.appLanguage,
         )
     }

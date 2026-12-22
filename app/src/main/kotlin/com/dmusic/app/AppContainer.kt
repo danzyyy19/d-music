@@ -126,12 +126,14 @@ class AppContainer(context: Context) {
             backgroundHttpClient.connectionPool.evictAll()
         }
         networkMonitor.registerListener { prev, cur ->
-            // On Wi-Fi <-> 4G/5G handoff or reconnect, immediately drop half-open NAT sockets!
+            // On Wi-Fi <-> 4G/5G handoff or reconnect, drop half-open NAT sockets AND stale ISP/NAT64 DNS entries!
             if (cur.isOnline && (!prev.isOnline || cur.networkGeneration != prev.networkGeneration)) {
+                NetworkFactory.sharedDns.clearAll()
                 httpClient.connectionPool.evictAll()
                 imageHttpClient.connectionPool.evictAll()
                 backgroundHttpClient.connectionPool.evictAll()
             }
+            downloadManager.onNetworkChanged(isOnline = cur.isOnline, isMetered = cur.isMetered)
             playerController.onNetworkStatusChanged(prev, cur)
         }
         playerController.attachJamHostBridge(

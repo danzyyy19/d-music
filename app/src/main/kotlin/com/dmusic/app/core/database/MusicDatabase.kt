@@ -98,6 +98,39 @@ data class OfflinePlaylistBackupRow(
     val videoIds: List<String> = emptyList(),
 )
 
+data class LocalPlaylistRecord(
+    val id: String,
+    val title: String,
+    val description: String = "",
+    val tracks: List<Track> = emptyList(),
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+) {
+    val thumbUrl: String?
+        get() = tracks.firstNotNullOfOrNull { it.bestThumbUrl(360) }
+}
+
+@Serializable
+data class LocalPlaylistExportTrack(
+    val id: String,
+    val title: String,
+    val artists: List<String> = emptyList(),
+    val album: String? = null,
+    val durationSec: Int? = null,
+    val thumbUrl: String? = null,
+    val localUri: String? = null,
+)
+
+@Serializable
+data class LocalPlaylistExportPayload(
+    val format: String = "dmusic-playlist-v1",
+    val id: String = "",
+    val title: String,
+    val description: String = "",
+    val exportedAtMs: Long = System.currentTimeMillis(),
+    val tracks: List<LocalPlaylistExportTrack> = emptyList(),
+)
+
 data class SavedMelodyFingerprint(
     val id: Long = 0L,
     val videoId: String,
@@ -292,6 +325,30 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
             )
             """.trimIndent()
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS local_playlists (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS local_playlist_tracks (
+                playlist_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                video_id TEXT NOT NULL,
+                track_json TEXT NOT NULL,
+                added_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (playlist_id, position)
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_local_pl_tracks_pl ON local_playlist_tracks(playlist_id, position)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -309,6 +366,231 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
                     """.trimIndent()
                 )
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ Local Offline Playlists (Zero Google Sign-In Required!)
+
+    @Synchronized
+    fun listLocalPlaylists(): List<LocalPlaylistRecord> {
+        val playlists = mutableListOf<LocalPlaylistRecord>()
+        readableDatabase.rawQuery(
+            "SELECT id, title, description, created_at_ms, updated_at_ms FROM local_playlists ORDER BY updated_at_ms DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val tracks = readLocalPlaylistTracksLocked(id)
+                playlists.add(
+                    LocalPlaylistRecord(
+                        id = id,
+                        title = c.getString(1),
+                        description = c.getString(2).orEmpty(),
+                        tracks = tracks,
+                        createdAtMs = c.getLong(3),
+                        updatedAtMs = c.getLong(4),
+                    )
+                )
+            }
+        }
+        return playlists
+    }
+
+    @Synchronized
+    fun getLocalPlaylist(id: String): LocalPlaylistRecord? {
+        readableDatabase.rawQuery(
+            "SELECT id, title, description, created_at_ms, updated_at_ms FROM local_playlists WHERE id = ? LIMIT 1",
+            arrayOf(id),
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return LocalPlaylistRecord(
+                id = c.getString(0),
+                title = c.getString(1),
+                description = c.getString(2).orEmpty(),
+                tracks = readLocalPlaylistTracksLocked(id),
+                createdAtMs = c.getLong(3),
+                updatedAtMs = c.getLong(4),
+            )
+        }
+    }
+
+    @Synchronized
+    fun createLocalPlaylist(
+        title: String,
+        description: String = "",
+        initialTracks: List<Track> = emptyList(),
+        forcedId: String? = null,
+    ): LocalPlaylistRecord {
+        val cleanTitle = title.trim().ifBlank { "Playlist Lokal" }
+        val cleanDesc = description.trim()
+        val now = System.currentTimeMillis()
+        val id = forcedId?.takeIf { it.startsWith("local:") }
+            ?: "local:${now}_${(Math.random() * 100_000).toInt()}"
+        writableDatabase.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put("id", id)
+                put("title", cleanTitle)
+                put("description", cleanDesc)
+                put("created_at_ms", now)
+                put("updated_at_ms", now)
+            }
+            writableDatabase.insertWithOnConflict("local_playlists", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            writeLocalPlaylistTracksLocked(id, initialTracks, now)
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+        return LocalPlaylistRecord(
+            id = id,
+            title = cleanTitle,
+            description = cleanDesc,
+            tracks = initialTracks,
+            createdAtMs = now,
+            updatedAtMs = now,
+        )
+    }
+
+    @Synchronized
+    fun renameLocalPlaylist(id: String, newTitle: String, newDescription: String) {
+        val cleanTitle = newTitle.trim().ifBlank { return }
+        val cv = ContentValues().apply {
+            put("title", cleanTitle)
+            put("description", newDescription.trim())
+            put("updated_at_ms", System.currentTimeMillis())
+        }
+        writableDatabase.update("local_playlists", cv, "id = ?", arrayOf(id))
+    }
+
+    @Synchronized
+    fun deleteLocalPlaylist(id: String) {
+        writableDatabase.beginTransaction()
+        try {
+            writableDatabase.delete("local_playlist_tracks", "playlist_id = ?", arrayOf(id))
+            writableDatabase.delete("local_playlists", "id = ?", arrayOf(id))
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun addTrackToLocalPlaylist(playlistId: String, track: Track): Boolean {
+        val current = readLocalPlaylistTracksLocked(playlistId)
+        if (current.any { it.id == track.id }) return false
+        val updated = current + track
+        val now = System.currentTimeMillis()
+        writableDatabase.beginTransaction()
+        try {
+            writeLocalPlaylistTracksLocked(playlistId, updated, now)
+            writableDatabase.update(
+                "local_playlists",
+                ContentValues().apply { put("updated_at_ms", now) },
+                "id = ?",
+                arrayOf(playlistId),
+            )
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+        return true
+    }
+
+    @Synchronized
+    fun removeTrackFromLocalPlaylist(playlistId: String, videoId: String) {
+        val current = readLocalPlaylistTracksLocked(playlistId)
+        val idx = current.indexOfFirst { it.id == videoId }
+        if (idx < 0) return
+        val updated = current.toMutableList().apply { removeAt(idx) }
+        val now = System.currentTimeMillis()
+        writableDatabase.beginTransaction()
+        try {
+            writeLocalPlaylistTracksLocked(playlistId, updated, now)
+            writableDatabase.update(
+                "local_playlists",
+                ContentValues().apply { put("updated_at_ms", now) },
+                "id = ?",
+                arrayOf(playlistId),
+            )
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun moveLocalPlaylistTrack(playlistId: String, fromIndex: Int, toIndex: Int): List<Track> {
+        val current = readLocalPlaylistTracksLocked(playlistId)
+        if (fromIndex !in current.indices || toIndex !in current.indices || fromIndex == toIndex) return current
+        val updated = current.toMutableList().apply {
+            val moved = removeAt(fromIndex)
+            add(toIndex, moved)
+        }
+        val now = System.currentTimeMillis()
+        writableDatabase.beginTransaction()
+        try {
+            writeLocalPlaylistTracksLocked(playlistId, updated, now)
+            writableDatabase.update(
+                "local_playlists",
+                ContentValues().apply { put("updated_at_ms", now) },
+                "id = ?",
+                arrayOf(playlistId),
+            )
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+        return updated
+    }
+
+    @Synchronized
+    fun exportLocalPlaylistsForBackup(): List<LocalPlaylistExportPayload> {
+        return listLocalPlaylists().map { toExportPayload(it) }
+    }
+
+    @Synchronized
+    fun importLocalPlaylistsFromBackup(items: List<LocalPlaylistExportPayload>): Int {
+        var count = 0
+        items.forEach { pl ->
+            val tracks = pl.tracks.map { fromExportTrack(it) }
+            createLocalPlaylist(
+                title = pl.title,
+                description = pl.description,
+                initialTracks = tracks,
+                forcedId = pl.id.takeIf { it.startsWith("local:") },
+            )
+            count++
+        }
+        return count
+    }
+
+    private fun readLocalPlaylistTracksLocked(playlistId: String): List<Track> {
+        val out = mutableListOf<Track>()
+        readableDatabase.rawQuery(
+            "SELECT track_json FROM local_playlist_tracks WHERE playlist_id = ? ORDER BY position ASC",
+            arrayOf(playlistId),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val raw = c.getString(0).orEmpty()
+                val dto = runCatching { backupJson.decodeFromString<LocalPlaylistExportTrack>(raw) }.getOrNull()
+                if (dto != null) out.add(fromExportTrack(dto))
+            }
+        }
+        return out
+    }
+
+    private fun writeLocalPlaylistTracksLocked(playlistId: String, tracks: List<Track>, now: Long) {
+        writableDatabase.delete("local_playlist_tracks", "playlist_id = ?", arrayOf(playlistId))
+        tracks.forEachIndexed { idx, track ->
+            val dto = toExportTrack(track)
+            val cv = ContentValues().apply {
+                put("playlist_id", playlistId)
+                put("position", idx)
+                put("video_id", track.id)
+                put("track_json", backupJson.encodeToString(dto))
+                put("added_at_ms", now)
+            }
+            writableDatabase.insert("local_playlist_tracks", null, cv)
         }
     }
 
@@ -1321,8 +1603,127 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
 
     companion object {
         private const val DB_NAME = "danzy_music.db"
-        private const val DB_VERSION = 7
+        private const val DB_VERSION = 8
         private const val BACKUP_FILE_NAME = "dmusic_history_backup.json"
+        private val exportJsonCodec = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
+
+        internal fun toExportTrack(track: Track): LocalPlaylistExportTrack = LocalPlaylistExportTrack(
+            id = track.id,
+            title = track.title,
+            artists = track.artists.map { it.name }.filter { it.isNotBlank() },
+            album = track.album?.name,
+            durationSec = track.durationSec,
+            thumbUrl = track.bestThumbUrl(360),
+            localUri = track.localUri,
+        )
+
+        internal fun fromExportTrack(dto: LocalPlaylistExportTrack): Track = Track(
+            id = dto.id,
+            title = dto.title,
+            artists = dto.artists.map { Link(it) },
+            album = dto.album?.takeIf { it.isNotBlank() }?.let { Link(it) },
+            durationSec = dto.durationSec,
+            thumbs = dto.thumbUrl?.takeIf { it.isNotBlank() }?.let { listOf(Thumb(it, 360, 360)) }.orEmpty(),
+            localUri = dto.localUri,
+        )
+
+        internal fun toExportPayload(record: LocalPlaylistRecord): LocalPlaylistExportPayload =
+            LocalPlaylistExportPayload(
+                id = record.id,
+                title = record.title,
+                description = record.description,
+                tracks = record.tracks.map { toExportTrack(it) },
+            )
+
+        /** Exports a Local Offline Playlist as portable D'Music JSON (preserves artwork, IDs & local paths). */
+        fun exportLocalPlaylistJson(record: LocalPlaylistRecord): String =
+            exportJsonCodec.encodeToString(toExportPayload(record))
+
+        /** Exports a Local Offline Playlist as universal Extended M3U8 (works in VLC, Poweramp, foobar2000 & D'Music). */
+        fun exportLocalPlaylistM3u8(record: LocalPlaylistRecord, downloadsById: Map<String, DownloadedTrack> = emptyMap()): String =
+            buildString {
+                append("#EXTM3U\n")
+                append("#PLAYLIST:${record.title.replace("\n", " ").trim()}\n")
+                record.tracks.forEach { t ->
+                    val dur = t.durationSec ?: -1
+                    val label = if (t.artistLine.isNotBlank()) "${t.artistLine} - ${t.title}" else t.title
+                    append("#EXTINF:$dur,$label\n")
+                    val dl = downloadsById[t.id]
+                    val target = when {
+                        !t.localUri.isNullOrBlank() -> t.localUri
+                        dl != null -> dl.audioPath
+                        else -> "https://music.youtube.com/watch?v=${t.id}"
+                    }
+                    append("$target\n")
+                }
+            }
+
+        /** Parses an imported `.json` OR `.m3u8` / `.m3u` playlist text back into a title + Track list. */
+        fun parseImportedPlaylist(fallbackTitle: String, rawContent: String): Pair<String, List<Track>> {
+            val trimmed = rawContent.trim()
+            if (trimmed.startsWith("{")) {
+                val payload = exportJsonCodec.decodeFromString<LocalPlaylistExportPayload>(trimmed)
+                val title = payload.title.trim().ifBlank { fallbackTitle }
+                return title to payload.tracks.map { fromExportTrack(it) }
+            }
+            // Extended M3U / M3U8 parser
+            var plTitle = fallbackTitle.substringBeforeLast('.').ifBlank { "Playlist Impor" }
+            var pendingTitle = ""
+            var pendingArtist = ""
+            var pendingDur: Int? = null
+            val tracks = mutableListOf<Track>()
+            val ytIdRegex = Regex("""(?:[?&]v=|youtu\.be/)([A-Za-z0-9_-]{11})""")
+            trimmed.lines().forEach { rawLine ->
+                val line = rawLine.trim()
+                if (line.isBlank()) return@forEach
+                when {
+                    line.startsWith("#PLAYLIST:", ignoreCase = true) -> {
+                        val name = line.substringAfter(':').trim()
+                        if (name.isNotBlank()) plTitle = name
+                    }
+                    line.startsWith("#EXTINF:", ignoreCase = true) -> {
+                        val rest = line.substringAfter(':')
+                        val durPart = rest.substringBefore(',').trim().toIntOrNull()
+                        pendingDur = durPart?.takeIf { it > 0 }
+                        val info = rest.substringAfter(',', "").trim()
+                        if (" - " in info) {
+                            pendingArtist = info.substringBefore(" - ").trim()
+                            pendingTitle = info.substringAfter(" - ").trim()
+                        } else {
+                            pendingArtist = ""
+                            pendingTitle = info
+                        }
+                    }
+                    !line.startsWith("#") -> {
+                        val ytId = ytIdRegex.find(line)?.groupValues?.get(1)
+                        val track = if (ytId != null) {
+                            Track(
+                                id = ytId,
+                                title = pendingTitle.ifBlank { "Lagu $ytId" },
+                                artists = if (pendingArtist.isNotBlank()) listOf(Link(pendingArtist)) else emptyList(),
+                                durationSec = pendingDur,
+                                thumbs = listOf(Thumb("https://i.ytimg.com/vi/$ytId/hqdefault.jpg", 480, 360)),
+                            )
+                        } else {
+                            val localKey = "local_${line.hashCode().toUInt().toString(16)}"
+                            val fileName = line.substringAfterLast('/').substringBeforeLast('.')
+                            Track(
+                                id = localKey,
+                                title = pendingTitle.ifBlank { fileName.ifBlank { "Audio Lokal" } },
+                                artists = if (pendingArtist.isNotBlank()) listOf(Link(pendingArtist)) else emptyList(),
+                                durationSec = pendingDur,
+                                localUri = line,
+                            )
+                        }
+                        tracks.add(track)
+                        pendingTitle = ""
+                        pendingArtist = ""
+                        pendingDur = null
+                    }
+                }
+            }
+            return plTitle to tracks
+        }
 
         private val MONTH_NAMES_ID = arrayOf(
             "Januari", "Februari", "Maret", "April", "Mei", "Juni",

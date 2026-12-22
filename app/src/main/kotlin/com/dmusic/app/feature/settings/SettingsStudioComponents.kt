@@ -79,6 +79,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.dmusic.app.core.designsystem.LocalAppVisuals
 import com.dmusic.app.core.model.Track
+import com.dmusic.app.core.vault.DynamicIslandCameraMode
 import com.dmusic.app.core.vault.DynamicIslandSize
 import com.dmusic.app.core.vault.DynamicIslandStyle
 import com.dmusic.app.core.vault.DynamicIslandSurface
@@ -922,15 +923,25 @@ internal fun DynamicIslandStudioSection(
     onSetStyle: (DynamicIslandStyle) -> Unit,
     onSetSurface: (DynamicIslandSurface) -> Unit,
     onSetSize: (DynamicIslandSize) -> Unit,
+    onSetCameraMode: (DynamicIslandCameraMode) -> Unit,
+    onSetCutoutGapDp: (Int) -> Unit,
+    onSetCompactHeightDp: (Int) -> Unit,
+    onAutoCalibrateCutout: () -> Unit,
     onSetShowWaveform: (Boolean) -> Unit,
     onSetHideInApp: (Boolean) -> Unit,
     onSetHideWhenPaused: (Boolean) -> Unit,
     onSetOffset: (Int, Int) -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val detectedCutout = remember(context) {
+        com.dmusic.app.core.player.DynamicIslandLyricsOverlay.detectDeviceCutout(context)
+    }
     var previewExpanded by remember { mutableStateOf(false) }
     var draftX by remember(settings.dynamicIslandOffsetX) { mutableFloatStateOf(settings.dynamicIslandOffsetX.toFloat()) }
     var draftY by remember(settings.dynamicIslandOffsetY) { mutableFloatStateOf(settings.dynamicIslandOffsetY.toFloat()) }
+    var draftGap by remember(settings.dynamicIslandCutoutGapDp) { mutableFloatStateOf(settings.dynamicIslandCutoutGapDp.toFloat()) }
+    var draftHeight by remember(settings.dynamicIslandCompactHeightDp) { mutableFloatStateOf(settings.dynamicIslandCompactHeightDp.toFloat()) }
 
     val title = currentTrack?.title ?: "Sesi Potret"
     val artist = currentTrack?.artistLine ?: "eńau, Ari Lesmana"
@@ -952,25 +963,35 @@ internal fun DynamicIslandStudioSection(
     }
     val primaryInk = if (isLightSurface) Color(0xFF111218) else Color.White
     val secondaryInk = if (isLightSurface) Color(0x99111218) else Color(0xAAFFFFFF)
+    val previewAccent = if (isLightSurface) visuals.accent.copy(alpha = 0.92f) else visuals.accent
 
-    val compactTargetW = when (settings.dynamicIslandStyle) {
-        DynamicIslandStyle.Minimal -> 152.dp
-        DynamicIslandStyle.Lyrics -> 238.dp
-        DynamicIslandStyle.TrackInfo -> 228.dp
+    val isCenterWrap = settings.dynamicIslandCameraMode == DynamicIslandCameraMode.WrapCenter && draftGap.roundToInt() > 0
+    val showChin = isCenterWrap && settings.dynamicIslandStyle != DynamicIslandStyle.Minimal
+
+    val compactTargetW = when {
+        isCenterWrap && settings.dynamicIslandStyle == DynamicIslandStyle.Minimal -> (112f + draftGap).dp
+        isCenterWrap -> (190f + draftGap * 0.45f).dp
+        settings.dynamicIslandStyle == DynamicIslandStyle.Minimal -> (146f + if (settings.dynamicIslandCameraMode == DynamicIslandCameraMode.BelowCamera) 0f else draftGap).dp
+        settings.dynamicIslandStyle == DynamicIslandStyle.Lyrics -> (236f + if (settings.dynamicIslandCameraMode == DynamicIslandCameraMode.BelowCamera) 0f else draftGap * 0.5f).dp
+        else -> (228f + if (settings.dynamicIslandCameraMode == DynamicIslandCameraMode.BelowCamera) 0f else draftGap * 0.5f).dp
     } * settings.dynamicIslandSize.widthFactor
 
     val pillWidth by animateDpAsState(
-        targetValue = if (previewExpanded) 316.dp else compactTargetW.coerceIn(136.dp, 286.dp),
+        targetValue = if (previewExpanded) 316.dp else compactTargetW.coerceIn(132.dp, 294.dp),
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
         label = "island_w",
     )
     val pillHeight by animateDpAsState(
-        targetValue = if (previewExpanded) 156.dp else if (settings.dynamicIslandStyle == DynamicIslandStyle.TrackInfo) 40.dp else 36.dp,
+        targetValue = if (previewExpanded) {
+            if (settings.dynamicIslandCameraMode == DynamicIslandCameraMode.BelowCamera) 156.dp else 174.dp
+        } else {
+            (draftHeight + if (showChin) 24f else 0f).dp
+        },
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
         label = "island_h",
     )
     val pillCorner by animateDpAsState(
-        targetValue = if (previewExpanded) 30.dp else 20.dp,
+        targetValue = if (previewExpanded) 30.dp else if (showChin) 22.dp else (draftHeight * 0.5f).dp,
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f),
         label = "island_r",
     )
@@ -981,11 +1002,11 @@ internal fun DynamicIslandStudioSection(
             .padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Realistic phone top status-bar preview stage (tap island to spring-morph!)
+        // Realistic punch-hole phone top preview stage (tap island to spring-morph!)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (previewExpanded) 216.dp else 112.dp)
+                .height(if (previewExpanded) 232.dp else if (showChin) 138.dp else 114.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(
                     Brush.verticalGradient(
@@ -1000,7 +1021,7 @@ internal fun DynamicIslandStudioSection(
                 ) { previewExpanded = !previewExpanded }
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
-            // Subtle simulated status bar clock & indicators
+            // Subtle simulated status bar clock & prompt
             Row(
                 modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1019,11 +1040,18 @@ internal fun DynamicIslandStudioSection(
                 )
             }
 
+            // When BelowCamera mode: draw simulated punch-hole camera cleanly ABOVE the pill
+            if (settings.dynamicIslandCameraMode == DynamicIslandCameraMode.BelowCamera) {
+                SimulatedPunchHoleLens(
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp),
+                )
+            }
+
             // Live Spring-Morphing iPhone Dynamic Island Pill
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 24.dp)
+                    .padding(top = if (settings.dynamicIslandCameraMode == DynamicIslandCameraMode.BelowCamera) 30.dp else 20.dp)
                     .width(pillWidth)
                     .height(pillHeight)
                     .clip(RoundedCornerShape(pillCorner))
@@ -1031,105 +1059,208 @@ internal fun DynamicIslandStudioSection(
                     .border(0.8.dp, islandBorder, RoundedCornerShape(pillCorner)),
             ) {
                 if (!previewExpanded) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        WidgetPreviewArt(thumb = thumb, size = 22.dp, corner = 6.dp, accent = visuals.accent)
-                        if (settings.dynamicIslandStyle == DynamicIslandStyle.Minimal) {
-                            Spacer(Modifier.weight(1f))
-                        } else {
-                            Spacer(Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (settings.dynamicIslandStyle == DynamicIslandStyle.Lyrics) lyricSample else title,
-                                    color = primaryInk,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (settings.dynamicIslandStyle == DynamicIslandStyle.TrackInfo) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(draftHeight.dp)
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (settings.dynamicIslandCameraMode == DynamicIslandCameraMode.WrapLeft && draftGap > 0f) {
+                                Box(
+                                    modifier = Modifier.width(draftGap.coerceIn(18f, 44f).dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    SimulatedPunchHoleLens()
+                                }
+                            }
+                            WidgetPreviewArt(thumb = thumb, size = 21.dp, corner = 6.dp, accent = previewAccent)
+                            if (isCenterWrap) {
+                                Spacer(Modifier.weight(1f))
+                                Box(
+                                    modifier = Modifier.width(draftGap.coerceIn(18f, 48f).dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    SimulatedPunchHoleLens()
+                                }
+                                Spacer(Modifier.weight(1f))
+                            } else if (settings.dynamicIslandStyle == DynamicIslandStyle.Minimal) {
+                                Spacer(Modifier.weight(1f))
+                            } else {
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = artist,
-                                        color = secondaryInk,
-                                        fontSize = 9.5.sp,
+                                        text = if (settings.dynamicIslandStyle == DynamicIslandStyle.Lyrics) lyricSample else title,
+                                        color = primaryInk,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (settings.dynamicIslandStyle == DynamicIslandStyle.TrackInfo) {
+                                        Text(
+                                            text = artist,
+                                            color = secondaryInk,
+                                            fontSize = 9.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            if (settings.dynamicIslandShowWaveform) {
+                                IslandPreviewWaveform(color = previewAccent)
+                            }
+                            if (settings.dynamicIslandCameraMode == DynamicIslandCameraMode.WrapRight && draftGap > 0f) {
+                                Box(
+                                    modifier = Modifier.width(draftGap.coerceIn(18f, 44f).dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    SimulatedPunchHoleLens()
                                 }
                             }
-                            Spacer(Modifier.width(8.dp))
                         }
-                        if (settings.dynamicIslandShowWaveform) {
-                            IslandPreviewWaveform(color = visuals.accent)
+                        if (showChin) {
+                            Text(
+                                text = if (settings.dynamicIslandStyle == DynamicIslandStyle.Lyrics) lyricSample else "$title · $artist",
+                                color = primaryInk.copy(alpha = 0.92f),
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 5.dp),
+                            )
                         }
                     }
                 } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            WidgetPreviewArt(thumb = thumb, size = 44.dp, corner = 11.dp, accent = visuals.accent)
-                            Spacer(Modifier.width(11.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(title, color = primaryInk, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(artist, color = secondaryInk, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        // Show physical punch-hole safely inside top dark bezel margin when wrapping camera
+                        if (settings.dynamicIslandCameraMode != DynamicIslandCameraMode.BelowCamera) {
+                            val lensAlign = when (settings.dynamicIslandCameraMode) {
+                                DynamicIslandCameraMode.WrapLeft -> Alignment.TopStart
+                                DynamicIslandCameraMode.WrapRight -> Alignment.TopEnd
+                                else -> Alignment.TopCenter
                             }
-                            if (settings.dynamicIslandShowWaveform) {
-                                Spacer(Modifier.width(8.dp))
-                                IslandPreviewWaveform(color = visuals.accent)
-                            }
-                        }
-
-                        // Slim iOS progress bar + elapsed/remaining
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text("1:24", color = secondaryInk, fontSize = 10.sp)
-                            Box(
+                            SimulatedPunchHoleLens(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(3.5.dp)
-                                    .clip(CircleShape)
-                                    .background(primaryInk.copy(alpha = 0.18f)),
+                                    .align(lensAlign)
+                                    .padding(top = 6.dp, start = 18.dp, end = 18.dp),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = if (settings.dynamicIslandCameraMode == DynamicIslandCameraMode.BelowCamera) 14.dp else 28.dp,
+                                    bottom = 14.dp,
+                                ),
+                            verticalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                WidgetPreviewArt(thumb = thumb, size = 44.dp, corner = 11.dp, accent = previewAccent)
+                                Spacer(Modifier.width(11.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(title, color = primaryInk, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(artist, color = secondaryInk, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (settings.dynamicIslandShowWaveform) {
+                                    Spacer(Modifier.width(8.dp))
+                                    IslandPreviewWaveform(color = previewAccent)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("1:24", color = secondaryInk, fontSize = 10.sp)
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth(0.42f)
+                                        .weight(1f)
                                         .height(3.5.dp)
                                         .clip(CircleShape)
-                                        .background(visuals.accent),
-                                )
+                                        .background(primaryInk.copy(alpha = 0.18f)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.42f)
+                                            .height(3.5.dp)
+                                            .clip(CircleShape)
+                                            .background(previewAccent),
+                                    )
+                                }
+                                Text("-2:08", color = secondaryInk, fontSize = 10.sp)
                             }
-                            Text("-2:08", color = secondaryInk, fontSize = 10.sp)
-                        }
 
-                        // Transport controls
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Rounded.Favorite, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
-                            Icon(Icons.Rounded.SkipPrevious, null, tint = primaryInk, modifier = Modifier.size(22.dp))
-                            Icon(Icons.Rounded.Pause, null, tint = primaryInk, modifier = Modifier.size(26.dp))
-                            Icon(Icons.Rounded.SkipNext, null, tint = primaryInk, modifier = Modifier.size(22.dp))
-                            Icon(Icons.Rounded.Close, null, tint = secondaryInk, modifier = Modifier.size(17.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Rounded.Favorite, null, tint = previewAccent, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.SkipPrevious, null, tint = primaryInk, modifier = Modifier.size(22.dp))
+                                Icon(Icons.Rounded.Pause, null, tint = primaryInk, modifier = Modifier.size(26.dp))
+                                Icon(Icons.Rounded.SkipNext, null, tint = primaryInk, modifier = Modifier.size(22.dp))
+                                Icon(Icons.Rounded.Close, null, tint = secondaryInk, modifier = Modifier.size(17.dp))
+                            }
                         }
                     }
                 }
             }
+        }
+
+        // Punch-hole camera mode + 1-tap hardware auto-calibration (Samsung A56 / Pixel / Xiaomi)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Posisi kamera (Punch-Hole)", color = visuals.textDim, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        detectedCutout.summaryLabel,
+                        color = visuals.textFaint,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    "Kalibrasi Otomatis",
+                    color = visuals.accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(visuals.accent.copy(alpha = 0.12f))
+                        .clickable(onClick = onAutoCalibrateCutout)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+            DMusicSegmentedBar(
+                options = DynamicIslandCameraMode.entries,
+                selected = settings.dynamicIslandCameraMode,
+                labelOf = { it.label },
+                onSelect = onSetCameraMode,
+            )
+            Text(
+                settings.dynamicIslandCameraMode.subtitle,
+                color = visuals.textFaint,
+                fontSize = 11.5.sp,
+            )
         }
 
         // Mode selector
@@ -1165,8 +1296,40 @@ internal fun DynamicIslandStudioSection(
             )
         }
 
-        // Fine cutout alignment sliders (Y & X) + 1-tap Reset
+        // Fine punch-hole dimensions & alignment sliders (Gap, Height, Y, X) + 1-tap Reset
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (settings.dynamicIslandCameraMode != DynamicIslandCameraMode.BelowCamera) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Ruang lubang kamera (Gap)", color = visuals.text, fontSize = 14.sp)
+                    Text("${draftGap.roundToInt()} dp", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+                DMusicSlider(
+                    value = draftGap,
+                    range = 0f..64f,
+                    onValueChange = { draftGap = it },
+                    onValueChangeFinished = { onSetCutoutGapDp(draftGap.roundToInt()) },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Tinggi pil ringkas", color = visuals.text, fontSize = 14.sp)
+                Text("${draftHeight.roundToInt()} dp", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+            DMusicSlider(
+                value = draftHeight,
+                range = 28f..48f,
+                onValueChange = { draftHeight = it },
+                onValueChangeFinished = { onSetCompactHeightDp(draftHeight.roundToInt()) },
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1177,7 +1340,7 @@ internal fun DynamicIslandStudioSection(
             }
             DMusicSlider(
                 value = draftY,
-                range = 0f..120f,
+                range = -12f..120f,
                 onValueChange = { draftY = it },
                 onValueChangeFinished = { onSetOffset(draftX.roundToInt(), draftY.roundToInt()) },
             )
@@ -1272,6 +1435,29 @@ internal fun DynamicIslandStudioSection(
             color = visuals.textFaint,
             fontSize = 12.sp,
             lineHeight = 17.sp,
+        )
+    }
+}
+
+@Composable
+private fun SimulatedPunchHoleLens(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(16.dp)
+            .clip(CircleShape)
+            .background(Color(0xFF06070B))
+            .border(1.dp, Color(0x3894A3B8), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        listOf(Color(0xFF2E436E), Color(0xFF0A0D18))
+                    )
+                ),
         )
     }
 }

@@ -2,6 +2,15 @@
 
 Catatan perubahan untuk setiap rilis **D'Music**. Ringkasan versi terbaru juga tampil langsung di dialog pembaruan dalam aplikasi dan di [GitHub Releases](https://github.com/danzyyy19/d-music/releases).
 
+## [v0.9.0] - 2026-12-22
+
+### Dynamic Island Punch-Hole, Kualitas Adaptif, Playlist Lokal & 25+ Perbaikan Bug
+- **Dynamic Island khusus HP punch-hole (Samsung Galaxy A56, Pixel, Xiaomi):** Menambahkan `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS`, deteksi otomatis `DisplayCutout` 1 ketuk (**Kalibrasi Otomatis**), 4 mode kamera (**Tengah**, **Kiri**, **Kanan**, **Bawah**), slider **Ruang lubang kamera (0–64 dp)**, **Tinggi pil ringkas (28–48 dp)**, **Posisi Y (-12..120 dp)**, pratinjau simulasi lensa kamera di Studio, serta teks chin terintegrasi di bawah lensa kamera agar tidak pernah terpotong.
+- **Kualitas streaming adaptif Wi-Fi vs Data Seluler (4G/5G):** Pilihan tier bitrate terpisah (`256k+`, `160k`, `128k`, `64k Hemat Data`) untuk Wi-Fi dan Data Seluler di **Setelan › Audio & equalizer**.
+- **Antrean unduhan interaktif & Hanya unduh lewat Wi-Fi:** Sakelar Wi-Fi-only dengan lanjut otomatis saat Wi-Fi tersambung, kontrol **Jeda / Lanjutkan (resume `.part`) / Paksa data / Coba lagi / Batalkan** per lagu maupun massal di tab **Koleksi**.
+- **Playlist Lokal Offline & Simpan Antrean Jadi Playlist:** Manajemen penuh playlist lokal tanpa login Google (buat, ubah, atur urutan, hapus, ekspor `.m3u8` & `.json`, impor), tombol **Simpan** langsung dari tab **Antrean**, serta integrasi Android Auto dan Cadangan JSON v2.
+- **Audit & perbaikan 25+ bug mendalam:** Perbaikan Crossfade Dual-Player, Android Auto/Bluetooth resumption, Widget cold-start FGS, `DynamicLruCacheEvictor`, cold-start DataStore Offline/Proxy/Bahasa, validasi EOF & integritas unduhan offline, `NetworkMonitor` + pembilasan DNS, `ChunkedStreamDataSource`, `LocalMusicScanner` (`Offline`/`Online`), `HumPitchRecognizer`, `SongRecognizer`, `DiscordRpcClient`, `SpotifyTransferClient` (`spotify.link`), `MusicApiClient`, `LyricsParser` TTML, `EjsCipherSolver`, `BackHandler`, `MusicWidgetRenderer`, `CommentsTab`, `AmbientBackdrop`, dan kontras UI Mode Terang.
+
 ## [v0.8.0] - 2026-12-22
 
 ### Auto-resume audio, Dynamic Island ala iPhone & audit 18 bug

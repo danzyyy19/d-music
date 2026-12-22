@@ -284,6 +284,11 @@ class ResilientDns : Dns {
         return removed
     }
 
+    /** Clears cached fresh DNS entries on Wi-Fi <-> 4G/5G handoff so stale ISP/NAT64 IPs are never reused. */
+    fun clearAll() {
+        cache.clear()
+    }
+
     private companion object {
         const val TAG = "DMusicNet"
         const val FRESH_TTL_MS = 90_000L

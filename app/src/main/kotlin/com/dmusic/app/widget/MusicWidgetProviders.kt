@@ -54,25 +54,27 @@ class MusicWidgetActionReceiver : BroadcastReceiver() {
         val action = intent.action ?: return
         val app = context.applicationContext as? MusicApplication ?: return
         val controller = app.container.playerController
+        val isColdStart = controller.state.value.currentTrack == null
+        // On Android 12–15, promote FGS immediately while the broadcast receiver exemption is active!
+        if (isColdStart && (action == ACTION_PLAY_PAUSE || action == ACTION_NEXT || action == ACTION_PREV)) {
+            val pending = goAsync()
+            runCatching {
+                androidx.core.content.ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, com.dmusic.app.core.player.MusicPlaybackService::class.java),
+                )
+            }
+            controller.resumeFromColdStart()
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                runCatching { pending.finish() }
+            }, 1_800L)
+            return
+        }
         when (action) {
-            ACTION_PLAY_PAUSE -> {
-                if (controller.state.value.currentTrack == null) {
-                    controller.resumeFromColdStart()
-                } else {
-                    controller.togglePlayPause()
-                }
-            }
-            ACTION_NEXT -> {
-                if (controller.state.value.currentTrack == null) controller.resumeFromColdStart()
-                else controller.skipNext()
-            }
-            ACTION_PREV -> {
-                if (controller.state.value.currentTrack == null) controller.resumeFromColdStart()
-                else controller.skipPrevious()
-            }
-            ACTION_TOGGLE_LIKE -> {
-                controller.toggleLikeCurrent()
-            }
+            ACTION_PLAY_PAUSE -> controller.togglePlayPause()
+            ACTION_NEXT -> controller.skipNext()
+            ACTION_PREV -> controller.skipPrevious()
+            ACTION_TOGGLE_LIKE -> controller.toggleLikeCurrent()
         }
     }
 

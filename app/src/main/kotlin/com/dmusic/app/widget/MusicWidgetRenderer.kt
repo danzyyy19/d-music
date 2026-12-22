@@ -81,7 +81,7 @@ object MusicWidgetRenderer {
             palette.vibrantSwatch?.rgb ?: palette.mutedSwatch?.rgb ?: palette.dominantSwatch?.rgb
         } ?: Color.rgb(225, 58, 79)
 
-        val isPoster = style == WidgetStylePreset.PosterFull && widthPx > heightPx
+        val isPoster = style == WidgetStylePreset.PosterFull && sourceArt != null && widthPx > heightPx
         val isLight = !isPoster && surfaceMode == WidgetSurfaceMode.LightPaper
 
         val titleColor = if (isLight) Color.rgb(20, 21, 26) else Color.WHITE

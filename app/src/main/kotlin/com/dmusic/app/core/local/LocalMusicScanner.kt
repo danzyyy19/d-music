@@ -54,7 +54,7 @@ object LocalMusicScanner {
         "ringtones/",
         "d'music",
         "dmusic",
-        "line/",
+        "jp.naver.line",
         "viber/",
         "wechat/",
     )
@@ -73,7 +73,9 @@ object LocalMusicScanner {
     internal fun isVoiceOrSystemFolder(normalizedPath: String): Boolean {
         val lower = normalizedPath.lowercase()
         if (lower.isBlank()) return false
-        if (lower == "alarms" || lower == "notifications" || lower == "ringtones" || lower == "recordings") return true
+        if (lower == "alarms" || lower == "notifications" || lower == "ringtones" || lower == "recordings" || lower == "line") return true
+        // Boundary-safe LINE messenger folder check so "Music/Offline/Pop" or "Music/Online/Hits" are NEVER excluded!
+        if (lower.startsWith("line/") || lower.contains("/line/")) return true
         return JUNK_FOLDER_MARKERS.any { lower.contains(it) }
     }
 

@@ -702,17 +702,38 @@ class PlayerController(
         }
     }
 
+    private fun activeAudioQualityTier(): com.dmusic.app.core.vault.AudioQualityTier {
+        return if (networkMonitor.isMetered) {
+            currentSettings.cellularAudioQuality
+        } else {
+            currentSettings.wifiAudioQuality
+        }
+    }
+
+    private val secondaryErrorListener = object : Player.Listener {
+        override fun onPlayerError(error: PlaybackException) {
+            runCatching { Log.w(TAG, "Secondary crossfade deck error: ${error.message}") }
+            if (!dualCrossfadeActive) {
+                crossfadePreparedTrack = null
+                crossfadePreparedIndex = -1
+                crossfadePreparedStream = null
+            }
+        }
+    }
+
     private fun cancelDualCrossfade() {
         crossfadePrepJob?.cancel()
         crossfadePrepJob = null
         dualCrossfadeJob?.cancel()
         dualCrossfadeJob = null
         dualCrossfadeActive = false
+        crossfadeTriggered = false
         crossfadePreparedTrack = null
         crossfadePreparedIndex = -1
         crossfadePreparedStream = null
         secondaryExoPlayer?.let { sec ->
             runCatching {
+                sec.removeListener(secondaryErrorListener)
                 sec.playWhenReady = false
                 sec.stop()
                 sec.clearMediaItems()
@@ -884,6 +905,7 @@ class PlayerController(
                                     videoId = nextTrack.id,
                                     highQualityPremium = currentSettings.highQualityPremium,
                                     backupStreamHls = currentSettings.backupStreamHls,
+                                    qualityTier = activeAudioQualityTier(),
                                 )
                             }.getOrNull()
                             if (stream != null) {
@@ -905,6 +927,8 @@ class PlayerController(
                     localUri = if (isLocal) nextTrack.localUri else null,
                     forceCacheKeyOnly = useCacheOnly,
                 )
+                sec.removeListener(secondaryErrorListener)
+                sec.addListener(secondaryErrorListener)
                 sec.playWhenReady = false
                 sec.volume = 0f
                 sec.skipSilenceEnabled = currentSettings.skipSilence
@@ -930,7 +954,14 @@ class PlayerController(
         val nextIdx = crossfadePreparedIndex
         val nextStream = crossfadePreparedStream
         if (dualCrossfadeActive || nextIdx !in _state.value.queue.indices) return
+        // Never fade into a failed/unready secondary deck! Fall back cleanly to normal skipNext if secondary errored.
+        if (incoming.playerError != null || incoming.playbackState != Player.STATE_READY) {
+            runCatching { Log.w(TAG, "Secondary deck not ready (state=${incoming.playbackState}), falling back to normal transition") }
+            cancelDualCrossfade()
+            return
+        }
 
+        incoming.removeListener(secondaryErrorListener)
         dualCrossfadeActive = true
         crossfadeTriggered = true
         val gen = playbackGeneration
@@ -1151,6 +1182,7 @@ class PlayerController(
                                     videoId = nextTrack.id,
                                     highQualityPremium = currentSettings.highQualityPremium,
                                     backupStreamHls = currentSettings.backupStreamHls,
+                                    qualityTier = activeAudioQualityTier(),
                                 )
                             }.getOrNull()
                             if (stream != null) {
@@ -1724,8 +1756,10 @@ class PlayerController(
         if (st.queue.isEmpty() || st.currentIndex !in st.queue.indices) return
         val pos = exoPlayer?.currentPosition?.takeIf { it >= 0L } ?: _positionMs.value
         val dur = exoPlayer?.duration?.takeIf { it > 0L } ?: st.durationMs
-        val trimmedQueue = st.queue.take(60)
-        val safeIdx = st.currentIndex.coerceIn(0, trimmedQueue.lastIndex)
+        val start = (st.currentIndex - 15).coerceIn(0, (st.queue.size - 60).coerceAtLeast(0))
+        val end = minOf(start + 60, st.queue.size)
+        val trimmedQueue = st.queue.subList(start, end).toList()
+        val safeIdx = (st.currentIndex - start).coerceIn(0, trimmedQueue.lastIndex)
         val snap = ResumeSessionSnapshot(
             queue = trimmedQueue,
             currentIndex = safeIdx,
@@ -1779,6 +1813,8 @@ class PlayerController(
             pushWidgetSnapshot(immediate = true)
         }
         if (prev.highQualityPremium != settings.highQualityPremium ||
+            prev.wifiAudioQuality != settings.wifiAudioQuality ||
+            prev.cellularAudioQuality != settings.cellularAudioQuality ||
             prev.preferStudioAudio != settings.preferStudioAudio ||
             prev.backupStreamHls != settings.backupStreamHls
         ) {
@@ -1803,7 +1839,7 @@ class PlayerController(
     }
 
     fun ensureServiceStarted(promoteForeground: Boolean = false) {
-        if (promoteForeground && exoPlayer != null) {
+        if (promoteForeground) {
             runCatching {
                 ContextCompat.startForegroundService(context, Intent(context, MusicPlaybackService::class.java))
             }.onFailure {
@@ -2017,10 +2053,20 @@ class PlayerController(
     }
 
     fun addToQueue(track: Track) {
+        var initializedEmpty = false
         _state.update { st ->
-            if (st.queue.isEmpty()) st.copy(queue = listOf(track))
-            else st.copy(queue = st.queue + track)
+            if (st.queue.isEmpty()) {
+                initializedEmpty = true
+                st.copy(queue = listOf(track), currentIndex = 0)
+            } else {
+                st.copy(queue = st.queue + track)
+            }
         }
+        if (initializedEmpty) {
+            awaitingFirstResumePlay = true
+            pendingResumeStartMs = 0L
+        }
+        unshuffledQueue = unshuffledQueue?.let { it + track }
         clearPrequeuedNextInExo()
         scheduleNextTrackPrefetch()
         saveResumeSnapshot()
@@ -2028,13 +2074,25 @@ class PlayerController(
     }
 
     fun playNext(track: Track) {
+        var initializedEmpty = false
         _state.update { st ->
-            val insertAt = (st.currentIndex + 1).coerceIn(0, st.queue.size)
-            val nextQueue = st.queue.toMutableList().apply { add(insertAt, track) }
-            st.copy(queue = nextQueue)
+            if (st.queue.isEmpty()) {
+                initializedEmpty = true
+                st.copy(queue = listOf(track), currentIndex = 0)
+            } else {
+                val insertAt = (st.currentIndex + 1).coerceIn(0, st.queue.size)
+                val nextQueue = st.queue.toMutableList().apply { add(insertAt, track) }
+                st.copy(queue = nextQueue)
+            }
         }
+        if (initializedEmpty) {
+            awaitingFirstResumePlay = true
+            pendingResumeStartMs = 0L
+        }
+        unshuffledQueue = unshuffledQueue?.let { it + track }
         clearPrequeuedNextInExo()
         scheduleNextTrackPrefetch()
+        saveResumeSnapshot()
         _events.tryEmit("Akan diputar selanjutnya: ${track.title}" to false)
     }
 
@@ -2159,6 +2217,9 @@ class PlayerController(
 
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceIn(0L, _state.value.durationMs.coerceAtLeast(0L))
+        if (crossfadeTriggered || dualCrossfadeActive) {
+            cancelDualCrossfade()
+        }
         exoPlayer?.seekTo(clamped)
         _positionMs.value = clamped
         if (awaitingFirstResumePlay) pendingResumeStartMs = clamped
@@ -2304,12 +2365,14 @@ class PlayerController(
         _state.update { st ->
             val cur = st.currentTrack
             if (restored != null && cur != null) {
-                val idx = restored.indexOfFirst { it.id == cur.id }.coerceAtLeast(0)
+                val foundIdx = restored.indexOfFirst { it.id == cur.id }
+                val finalQueue = if (foundIdx >= 0) restored else listOf(cur) + restored
+                val finalIdx = if (foundIdx >= 0) foundIdx else 0
                 st.copy(
                     shuffleMode = ShuffleMode.Off,
                     smartRecommendedIds = emptySet(),
-                    queue = restored,
-                    currentIndex = idx,
+                    queue = finalQueue,
+                    currentIndex = finalIdx,
                 )
             } else {
                 val cleaned = st.queue.filter { it.id !in st.smartRecommendedIds || it.id == cur?.id }
@@ -2498,7 +2561,9 @@ class PlayerController(
 
     fun cancelSleepTimer() {
         _state.update { it.copy(sleepTimerEndMs = null, sleepEndOfTrack = false, sleepRemainingSec = null) }
-        exoPlayer?.volume = baseGain
+        if (!dualCrossfadeActive) {
+            exoPlayer?.volume = (baseGain * audioFocusDuckGain).coerceIn(0.01f, 1.0f)
+        }
     }
 
     // ------------------------------------------------------------------ Music Video + Live Quality Switcher
@@ -2598,6 +2663,7 @@ class PlayerController(
         val player = exoPlayer ?: return
         val video = option.candidate
         val meta = buildMeta(track)
+        val errPolicy = MusicPlaybackService.createLoadErrorHandlingPolicy()
         val hlsDs = OkHttpDataSource.Factory(http).setUserAgent(video.userAgent)
         val chunkedDs = ChunkedStreamDataSource.Factory(http, video.userAgent)
 
@@ -2609,7 +2675,7 @@ class PlayerController(
                     .setMimeType(MimeTypes.APPLICATION_M3U8)
                     .setMediaMetadata(meta)
                     .build()
-                HlsMediaSource.Factory(hlsDs).createMediaSource(item)
+                HlsMediaSource.Factory(hlsDs).setLoadErrorHandlingPolicy(errPolicy).createMediaSource(item)
             }
             video.isMuxed -> {
                 val item = MediaItem.Builder()
@@ -2617,30 +2683,30 @@ class PlayerController(
                     .setUri(video.url)
                     .setMediaMetadata(meta)
                     .build()
-                ProgressiveMediaSource.Factory(chunkedDs).createMediaSource(item)
+                ProgressiveMediaSource.Factory(chunkedDs).setLoadErrorHandlingPolicy(errPolicy).createMediaSource(item)
             }
             else -> {
                 val pairedUrl = video.pairedAudioUrl
                 val audioSource = if (!pairedUrl.isNullOrBlank()) {
-                    val item = MediaItem.Builder().setUri(pairedUrl).setMediaMetadata(meta).build()
-                    ProgressiveMediaSource.Factory(chunkedDs).createMediaSource(item)
+                    val item = MediaItem.Builder().setMediaId(track.id).setUri(pairedUrl).setMediaMetadata(meta).build()
+                    ProgressiveMediaSource.Factory(chunkedDs).setLoadErrorHandlingPolicy(errPolicy).createMediaSource(item)
                 } else {
                     val stStream = _state.value.streamInfo
                     if (stStream != null && stStream.origin == StreamOrigin.Local) {
-                        val item = MediaItem.Builder().setUri(Uri.fromFile(File(stStream.url))).setMediaMetadata(meta).build()
-                        ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context)).createMediaSource(item)
+                        val item = MediaItem.Builder().setMediaId(track.id).setUri(Uri.fromFile(File(stStream.url))).setMediaMetadata(meta).build()
+                        ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context)).setLoadErrorHandlingPolicy(errPolicy).createMediaSource(item)
                     } else if (stStream != null && stStream.isHls) {
                         val audioHlsDs = OkHttpDataSource.Factory(http).setUserAgent(stStream.userAgent)
-                        val item = MediaItem.Builder().setUri(stStream.url).setMimeType(MimeTypes.APPLICATION_M3U8).setMediaMetadata(meta).build()
-                        HlsMediaSource.Factory(audioHlsDs).createMediaSource(item)
+                        val item = MediaItem.Builder().setMediaId(track.id).setUri(stStream.url).setMimeType(MimeTypes.APPLICATION_M3U8).setMediaMetadata(meta).build()
+                        HlsMediaSource.Factory(audioHlsDs).setLoadErrorHandlingPolicy(errPolicy).createMediaSource(item)
                     } else if (stStream != null) {
                         val audioDs = ChunkedStreamDataSource.Factory(http, stStream.userAgent)
-                        val item = MediaItem.Builder().setUri(stStream.url).setMediaMetadata(meta).build()
-                        ProgressiveMediaSource.Factory(audioDs).createMediaSource(item)
+                        val item = MediaItem.Builder().setMediaId(track.id).setUri(stStream.url).setMediaMetadata(meta).build()
+                        ProgressiveMediaSource.Factory(audioDs).setLoadErrorHandlingPolicy(errPolicy).createMediaSource(item)
                     } else null
                 }
-                val videoItem = MediaItem.Builder().setUri(video.url).setMediaMetadata(meta).build()
-                val videoSource = ProgressiveMediaSource.Factory(chunkedDs).createMediaSource(videoItem)
+                val videoItem = MediaItem.Builder().setMediaId(track.id).setUri(video.url).setMediaMetadata(meta).build()
+                val videoSource = ProgressiveMediaSource.Factory(chunkedDs).setLoadErrorHandlingPolicy(errPolicy).createMediaSource(videoItem)
                 if (audioSource != null) {
                     MergingMediaSource(true, true, videoSource, audioSource)
                 } else {
@@ -2664,10 +2730,13 @@ class PlayerController(
                 error = null,
             )
         }
+        isLoadingNewTrack = true
+        val shouldStart = requestFocusForAutoPlay(wasPlaying)
         player.setMediaSource(mediaSource)
         if (resumePos > 0L) player.seekTo(resumePos)
         player.prepare()
-        player.playWhenReady = wasPlaying
+        isLoadingNewTrack = false
+        player.playWhenReady = shouldStart
     }
 
     fun selectLyricSource(index: Int) {
@@ -2874,7 +2943,10 @@ class PlayerController(
                     refreshNotificationMetadata()
                     saveResumeSnapshot()
 
-                    val savedOfflineLyrics = downloadManager.loadOfflineLyrics(track.id, (track.durationSec ?: 0) * 1000)
+                    val savedOfflineLyrics = withContext(Dispatchers.IO) {
+                        downloadManager.loadOfflineLyrics(track.id, (track.durationSec ?: 0) * 1000)
+                    }
+                    if (gen != playbackGeneration) return@launch
                     if (savedOfflineLyrics != null) {
                         _state.update { it.copy(lyricsBundle = LyricsBundle(sources = listOf(savedOfflineLyrics), loading = false)) }
                         if (!currentSettings.offlineMode) {
@@ -2922,7 +2994,20 @@ class PlayerController(
                             codec = AudioCodec.Opus,
                             origin = StreamOrigin.Local,
                         )
-                        _state.update { it.copy(streamInfo = info, error = null, isWaitingForNetwork = false) }
+                        val cachedLyrics = withContext(Dispatchers.IO) {
+                            downloadManager.loadOfflineLyrics(track.id, (track.durationSec ?: 0) * 1000)
+                        }
+                        _state.update {
+                            it.copy(
+                                streamInfo = info,
+                                error = null,
+                                isWaitingForNetwork = false,
+                                lyricsBundle = LyricsBundle(
+                                    sources = listOfNotNull(cachedLyrics),
+                                    loading = false,
+                                ),
+                            )
+                        }
                         refreshNotificationMetadata()
                         saveResumeSnapshot()
                         return@launch
@@ -2977,6 +3062,7 @@ class PlayerController(
                                 videoId = effectiveTrackId,
                                 highQualityPremium = currentSettings.highQualityPremium,
                                 backupStreamHls = currentSettings.backupStreamHls,
+                                qualityTier = activeAudioQualityTier(),
                             )
                         }
                         if (attemptRes.isSuccess) return@async attemptRes.getOrThrow()
@@ -3117,6 +3203,7 @@ class PlayerController(
                     videoId = next.id,
                     highQualityPremium = currentSettings.highQualityPremium,
                     backupStreamHls = currentSettings.backupStreamHls,
+                    qualityTier = activeAudioQualityTier(),
                 )
             }.onSuccess { stream ->
                 if (prefetchedStreams.size > 4) prefetchedStreams.clear()

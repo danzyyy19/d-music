@@ -176,6 +176,20 @@ enum class DynamicIslandSize(val label: String, val widthFactor: Float) {
     Wide("Lebar", 1.14f),
 }
 
+enum class DynamicIslandCameraMode(val label: String, val subtitle: String) {
+    WrapCenter("Tengah", "Bungkus lubang kamera tengah (Samsung A56 / Pixel)"),
+    WrapLeft("Kiri", "Bungkus lubang kamera sudut kiri"),
+    WrapRight("Kanan", "Bungkus lubang kamera sudut kanan"),
+    BelowCamera("Bawah", "Melayang tepat di bawah kamera depan"),
+}
+
+enum class AudioQualityTier(val label: String, val shortLabel: String, val subtitle: String) {
+    Ultra("Ultra (256k+)", "256k+", "Opus/AAC tertinggi & Premium 256 kbps"),
+    High("Tinggi (160k)", "160k", "Opus 160 kbps jernih & seimbang"),
+    Medium("Sedang (128k)", "128k", "AAC/Opus stabil hemat baterai & kuota"),
+    DataSaver("Hemat (64k)", "64k", "Opus 48–64 kbps super hemat data seluler"),
+}
+
 data class UserSettings(
     val themeId: String = "aeri",
     val appearanceMode: ThemeAppearanceMode = ThemeAppearanceMode.System,
@@ -219,18 +233,23 @@ data class UserSettings(
     val lockscreenLyricMode: LockscreenLyricMode = LockscreenLyricMode.SingleLine,
     val lockscreenShowRomanization: Boolean = false,
     val lockscreenShowTranslation: Boolean = true,
-    // Dynamic Island floating lyrics overlay (iPhone-style fluid & customizable)
+    // Dynamic Island floating lyrics overlay (iPhone-style fluid & customizable + punch-hole calibration)
     val dynamicIslandLyricsEnabled: Boolean = false,
     val dynamicIslandStyle: DynamicIslandStyle = DynamicIslandStyle.Lyrics,
     val dynamicIslandSurface: DynamicIslandSurface = DynamicIslandSurface.OledBlack,
     val dynamicIslandSize: DynamicIslandSize = DynamicIslandSize.Medium,
+    val dynamicIslandCameraMode: DynamicIslandCameraMode = DynamicIslandCameraMode.WrapCenter,
+    val dynamicIslandCutoutGapDp: Int = 30,
+    val dynamicIslandCompactHeightDp: Int = 34,
     val dynamicIslandShowWaveform: Boolean = true,
     val dynamicIslandHideInApp: Boolean = true,
     val dynamicIslandHideWhenPaused: Boolean = true,
     val dynamicIslandOffsetX: Int = 0,
     val dynamicIslandOffsetY: Int = 6,
-    // Playback & DSP
+    // Playback & DSP + Adaptive Wi-Fi / Cellular quality
     val highQualityPremium: Boolean = true,
+    val wifiAudioQuality: AudioQualityTier = AudioQualityTier.Ultra,
+    val cellularAudioQuality: AudioQualityTier = AudioQualityTier.Medium,
     val volumeNormalization: Boolean = true,
     val skipSilence: Boolean = false,
     val sponsorBlockEnabled: Boolean = true,
@@ -254,6 +273,7 @@ data class UserSettings(
     val backupStreamHls: Boolean = false,
     // Downloads & External Local Music
     val downloadOpus: Boolean = false,
+    val downloadWifiOnly: Boolean = false,
     val downloadFolderUri: String = "",
     val downloadFolderLabel: String = "Music/D'Music",
     val localMusicEnabled: Boolean = true,
@@ -328,12 +348,17 @@ class AppPreferences(private val context: Context) {
         val DYNAMIC_ISLAND_STYLE = stringPreferencesKey("dynamic_island_style")
         val DYNAMIC_ISLAND_SURFACE = stringPreferencesKey("dynamic_island_surface")
         val DYNAMIC_ISLAND_SIZE = stringPreferencesKey("dynamic_island_size")
+        val DYNAMIC_ISLAND_CAMERA_MODE = stringPreferencesKey("dynamic_island_camera_mode")
+        val DYNAMIC_ISLAND_CUTOUT_GAP_DP = intPreferencesKey("dynamic_island_cutout_gap_dp")
+        val DYNAMIC_ISLAND_COMPACT_H_DP = intPreferencesKey("dynamic_island_compact_h_dp")
         val DYNAMIC_ISLAND_WAVEFORM = booleanPreferencesKey("dynamic_island_waveform")
         val DYNAMIC_ISLAND_HIDE_IN_APP = booleanPreferencesKey("dynamic_island_hide_in_app")
         val DYNAMIC_ISLAND_HIDE_PAUSED = booleanPreferencesKey("dynamic_island_hide_paused")
         val DYNAMIC_ISLAND_OFFSET_X = intPreferencesKey("dynamic_island_offset_x")
         val DYNAMIC_ISLAND_OFFSET_Y = intPreferencesKey("dynamic_island_offset_y")
         val HQ_PREMIUM = booleanPreferencesKey("hq_premium")
+        val WIFI_AUDIO_QUALITY = stringPreferencesKey("wifi_audio_quality")
+        val CELLULAR_AUDIO_QUALITY = stringPreferencesKey("cellular_audio_quality")
         val NORMALIZATION = booleanPreferencesKey("normalization")
         val SKIP_SILENCE = booleanPreferencesKey("skip_silence")
         val SPONSOR_BLOCK = booleanPreferencesKey("sponsor_block")
@@ -355,6 +380,7 @@ class AppPreferences(private val context: Context) {
         val PROXY_CUSTOM_URL = stringPreferencesKey("proxy_custom_url")
         val BACKUP_STREAM_HLS = booleanPreferencesKey("backup_stream_hls")
         val DOWNLOAD_OPUS = booleanPreferencesKey("download_opus")
+        val DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
         val DOWNLOAD_FOLDER_URI = stringPreferencesKey("download_folder_uri")
         val DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("download_folder_label")
         val LOCAL_MUSIC_ENABLED = booleanPreferencesKey("local_music_enabled")
@@ -444,12 +470,20 @@ class AppPreferences(private val context: Context) {
                 ?: DynamicIslandSurface.OledBlack,
             dynamicIslandSize = DynamicIslandSize.entries.firstOrNull { it.name == p[Keys.DYNAMIC_ISLAND_SIZE] }
                 ?: DynamicIslandSize.Medium,
+            dynamicIslandCameraMode = DynamicIslandCameraMode.entries.firstOrNull { it.name == p[Keys.DYNAMIC_ISLAND_CAMERA_MODE] }
+                ?: DynamicIslandCameraMode.WrapCenter,
+            dynamicIslandCutoutGapDp = (p[Keys.DYNAMIC_ISLAND_CUTOUT_GAP_DP] ?: 30).coerceIn(0, 64),
+            dynamicIslandCompactHeightDp = (p[Keys.DYNAMIC_ISLAND_COMPACT_H_DP] ?: 34).coerceIn(28, 48),
             dynamicIslandShowWaveform = p[Keys.DYNAMIC_ISLAND_WAVEFORM] ?: true,
             dynamicIslandHideInApp = p[Keys.DYNAMIC_ISLAND_HIDE_IN_APP] ?: true,
             dynamicIslandHideWhenPaused = p[Keys.DYNAMIC_ISLAND_HIDE_PAUSED] ?: true,
             dynamicIslandOffsetX = (p[Keys.DYNAMIC_ISLAND_OFFSET_X] ?: 0).coerceIn(-120, 120),
-            dynamicIslandOffsetY = (p[Keys.DYNAMIC_ISLAND_OFFSET_Y] ?: 6).coerceIn(0, 160),
+            dynamicIslandOffsetY = (p[Keys.DYNAMIC_ISLAND_OFFSET_Y] ?: 6).coerceIn(-12, 160),
             highQualityPremium = p[Keys.HQ_PREMIUM] ?: true,
+            wifiAudioQuality = AudioQualityTier.entries.firstOrNull { it.name == p[Keys.WIFI_AUDIO_QUALITY] }
+                ?: AudioQualityTier.Ultra,
+            cellularAudioQuality = AudioQualityTier.entries.firstOrNull { it.name == p[Keys.CELLULAR_AUDIO_QUALITY] }
+                ?: AudioQualityTier.Medium,
             volumeNormalization = p[Keys.NORMALIZATION] ?: true,
             skipSilence = p[Keys.SKIP_SILENCE] ?: false,
             sponsorBlockEnabled = p[Keys.SPONSOR_BLOCK] ?: true,
@@ -471,6 +505,7 @@ class AppPreferences(private val context: Context) {
             proxyCustomUrl = p[Keys.PROXY_CUSTOM_URL] ?: "",
             backupStreamHls = p[Keys.BACKUP_STREAM_HLS] ?: false,
             downloadOpus = p[Keys.DOWNLOAD_OPUS] ?: false,
+            downloadWifiOnly = p[Keys.DOWNLOAD_WIFI_ONLY] ?: false,
             downloadFolderUri = p[Keys.DOWNLOAD_FOLDER_URI] ?: "",
             downloadFolderLabel = p[Keys.DOWNLOAD_FOLDER_LABEL]?.takeIf { it.isNotBlank() } ?: "Music/D'Music",
             localMusicEnabled = p[Keys.LOCAL_MUSIC_ENABLED] ?: true,
@@ -608,12 +643,18 @@ class AppPreferences(private val context: Context) {
         p[Keys.DYNAMIC_ISLAND_STYLE] = s.dynamicIslandStyle.name
         p[Keys.DYNAMIC_ISLAND_SURFACE] = s.dynamicIslandSurface.name
         p[Keys.DYNAMIC_ISLAND_SIZE] = s.dynamicIslandSize.name
+        p[Keys.DYNAMIC_ISLAND_CAMERA_MODE] = s.dynamicIslandCameraMode.name
+        p[Keys.DYNAMIC_ISLAND_CUTOUT_GAP_DP] = s.dynamicIslandCutoutGapDp.coerceIn(0, 64)
+        p[Keys.DYNAMIC_ISLAND_COMPACT_H_DP] = s.dynamicIslandCompactHeightDp.coerceIn(28, 48)
         p[Keys.DYNAMIC_ISLAND_WAVEFORM] = s.dynamicIslandShowWaveform
         p[Keys.DYNAMIC_ISLAND_HIDE_IN_APP] = s.dynamicIslandHideInApp
         p[Keys.DYNAMIC_ISLAND_HIDE_PAUSED] = s.dynamicIslandHideWhenPaused
         p[Keys.DYNAMIC_ISLAND_OFFSET_X] = s.dynamicIslandOffsetX.coerceIn(-120, 120)
-        p[Keys.DYNAMIC_ISLAND_OFFSET_Y] = s.dynamicIslandOffsetY.coerceIn(0, 160)
+        p[Keys.DYNAMIC_ISLAND_OFFSET_Y] = s.dynamicIslandOffsetY.coerceIn(-12, 160)
         p[Keys.HQ_PREMIUM] = s.highQualityPremium
+        p[Keys.WIFI_AUDIO_QUALITY] = s.wifiAudioQuality.name
+        p[Keys.CELLULAR_AUDIO_QUALITY] = s.cellularAudioQuality.name
+        p[Keys.DOWNLOAD_WIFI_ONLY] = s.downloadWifiOnly
         p[Keys.NORMALIZATION] = s.volumeNormalization
         p[Keys.SKIP_SILENCE] = s.skipSilence
         p[Keys.SPONSOR_BLOCK] = s.sponsorBlockEnabled
@@ -679,13 +720,32 @@ class AppPreferences(private val context: Context) {
     suspend fun setDynamicIslandStyle(style: DynamicIslandStyle) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_STYLE] = style.name }
     suspend fun setDynamicIslandSurface(surface: DynamicIslandSurface) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_SURFACE] = surface.name }
     suspend fun setDynamicIslandSize(size: DynamicIslandSize) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_SIZE] = size.name }
+    suspend fun setDynamicIslandCameraMode(mode: DynamicIslandCameraMode) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_CAMERA_MODE] = mode.name }
+    suspend fun setDynamicIslandCutoutGapDp(gapDp: Int) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_CUTOUT_GAP_DP] = gapDp.coerceIn(0, 64) }
+    suspend fun setDynamicIslandCompactHeightDp(heightDp: Int) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_COMPACT_H_DP] = heightDp.coerceIn(28, 48) }
     suspend fun setDynamicIslandShowWaveform(on: Boolean) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_WAVEFORM] = on }
     suspend fun setDynamicIslandHideInApp(on: Boolean) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_HIDE_IN_APP] = on }
     suspend fun setDynamicIslandHideWhenPaused(on: Boolean) = context.danzyDataStore.edit { it[Keys.DYNAMIC_ISLAND_HIDE_PAUSED] = on }
     suspend fun setDynamicIslandOffset(offsetX: Int, offsetY: Int) = context.danzyDataStore.edit {
         it[Keys.DYNAMIC_ISLAND_OFFSET_X] = offsetX.coerceIn(-120, 120)
-        it[Keys.DYNAMIC_ISLAND_OFFSET_Y] = offsetY.coerceIn(0, 160)
+        it[Keys.DYNAMIC_ISLAND_OFFSET_Y] = offsetY.coerceIn(-12, 160)
     }
+    suspend fun applyDynamicIslandCutoutCalibration(
+        cameraMode: DynamicIslandCameraMode,
+        cutoutGapDp: Int,
+        compactHeightDp: Int,
+        offsetX: Int,
+        offsetY: Int,
+    ) = context.danzyDataStore.edit {
+        it[Keys.DYNAMIC_ISLAND_CAMERA_MODE] = cameraMode.name
+        it[Keys.DYNAMIC_ISLAND_CUTOUT_GAP_DP] = cutoutGapDp.coerceIn(0, 64)
+        it[Keys.DYNAMIC_ISLAND_COMPACT_H_DP] = compactHeightDp.coerceIn(28, 48)
+        it[Keys.DYNAMIC_ISLAND_OFFSET_X] = offsetX.coerceIn(-120, 120)
+        it[Keys.DYNAMIC_ISLAND_OFFSET_Y] = offsetY.coerceIn(-12, 160)
+    }
+    suspend fun setWifiAudioQuality(tier: AudioQualityTier) = context.danzyDataStore.edit { it[Keys.WIFI_AUDIO_QUALITY] = tier.name }
+    suspend fun setCellularAudioQuality(tier: AudioQualityTier) = context.danzyDataStore.edit { it[Keys.CELLULAR_AUDIO_QUALITY] = tier.name }
+    suspend fun setDownloadWifiOnly(on: Boolean) = context.danzyDataStore.edit { it[Keys.DOWNLOAD_WIFI_ONLY] = on }
     suspend fun setAudioCacheLimitMb(mb: Int) = context.danzyDataStore.edit { it[Keys.AUDIO_CACHE_LIMIT_MB] = mb.coerceIn(0, 2048) }
     suspend fun setDownloadOpus(on: Boolean) = context.danzyDataStore.edit { it[Keys.DOWNLOAD_OPUS] = on }
     suspend fun setDownloadFolder(uri: String, label: String) = context.danzyDataStore.edit {

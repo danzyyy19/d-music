@@ -5,14 +5,14 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.dmusic.app.core.database.DownloadedTrack
 import com.dmusic.app.core.database.ListeningStats
+import com.dmusic.app.core.database.LocalPlaylistRecord
 import com.dmusic.app.core.database.OfflinePlaylistRecord
 import com.dmusic.app.core.model.Track
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Browsable Android Auto & Google Assistant Media Tree Builder:
- * Exposes D'Music's Recent, Offline Downloads, Offline Playlists, and Top Songs cleanly
- * to car head units and voice search with safe pagination and track-context lookup.
+ * Exposes D'Music's Recent, Offline Downloads, Offline & Local Playlists, and Top Songs cleanly
+ * to car head units and voice search with bounded LRU registry and parent-scoped queue contexts.
  */
 class AndroidAutoLibraryTree {
     data class AutoTrackContext(
@@ -20,8 +20,13 @@ class AndroidAutoLibraryTree {
         val queue: List<Track>,
     )
 
-    private val trackRegistry = ConcurrentHashMap<String, AutoTrackContext>()
-    private val lastSearchResults = ConcurrentHashMap<String, List<MediaItem>>()
+    private val registryLock = Any()
+    private val trackRegistry = object : LinkedHashMap<String, AutoTrackContext>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AutoTrackContext>?): Boolean = size > 250
+    }
+    private val lastSearchResults = object : LinkedHashMap<String, List<MediaItem>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MediaItem>>?): Boolean = size > 10
+    }
 
     fun rootItem(): MediaItem = folderItem(
         id = ROOT_ID,
@@ -33,7 +38,7 @@ class AndroidAutoLibraryTree {
     fun rootTabs(): List<MediaItem> = listOf(
         folderItem(TAB_RECENT, "Terakhir Diputar", "Riwayat lagu terbaru", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
         folderItem(TAB_OFFLINE, "Musik Offline", "Lagu tersimpan tanpa internet", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
-        folderItem(TAB_PLAYLISTS, "Playlist", "Koleksi playlist offline", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS),
+        folderItem(TAB_PLAYLISTS, "Playlist", "Playlist lokal & offline", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS),
         folderItem(TAB_TOP, "Sering Diputar", "Lagu favorit teratas Anda", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
     )
 
@@ -42,19 +47,20 @@ class AndroidAutoLibraryTree {
         stats: ListeningStats,
         downloads: List<DownloadedTrack>,
         offlinePlaylists: List<OfflinePlaylistRecord>,
+        localPlaylists: List<LocalPlaylistRecord> = emptyList(),
     ): List<MediaItem> = when {
         parentId == ROOT_ID -> rootTabs()
         parentId == TAB_RECENT -> {
             val tracks = stats.recent.map { it.track }.distinctBy { it.id }.take(40)
-            tracks.map { t -> playableItem(t, tracks) }
+            tracks.map { t -> playableItem(t, tracks, parentId) }
         }
         parentId == TAB_OFFLINE -> {
             val tracks = downloads.map { it.track }
-            tracks.map { t -> playableItem(t, tracks) }
+            tracks.map { t -> playableItem(t, tracks, parentId) }
         }
         parentId == TAB_TOP -> {
             val tracks = stats.topSongs.mapNotNull { it.track }.distinctBy { it.id }
-            tracks.map { t -> playableItem(t, tracks) }
+            tracks.map { t -> playableItem(t, tracks, parentId) }
         }
         parentId == TAB_PLAYLISTS -> {
             buildList {
@@ -66,6 +72,17 @@ class AndroidAutoLibraryTree {
                             subtitle = "${downloads.size} lagu",
                             mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
                             artUrl = downloads.firstOrNull()?.track?.bestThumbUrl(300),
+                        )
+                    )
+                }
+                localPlaylists.forEach { pl ->
+                    add(
+                        folderItem(
+                            id = "${LOCAL_PLAYLIST_PREFIX}${pl.id}",
+                            title = pl.title,
+                            subtitle = "${pl.tracks.size} lagu · Lokal",
+                            mediaType = MediaMetadata.MEDIA_TYPE_PLAYLIST,
+                            artUrl = pl.thumbUrl,
                         )
                     )
                 }
@@ -82,6 +99,11 @@ class AndroidAutoLibraryTree {
                 }
             }
         }
+        parentId.startsWith(LOCAL_PLAYLIST_PREFIX) -> {
+            val plId = parentId.removePrefix(LOCAL_PLAYLIST_PREFIX)
+            val tracks = localPlaylists.firstOrNull { it.id == plId }?.tracks.orEmpty()
+            tracks.map { t -> playableItem(t, tracks, parentId) }
+        }
         parentId.startsWith(PLAYLIST_PREFIX) -> {
             val plId = parentId.removePrefix(PLAYLIST_PREFIX)
             val tracks = if (plId == "all") {
@@ -89,27 +111,34 @@ class AndroidAutoLibraryTree {
             } else {
                 offlinePlaylists.firstOrNull { it.id == plId }?.tracks?.map { it.track }.orEmpty()
             }
-            tracks.map { t -> playableItem(t, tracks) }
+            tracks.map { t -> playableItem(t, tracks, parentId) }
         }
         else -> emptyList()
     }
 
     fun registerSearchResults(query: String, tracks: List<Track>): List<MediaItem> {
-        val items = tracks.map { t -> playableItem(t, tracks) }
-        lastSearchResults[query.trim().lowercase()] = items
+        val key = query.trim().lowercase()
+        val items = tracks.map { t -> playableItem(t, tracks, "search:$key") }
+        synchronized(registryLock) { lastSearchResults[key] = items }
         return items
     }
 
     fun getSearchResults(query: String): List<MediaItem> =
-        lastSearchResults[query.trim().lowercase()].orEmpty()
+        synchronized(registryLock) { lastSearchResults[query.trim().lowercase()].orEmpty() }
 
-    fun lookupTrackContext(mediaId: String): AutoTrackContext? {
+    fun lookupTrackContext(mediaId: String): AutoTrackContext? = synchronized(registryLock) {
         val cleanId = mediaId.removePrefix(TRACK_PREFIX)
-        return trackRegistry[cleanId] ?: trackRegistry[mediaId]
+        trackRegistry[cleanId]
+            ?: trackRegistry[mediaId]
+            ?: trackRegistry[cleanId.substringAfterLast(':')]
     }
 
-    fun playableItem(track: Track, contextQueue: List<Track>): MediaItem {
-        trackRegistry[track.id] = AutoTrackContext(track = track, queue = contextQueue)
+    fun playableItem(track: Track, contextQueue: List<Track>, parentScope: String = "default"): MediaItem {
+        val scopedKey = "$parentScope:${track.id}"
+        synchronized(registryLock) {
+            trackRegistry[scopedKey] = AutoTrackContext(track = track, queue = contextQueue)
+            trackRegistry[track.id] = AutoTrackContext(track = track, queue = contextQueue)
+        }
         val meta = MediaMetadata.Builder()
             .setTitle(track.title)
             .setArtist(track.artistLine)
@@ -120,7 +149,7 @@ class AndroidAutoLibraryTree {
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
             .build()
         return MediaItem.Builder()
-            .setMediaId("$TRACK_PREFIX${track.id}")
+            .setMediaId("$TRACK_PREFIX$scopedKey")
             .setMediaMetadata(meta)
             .build()
     }
@@ -153,6 +182,7 @@ class AndroidAutoLibraryTree {
         const val TAB_PLAYLISTS = "auto_playlists"
         const val TAB_TOP = "auto_top"
         const val PLAYLIST_PREFIX = "auto_pl:"
+        const val LOCAL_PLAYLIST_PREFIX = "auto_local_pl:"
         const val TRACK_PREFIX = "auto_track:"
 
         fun <T> paginate(list: List<T>, page: Int, pageSize: Int): List<T> {

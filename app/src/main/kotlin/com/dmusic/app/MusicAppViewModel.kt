@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.dmusic.app.core.database.ListeningStats
+import com.dmusic.app.core.database.LocalPlaylistRecord
 import com.dmusic.app.core.database.MonthlyCapsuleData
 import com.dmusic.app.core.database.OfflinePlaylistRecord
 import com.dmusic.app.core.database.SearchHistoryEntry
@@ -41,7 +42,9 @@ import com.dmusic.app.core.recognize.MelodyContour
 import com.dmusic.app.core.transfer.SpotifyTransferResult
 import com.dmusic.app.core.vault.AppFontChoice
 import com.dmusic.app.core.vault.AppLanguage
+import com.dmusic.app.core.vault.AudioQualityTier
 import com.dmusic.app.core.vault.BannerStyle
+import com.dmusic.app.core.vault.DynamicIslandCameraMode
 import com.dmusic.app.core.vault.DynamicIslandSize
 import com.dmusic.app.core.vault.DynamicIslandStyle
 import com.dmusic.app.core.vault.DynamicIslandSurface
@@ -63,6 +66,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -253,6 +257,9 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     private val _searchHistoryEntries = MutableStateFlow<List<SearchHistoryEntry>>(emptyList())
     val searchHistoryEntries: StateFlow<List<SearchHistoryEntry>> = _searchHistoryEntries.asStateFlow()
 
+    private val _localPlaylists = MutableStateFlow<List<LocalPlaylistRecord>>(emptyList())
+    val localPlaylists: StateFlow<List<LocalPlaylistRecord>> = _localPlaylists.asStateFlow()
+
     private val _toast = MutableStateFlow<ActionToast?>(null)
     val toast: StateFlow<ActionToast?> = _toast.asStateFlow()
     private var toastJob: Job? = null
@@ -282,9 +289,32 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         container.playerController.restoreSessionIfSaved()
 
         viewModelScope.launch {
+            // Await persisted DataStore settings FIRST so cold-start loadHome() honors Offline Mode, Custom Proxy & Language!
+            val initial = runCatching { container.preferences.settings.first() }.getOrDefault(UserSettings())
+            container.proxyController.update(initial.proxyMode, initial.proxyCustomUrl)
+            container.audioDiskCache.updateQuotaMb(initial.audioCacheLimitMb)
+            container.downloadManager.setWifiOnlyPolicy(
+                wifiOnly = initial.downloadWifiOnly,
+                isOnline = container.networkMonitor.isOnline,
+                isMetered = container.networkMonitor.isMetered,
+            )
+            container.playerController.updateSettings(initial)
+            container.discordRpc.updateSettings(initial)
+            container.musicApi.setLocale(initial.appLanguage.code, initial.appLanguage.gl)
+            if (!initial.offlineMode) {
+                loadHome()
+            } else {
+                _home.update { it.copy(loading = false, error = null) }
+            }
+
             settings.collect { s ->
                 container.proxyController.update(s.proxyMode, s.proxyCustomUrl)
                 container.audioDiskCache.updateQuotaMb(s.audioCacheLimitMb)
+                container.downloadManager.setWifiOnlyPolicy(
+                    wifiOnly = s.downloadWifiOnly,
+                    isOnline = container.networkMonitor.isOnline,
+                    isMetered = container.networkMonitor.isMetered,
+                )
                 container.playerController.updateSettings(s)
                 container.discordRpc.updateSettings(s)
                 container.musicApi.setLocale(s.appLanguage.code, s.appLanguage.gl)
@@ -327,6 +357,7 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             _searchHistory.value = container.database.listSearchHistory()
             _searchHistoryEntries.value = container.database.listSearchHistoryEntries()
+            _localPlaylists.value = container.database.listLocalPlaylists()
             _library.update { it.copy(syncedPlaylistIds = container.database.listSyncedPlaylistIds()) }
             container.database.restoreBackupIfEmpty()
             _stats.value = container.database.getListeningStats()
@@ -369,7 +400,6 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
                 container.updater.checkForUpdate(manual = false)
             }
         }
-        loadHome()
     }
 
     fun loadHome(params: String? = null) {
@@ -652,9 +682,10 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
             _comments.value = CommentsUiState(videoId = videoId, loading = true)
             runCatching { container.musicRepository.comments(videoId) }
                 .onSuccess { page ->
+                    if (_comments.value.videoId != videoId) return@onSuccess
                     _comments.value = CommentsUiState(
                         videoId = videoId,
-                        comments = page.comments,
+                        comments = page.comments.distinctBy { it.id },
                         countText = page.countText,
                         createParams = page.createParams,
                         nextToken = page.nextToken,
@@ -665,6 +696,7 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
                     )
                 }
                 .onFailure { e ->
+                    if (_comments.value.videoId != videoId) return@onFailure
                     _comments.value = CommentsUiState(
                         videoId = videoId,
                         loading = false,
@@ -676,6 +708,7 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
 
     fun sortComments(newest: Boolean) {
         val cur = _comments.value
+        val targetVid = cur.videoId
         val token = if (newest) cur.sortNewestToken else cur.sortTopToken
         if (token.isNullOrBlank()) return
         commentsJob?.cancel()
@@ -683,9 +716,10 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
             _comments.update { it.copy(loading = true, sortNewest = newest, error = null) }
             runCatching { container.musicRepository.commentsPage(token, depth = 0) }
                 .onSuccess { page ->
-                    _comments.update {
-                        it.copy(
-                            comments = page.comments,
+                    _comments.update { st ->
+                        if (st.videoId != targetVid) return@update st
+                        st.copy(
+                            comments = page.comments.distinctBy { it.id },
                             repliesByCommentId = emptyMap(),
                             nextToken = page.nextToken,
                             loading = false,
@@ -693,13 +727,17 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
                     }
                 }
                 .onFailure { e ->
-                    _comments.update { it.copy(loading = false, error = friendlyNetworkError(e, "Gagal mengurutkan komentar")) }
+                    _comments.update { st ->
+                        if (st.videoId != targetVid) return@update st
+                        st.copy(loading = false, error = friendlyNetworkError(e, "Gagal mengurutkan komentar"))
+                    }
                 }
         }
     }
 
     fun loadMoreComments() {
         val cur = _comments.value
+        val targetVid = cur.videoId
         val token = cur.nextToken ?: return
         if (cur.loadingMore || cur.loading) return
         viewModelScope.launch {
@@ -707,21 +745,23 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
             runCatching { container.musicRepository.commentsPage(token, depth = 0) }
                 .onSuccess { page ->
                     _comments.update { st ->
+                        if (st.videoId != targetVid) return@update st
                         val existingIds = st.comments.map { it.id }.toSet()
                         st.copy(
-                            comments = st.comments + page.comments.filter { it.id !in existingIds },
+                            comments = st.comments + page.comments.distinctBy { it.id }.filter { it.id !in existingIds },
                             nextToken = page.nextToken,
                             loadingMore = false,
                         )
                     }
                 }
                 .onFailure {
-                    _comments.update { it.copy(loadingMore = false) }
+                    _comments.update { st -> if (st.videoId == targetVid) st.copy(loadingMore = false) else st }
                 }
         }
     }
 
     fun loadCommentReplies(comment: TrackComment) {
+        val targetVid = _comments.value.videoId
         val token = comment.repliesToken ?: return
         if (comment.id in _comments.value.loadingRepliesIds) return
         viewModelScope.launch {
@@ -729,20 +769,22 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
             runCatching { container.musicRepository.commentsPage(token, depth = 1) }
                 .onSuccess { page ->
                     _comments.update { st ->
+                        if (st.videoId != targetVid) return@update st
                         st.copy(
-                            repliesByCommentId = st.repliesByCommentId + (comment.id to page.comments),
+                            repliesByCommentId = st.repliesByCommentId + (comment.id to page.comments.distinctBy { it.id }),
                             loadingRepliesIds = st.loadingRepliesIds - comment.id,
                         )
                     }
                 }
                 .onFailure {
-                    _comments.update { it.copy(loadingRepliesIds = it.loadingRepliesIds - comment.id) }
+                    _comments.update { st -> if (st.videoId == targetVid) st.copy(loadingRepliesIds = st.loadingRepliesIds - comment.id) else st }
                     showToast("Gagal memuat balasan komentar", isError = true)
                 }
         }
     }
 
     fun postComment(text: String) {
+        val targetVid = _comments.value.videoId
         val params = _comments.value.createParams ?: return
         val clean = text.trim()
         if (clean.isEmpty()) return
@@ -759,12 +801,13 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
                         text = clean,
                     )
                     _comments.update { st ->
+                        if (st.videoId != targetVid) return@update st
                         st.copy(comments = listOf(localComment) + st.comments, sending = false)
                     }
                     showToast("Komentar terkirim")
                 }
                 .onFailure { e ->
-                    _comments.update { it.copy(sending = false) }
+                    _comments.update { st -> if (st.videoId == targetVid) st.copy(sending = false) else st }
                     showToast("Gagal mengirim komentar: ${e.message ?: "coba lagi"}", isError = true)
                 }
         }
@@ -823,11 +866,146 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    // ------------------------------------------------------------------ Playlist Management & Auto-Sync
+    // ------------------------------------------------------------------ Playlist Management (Local Offline + YouTube Music) & Auto-Sync
+
+    private fun localPlaylistToCollection(rec: LocalPlaylistRecord): CollectionDetail = CollectionDetail(
+        id = rec.id,
+        title = rec.title,
+        subtitle = buildString {
+            append("${rec.tracks.size} lagu · Playlist Lokal Offline")
+            if (rec.description.isNotBlank()) append(" · ${rec.description}")
+        },
+        description = rec.description,
+        thumbs = rec.thumbUrl?.let { listOf(com.dmusic.app.core.model.Thumb(it, 544, 544)) }.orEmpty(),
+        tracks = rec.tracks,
+        isAlbum = false,
+        isEditable = true,
+    )
+
+    fun refreshLocalPlaylists() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _localPlaylists.value = container.database.listLocalPlaylists()
+        }
+    }
+
+    fun createLocalPlaylist(
+        title: String,
+        description: String = "",
+        initialTracks: List<Track> = emptyList(),
+        openAfter: Boolean = false,
+    ) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val created = container.database.createLocalPlaylist(clean, description, initialTracks)
+            _localPlaylists.value = container.database.listLocalPlaylists()
+            if (openAfter) {
+                openLocalPlaylistDetail(created)
+            }
+            showToast(
+                if (initialTracks.isEmpty()) "Playlist lokal \"$clean\" dibuat"
+                else "Playlist lokal \"$clean\" disimpan (${initialTracks.size} lagu)"
+            )
+        }
+    }
+
+    fun saveCurrentQueueAsLocalPlaylist(title: String) {
+        val queue = playbackState.value.queue
+        if (queue.isEmpty()) {
+            showToast("Antrean kosong", isError = true)
+            return
+        }
+        val clean = title.trim().ifBlank { "Antrean · ${queue.first().title}" }
+        createLocalPlaylist(
+            title = clean,
+            description = "Disimpan dari antrean putar",
+            initialTracks = queue,
+            openAfter = false,
+        )
+    }
+
+    fun openLocalPlaylistDetail(record: LocalPlaylistRecord) {
+        detailJob?.cancel()
+        val col = localPlaylistToCollection(record)
+        _detail.value = DetailUiState(
+            target = Target.Playlist(record.id),
+            collection = col,
+            isAutoSynced = false,
+            loading = false,
+        )
+    }
+
+    fun moveLocalPlaylistTrack(playlistId: String, fromIndex: Int, toIndex: Int) {
+        if (!playlistId.startsWith("local:")) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = container.database.moveLocalPlaylistTrack(playlistId, fromIndex, toIndex)
+            val all = container.database.listLocalPlaylists()
+            _localPlaylists.value = all
+            val rec = all.firstOrNull { it.id == playlistId }
+            _detail.update { cur ->
+                if (cur?.collection?.id == playlistId && rec != null) {
+                    cur.copy(collection = localPlaylistToCollection(rec))
+                } else cur?.copy(collection = cur.collection?.copy(tracks = updated))
+            }
+        }
+    }
+
+    fun exportLocalPlaylistToUri(playlistId: String, uri: Uri, asM3u8: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val rec = container.database.getLocalPlaylist(playlistId)
+                    ?: error("Playlist lokal tidak ditemukan")
+                val dlMap = container.downloadManager.downloads.value.associateBy { it.track.id }
+                val text = if (asM3u8) {
+                    com.dmusic.app.core.database.MusicDatabase.exportLocalPlaylistM3u8(rec, dlMap)
+                } else {
+                    com.dmusic.app.core.database.MusicDatabase.exportLocalPlaylistJson(rec)
+                }
+                container.appContext.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                    out.write(text.toByteArray(Charsets.UTF_8))
+                } ?: error("Gagal menulis berkas ekspor")
+                rec.title
+            }.onSuccess { name ->
+                val ext = if (asM3u8) ".m3u8" else ".json"
+                showToast("Playlist \"$name\" diekspor ($ext)")
+            }.onFailure { e ->
+                showToast("Gagal mengekspor playlist: ${e.message ?: "coba lagi"}", isError = true)
+            }
+        }
+    }
+
+    fun importLocalPlaylistFromUri(uri: Uri, fallbackName: String = "Playlist Impor") {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val raw = container.appContext.contentResolver.openInputStream(uri)
+                    ?.bufferedReader(Charsets.UTF_8)
+                    ?.use { it.readText() }
+                    ?: error("Tidak dapat membaca berkas playlist")
+                val (title, tracks) = com.dmusic.app.core.database.MusicDatabase.parseImportedPlaylist(fallbackName, raw)
+                if (tracks.isEmpty()) error("Tidak ada lagu yang ditemukan di dalam berkas")
+                val created = container.database.createLocalPlaylist(
+                    title = title,
+                    description = "Diimpor secara lokal",
+                    initialTracks = tracks,
+                )
+                _localPlaylists.value = container.database.listLocalPlaylists()
+                created
+            }.onSuccess { created ->
+                openLocalPlaylistDetail(created)
+                showToast("Playlist \"${created.title}\" diimpor (${created.tracks.size} lagu)")
+            }.onFailure { e ->
+                showToast("Gagal mengimpor playlist: ${e.message ?: "format tidak dikenali"}", isError = true)
+            }
+        }
+    }
 
     fun createPlaylist(title: String, initialTrack: Track? = null) {
         val clean = title.trim()
         if (clean.isEmpty()) return
+        if (session.value == null || settings.value.offlineMode) {
+            createLocalPlaylist(clean, initialTracks = listOfNotNull(initialTrack))
+            return
+        }
         viewModelScope.launch {
             runCatching {
                 container.musicRepository.createPlaylist(clean, listOfNotNull(initialTrack?.id))
@@ -841,6 +1019,21 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun editCurrentPlaylist(playlistId: String, newTitle: String, newDescription: String) {
+        if (playlistId.startsWith("local:")) {
+            viewModelScope.launch(Dispatchers.IO) {
+                container.database.renameLocalPlaylist(playlistId, newTitle, newDescription)
+                val all = container.database.listLocalPlaylists()
+                _localPlaylists.value = all
+                val rec = all.firstOrNull { it.id == playlistId }
+                if (rec != null) {
+                    _detail.update { cur ->
+                        if (cur?.collection?.id == playlistId) cur.copy(collection = localPlaylistToCollection(rec)) else cur
+                    }
+                }
+                showToast("Playlist lokal diperbarui")
+            }
+            return
+        }
         viewModelScope.launch {
             runCatching { container.musicRepository.editPlaylist(playlistId, newTitle, newDescription) }
                 .onSuccess {
@@ -857,6 +1050,15 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun deletePlaylist(playlistId: String) {
+        if (playlistId.startsWith("local:")) {
+            viewModelScope.launch(Dispatchers.IO) {
+                container.database.deleteLocalPlaylist(playlistId)
+                _localPlaylists.value = container.database.listLocalPlaylists()
+                closeDetail()
+                showToast("Playlist lokal dihapus")
+            }
+            return
+        }
         viewModelScope.launch {
             runCatching { container.musicRepository.deletePlaylist(playlistId) }
                 .onSuccess {
@@ -871,6 +1073,24 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun addTrackToPlaylist(playlistId: String, playlistTitle: String, track: Track) {
+        if (playlistId.startsWith("local:")) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val added = container.database.addTrackToLocalPlaylist(playlistId, track)
+                val all = container.database.listLocalPlaylists()
+                _localPlaylists.value = all
+                val rec = all.firstOrNull { it.id == playlistId }
+                if (rec != null) {
+                    _detail.update { cur ->
+                        if (cur?.collection?.id == playlistId) cur.copy(collection = localPlaylistToCollection(rec)) else cur
+                    }
+                }
+                showToast(
+                    if (added) "Disimpan ke \"$playlistTitle\" (Lokal)"
+                    else "\"${track.title}\" sudah ada di \"$playlistTitle\""
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             runCatching { container.musicRepository.addTracksToPlaylist(playlistId, listOf(track.id)) }
                 .onSuccess {
@@ -883,6 +1103,21 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     }
 
     fun removeTrackFromPlaylist(playlistId: String, track: Track) {
+        if (playlistId.startsWith("local:")) {
+            viewModelScope.launch(Dispatchers.IO) {
+                container.database.removeTrackFromLocalPlaylist(playlistId, track.id)
+                val all = container.database.listLocalPlaylists()
+                _localPlaylists.value = all
+                val rec = all.firstOrNull { it.id == playlistId }
+                if (rec != null) {
+                    _detail.update { cur ->
+                        if (cur?.collection?.id == playlistId) cur.copy(collection = localPlaylistToCollection(rec)) else cur
+                    }
+                }
+                showToast("Dihapus dari playlist: ${track.title}")
+            }
+            return
+        }
         viewModelScope.launch {
             runCatching { container.musicRepository.removeTrackFromPlaylist(playlistId, track.id, track.setVideoId) }
                 .onSuccess {
@@ -1321,7 +1556,7 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun downloadTrack(track: Track) {
+    fun downloadTrack(track: Track, allowMeteredOverride: Boolean = false) {
         val s = settings.value
         container.downloadManager.downloadTrack(
             track = track,
@@ -1332,8 +1567,20 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
             wantRomanization = true,
             wantTranslation = true,
             translationTargetLang = s.translationTargetLang,
+            wifiOnly = s.downloadWifiOnly,
+            isCurrentlyMetered = container.networkMonitor.isMetered,
+            allowMeteredOverride = allowMeteredOverride,
         )
     }
+
+    fun pauseDownload(videoId: String) = container.downloadManager.pauseDownload(videoId)
+    fun resumeDownload(videoId: String, allowMeteredOverride: Boolean = false) =
+        container.downloadManager.resumeDownload(videoId, allowMeteredOverride = allowMeteredOverride)
+    fun retryDownload(videoId: String) = container.downloadManager.retryDownload(videoId)
+    fun cancelDownload(videoId: String) = container.downloadManager.cancelDownload(videoId)
+    fun pauseAllDownloads() = container.downloadManager.pauseAllDownloads()
+    fun resumeAllDownloads(allowMeteredOverride: Boolean = false) =
+        container.downloadManager.resumeAllDownloads(allowMeteredOverride = allowMeteredOverride)
 
     fun saveDownloadFolderFromUri(context: Context, uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -1626,10 +1873,12 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         val st = _search.value
         val token = st.songsContinuation ?: return
         if (st.loadingMore || st.loading) return
+        val gen = searchGen
         viewModelScope.launch {
             _search.update { it.copy(loadingMore = true) }
             runCatching { container.musicRepository.searchMore(token) }
                 .onSuccess { page ->
+                    if (gen != searchGen) return@onSuccess
                     _search.update { cur ->
                         val existingIds = cur.songs.map { it.id }.toSet()
                         val added = page.tracks.filter { it.id !in existingIds }
@@ -1642,7 +1891,7 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
                     }
                 }
                 .onFailure {
-                    _search.update { it.copy(loadingMore = false) }
+                    if (gen == searchGen) _search.update { it.copy(loadingMore = false) }
                 }
         }
     }
@@ -1827,6 +2076,45 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
 
     fun setDynamicIslandSize(size: DynamicIslandSize) = viewModelScope.launch {
         container.preferences.setDynamicIslandSize(size)
+    }
+
+    fun setDynamicIslandCameraMode(mode: DynamicIslandCameraMode) = viewModelScope.launch {
+        container.preferences.setDynamicIslandCameraMode(mode)
+    }
+
+    fun setDynamicIslandCutoutGapDp(gapDp: Int) = viewModelScope.launch {
+        container.preferences.setDynamicIslandCutoutGapDp(gapDp)
+    }
+
+    fun setDynamicIslandCompactHeightDp(heightDp: Int) = viewModelScope.launch {
+        container.preferences.setDynamicIslandCompactHeightDp(heightDp)
+    }
+
+    fun autoCalibrateDynamicIslandCutout(context: Context) = viewModelScope.launch {
+        val cal = com.dmusic.app.core.player.DynamicIslandLyricsOverlay.detectDeviceCutout(context)
+        container.preferences.applyDynamicIslandCutoutCalibration(
+            cameraMode = cal.cameraMode,
+            cutoutGapDp = cal.cutoutGapDp,
+            compactHeightDp = cal.compactHeightDp,
+            offsetX = cal.offsetXdp,
+            offsetY = cal.offsetYdp,
+        )
+        showToast("Kalibrasi otomatis: ${cal.summaryLabel}")
+    }
+
+    fun setWifiAudioQuality(tier: AudioQualityTier) = viewModelScope.launch {
+        container.preferences.setWifiAudioQuality(tier)
+        showToast("Kualitas audio Wi-Fi: ${tier.label}")
+    }
+
+    fun setCellularAudioQuality(tier: AudioQualityTier) = viewModelScope.launch {
+        container.preferences.setCellularAudioQuality(tier)
+        showToast("Kualitas audio Data Seluler: ${tier.label}")
+    }
+
+    fun setDownloadWifiOnly(on: Boolean) = viewModelScope.launch {
+        container.preferences.setDownloadWifiOnly(on)
+        showToast(if (on) "Unduhan hanya berjalan saat tersambung Wi-Fi" else "Unduhan diizinkan lewat Wi-Fi & data seluler")
     }
 
     fun setDynamicIslandShowWaveform(on: Boolean) = viewModelScope.launch {
@@ -2053,6 +2341,9 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     fun setEqBands(preset: String, bands: List<Float>) = viewModelScope.launch {
         val activeEnabled = if (preset == "Flat") settings.value.eqEnabled else true
         container.playerController.previewEq(activeEnabled, bands)
+        if (activeEnabled && !settings.value.eqEnabled) {
+            container.preferences.setEqEnabled(true)
+        }
         container.preferences.setEqBands(preset, bands)
     }
     fun setDiscordRpc(enabled: Boolean, appName: String, showWhenPaused: Boolean, showButtons: Boolean) = viewModelScope.launch {

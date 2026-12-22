@@ -85,7 +85,7 @@ class ChunkedStreamDataSource(
         currentUri = dataSpec.uri
 
         if (!isChunkableGoogleVideo(rawUrl)) {
-            return openFallbackDelegate(dataSpec)
+            return openFallbackDelegate(dataSpec, alreadyInitializing = false)
         }
 
         transferInitializing(dataSpec)
@@ -122,7 +122,7 @@ class ChunkedStreamDataSource(
                 // if mid-track seek/resume gets 403/410, surface StreamExpiredHttpException immediately so we re-resolve URL!
                 if (readPosition == 0L && (e.message?.contains("HTTP 403") == true || e.message?.contains("HTTP 400") == true)) {
                     runCatching { Log.w(TAG, "Chunked range rejected (${e.message}), falling back to standard OkHttpDataSource") }
-                    return openFallbackDelegate(dataSpec)
+                    return openFallbackDelegate(dataSpec, alreadyInitializing = true)
                 }
                 throw e
             }
@@ -141,17 +141,24 @@ class ChunkedStreamDataSource(
         return remainingBytes
     }
 
-    private fun openFallbackDelegate(dataSpec: DataSpec): Long {
+    private fun openFallbackDelegate(dataSpec: DataSpec, alreadyInitializing: Boolean): Long {
+        if (!alreadyInitializing) transferInitializing(dataSpec)
         val fallback = OkHttpDataSource.Factory(httpClient)
             .setUserAgent(userAgent)
             .createDataSource()
+        val result = fallback.open(dataSpec)
         delegate = fallback
         opened = true
-        return fallback.open(dataSpec)
+        transferStarted(dataSpec)
+        return result
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        delegate?.let { return it.read(buffer, offset, length) }
+        delegate?.let {
+            val n = it.read(buffer, offset, length)
+            if (n > 0) bytesTransferred(n)
+            return n
+        }
         if (closed) throw InterruptedIOException("DataSource closed")
         if (length == 0) return 0
         if (remainingBytes == 0L) return C.RESULT_END_OF_INPUT
@@ -198,7 +205,10 @@ class ChunkedStreamDataSource(
                 it.close()
             } finally {
                 delegate = null
-                opened = false
+                if (opened) {
+                    opened = false
+                    transferEnded()
+                }
             }
             return
         }
@@ -220,7 +230,15 @@ class ChunkedStreamDataSource(
         if (fut != null && prefetchPos == pos) {
             prefetchFuture = null
             prefetchPos = -1L
-            val prefetched = runCatching { fut.get(8, TimeUnit.SECONDS) }.getOrNull()
+            val prefetched = try {
+                fut.get(8, TimeUnit.SECONDS)
+            } catch (_: Throwable) {
+                activePrefetchCall?.cancel()
+                activePrefetchCall = null
+                fut.cancel(true)
+                null
+            }
+            if (closed) throw InterruptedIOException("DataSource closed")
             if (prefetched != null && prefetched.isNotEmpty()) return prefetched
         } else {
             cancelPrefetch()

@@ -75,16 +75,15 @@ class HumPitchRecognizer(
     private val _phase = MutableStateFlow<HumRecognizePhase>(HumRecognizePhase.Idle)
     val phase: StateFlow<HumRecognizePhase> = _phase.asStateFlow()
 
-    @Volatile
-    private var cancelled = false
+    private val sessionGen = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun reset() {
-        cancelled = true
+        sessionGen.incrementAndGet()
         _phase.value = HumRecognizePhase.Idle
     }
 
     fun cancel() {
-        cancelled = true
+        sessionGen.incrementAndGet()
         _phase.value = HumRecognizePhase.Idle
     }
 
@@ -101,59 +100,93 @@ class HumPitchRecognizer(
 
     @SuppressLint("MissingPermission")
     suspend fun startHummingCapture(durationSec: Int = 7): HumRecognizePhase = withContext(Dispatchers.IO) {
-        cancelled = false
+        val myGen = sessionGen.incrementAndGet()
         val sources = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) add(MediaRecorder.AudioSource.UNPROCESSED)
             add(MediaRecorder.AudioSource.MIC)
             add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
         }
-        val minBuf = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        )
-        val bufBytes = max(minBuf * 4, SAMPLE_RATE * 2 * 2)
+        val configs = listOf(SAMPLE_RATE to 1, 48_000 to 3)
         var recorder: AudioRecord? = null
-        for (src in sources) {
-            val rec = runCatching {
-                AudioRecord(src, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufBytes)
-            }.getOrNull()
-            if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
-                recorder = rec
-                break
+        var ratio = 1
+        outer@ for ((rate, r) in configs) {
+            val minBuf = AudioRecord.getMinBufferSize(
+                rate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            )
+            if (minBuf <= 0) continue
+            val bufBytes = max(minBuf * 4, rate * 2 * 2)
+            for (src in sources) {
+                val rec = runCatching {
+                    AudioRecord(src, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufBytes)
+                }.getOrNull()
+                if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                    recorder = rec
+                    ratio = r
+                    break@outer
+                }
+                rec?.release()
             }
-            rec?.release()
         }
         if (recorder == null) {
             val fail = HumRecognizePhase.Failed("Gagal membuka mikrofon untuk menangkap senandung.")
-            _phase.value = fail
+            if (sessionGen.get() == myGen) _phase.value = fail
             return@withContext fail
         }
 
         val totalSamples = SAMPLE_RATE * durationSec.coerceIn(5, 10)
         val captured = ShortArray(totalSamples)
         var capturedLen = 0
-        val chunk = ShortArray(FRAME_SIZE)
+        val readBuf = ShortArray(FRAME_SIZE * ratio)
+        var remCount = 0
+        val remBuf = ShortArray(ratio)
         val floatFrame = FloatArray(FRAME_SIZE)
+        var lastEvaluatedAt = 0
         val trail = ArrayDeque<Float>(40)
         repeat(32) { trail.addLast(0.5f) }
         var voicedAny = false
 
         try {
             recorder.startRecording()
-            _phase.value = HumRecognizePhase.Listening(0, 0f, "—", trail.toList(), false)
+            if (sessionGen.get() == myGen) {
+                _phase.value = HumRecognizePhase.Listening(0, 0f, "—", trail.toList(), false)
+            }
 
-            while (!cancelled && currentCoroutineContext().isActive && capturedLen < totalSamples) {
-                val n = recorder.read(chunk, 0, min(chunk.size, totalSamples - capturedLen))
+            while (sessionGen.get() == myGen && currentCoroutineContext().isActive && capturedLen < totalSamples) {
+                val maxRead = min(readBuf.size - remCount, (totalSamples - capturedLen) * ratio)
+                if (maxRead <= 0) break
+                val n = recorder.read(readBuf, remCount, maxRead)
                 if (n <= 0) {
                     if (n < 0) break
                     continue
                 }
-                System.arraycopy(chunk, 0, captured, capturedLen, n)
-                capturedLen += n
+                if (remCount > 0) {
+                    System.arraycopy(remBuf, 0, readBuf, 0, remCount)
+                }
+                val totalAvail = remCount + n
+                val outCount = if (ratio == 1) totalAvail else totalAvail / ratio
+                remCount = if (ratio == 1) 0 else totalAvail % ratio
+                if (remCount > 0) {
+                    System.arraycopy(readBuf, outCount * ratio, remBuf, 0, remCount)
+                }
+                val copyLen = min(outCount, totalSamples - capturedLen)
+                if (ratio == 1) {
+                    System.arraycopy(readBuf, 0, captured, capturedLen, copyLen)
+                } else {
+                    for (i in 0 until copyLen) {
+                        val c = i * ratio
+                        val avg = (readBuf[c].toInt() + readBuf[c + 1].toInt() + readBuf[c + 2].toInt()) / 3
+                        captured[capturedLen + i] = avg.coerceIn(-32768, 32767).toShort()
+                    }
+                }
+                capturedLen += copyLen
 
-                if (n == FRAME_SIZE) {
-                    for (i in 0 until FRAME_SIZE) floatFrame[i] = chunk[i] / 32768f
+                // Evaluate live YIN on sliding 1024-sample window regardless of Android HAL partial read size!
+                if (capturedLen >= FRAME_SIZE && capturedLen - lastEvaluatedAt >= FRAME_SIZE / 2) {
+                    lastEvaluatedAt = capturedLen
+                    val base = capturedLen - FRAME_SIZE
+                    for (i in 0 until FRAME_SIZE) floatFrame[i] = captured[base + i] / 32768f
                     val (hz, conf) = estimatePitchYin(floatFrame, SAMPLE_RATE)
                     val voiced = hz in MIN_HZ..MAX_HZ && conf >= 0.45f
                     if (voiced) voicedAny = true
@@ -164,15 +197,19 @@ class HumPitchRecognizer(
                     if (trail.size >= 36) trail.removeFirst()
                     trail.addLast(norm)
                     val note = if (voiced) midiToNoteName(hzToMidi(hz).roundToInt()) else "—"
-                    _phase.value = HumRecognizePhase.Listening(
-                        elapsedSec = capturedLen / SAMPLE_RATE,
-                        currentHz = if (voiced) hz else 0f,
-                        currentNote = note,
-                        pitchTrail = trail.toList(),
-                        voicedDetected = voicedAny,
-                    )
+                    if (sessionGen.get() == myGen) {
+                        _phase.value = HumRecognizePhase.Listening(
+                            elapsedSec = capturedLen / SAMPLE_RATE,
+                            currentHz = if (voiced) hz else 0f,
+                            currentNote = note,
+                            pitchTrail = trail.toList(),
+                            voicedDetected = voicedAny,
+                        )
+                    }
                 }
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (err: Throwable) {
             runCatching { Log.w(TAG, "Hum capture error: ${err.message}") }
         } finally {
@@ -180,8 +217,7 @@ class HumPitchRecognizer(
             runCatching { recorder.release() }
         }
 
-        if (cancelled) {
-            _phase.value = HumRecognizePhase.Idle
+        if (sessionGen.get() != myGen || !currentCoroutineContext().isActive) {
             return@withContext HumRecognizePhase.Idle
         }
 

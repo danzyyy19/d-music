@@ -6,11 +6,14 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.CacheEvictor
+import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
+import java.util.TreeSet
 
 data class AudioCacheStats(
     val usedBytes: Long = 0L,
@@ -33,11 +36,61 @@ class AudioDiskCacheManager(context: Context) {
     private val dbProvider by lazy { StandaloneDatabaseProvider(appCtx) }
     private val lock = Any()
 
+    /**
+     * Live-resizable LRU CacheEvictor so changing the disk quota in Settings (e.g. 250 MB -> 1 GB or
+     * 1 GB -> 100 MB) immediately updates eviction headroom without needing to recreate SimpleCache!
+     */
+    private class DynamicLruCacheEvictor(initialMaxBytes: Long) : CacheEvictor {
+        @Volatile
+        var maxBytes: Long = initialMaxBytes.coerceAtLeast(0L)
+        private val leastRecentlyUsed = TreeSet<CacheSpan> { a, b ->
+            val cmp = a.lastTouchTimestamp.compareTo(b.lastTouchTimestamp)
+            if (cmp != 0) cmp else a.compareTo(b)
+        }
+        private var currentSize: Long = 0L
+
+        override fun requiresCacheSpanTouches(): Boolean = true
+
+        override fun onCacheInitialized() = Unit
+
+        override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) {
+            if (length != androidx.media3.common.C.LENGTH_UNSET.toLong()) {
+                evictCache(cache, length)
+            }
+        }
+
+        override fun onSpanAdded(cache: Cache, span: CacheSpan) {
+            leastRecentlyUsed.add(span)
+            currentSize += span.length
+            evictCache(cache, 0L)
+        }
+
+        override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
+            leastRecentlyUsed.remove(span)
+            currentSize = (currentSize - span.length).coerceAtLeast(0L)
+        }
+
+        override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) {
+            onSpanRemoved(cache, oldSpan)
+            onSpanAdded(cache, newSpan)
+        }
+
+        private fun evictCache(cache: Cache, requiredSpace: Long) {
+            val budget = maxBytes
+            while (currentSize + requiredSpace > budget && leastRecentlyUsed.isNotEmpty()) {
+                val oldest = leastRecentlyUsed.first()
+                cache.removeSpan(oldest)
+            }
+        }
+    }
+
     @Volatile
     private var quotaMb: Int = DEFAULT_QUOTA_MB
 
     @Volatile
     private var cacheInstance: SimpleCache? = null
+
+    private val evictor = DynamicLruCacheEvictor(DEFAULT_QUOTA_MB.toLong() * 1024L * 1024L)
 
     private fun getOrCreateCacheLocked(): SimpleCache? {
         val mb = quotaMb
@@ -45,8 +98,8 @@ class AudioDiskCacheManager(context: Context) {
         cacheInstance?.let { return it }
         return runCatching {
             if (!cacheDir.exists()) cacheDir.mkdirs()
-            val maxBytes = mb.toLong() * 1024L * 1024L
-            SimpleCache(cacheDir, LeastRecentlyUsedCacheEvictor(maxBytes), dbProvider).also {
+            evictor.maxBytes = mb.toLong() * 1024L * 1024L
+            SimpleCache(cacheDir, evictor, dbProvider).also {
                 cacheInstance = it
             }
         }.onFailure { err ->
@@ -88,6 +141,8 @@ class AudioDiskCacheManager(context: Context) {
     fun updateQuotaMb(newMb: Int) {
         val clamped = newMb.coerceIn(0, MAX_QUOTA_MB)
         synchronized(lock) {
+            val limitBytes = clamped.toLong() * 1024L * 1024L
+            evictor.maxBytes = limitBytes
             if (clamped == quotaMb && (clamped == 0 || cacheInstance != null)) return
             quotaMb = clamped
             val existing = cacheInstance
@@ -95,11 +150,8 @@ class AudioDiskCacheManager(context: Context) {
                 runCatching { existing.keys.toList().forEach { k -> existing.removeResource(k) } }
                 return
             }
-            if (existing != null) {
-                val limitBytes = clamped.toLong() * 1024L * 1024L
-                if (existing.cacheSpace > limitBytes) {
-                    trimCacheToBudgetLocked(existing, limitBytes)
-                }
+            if (existing != null && existing.cacheSpace > limitBytes) {
+                trimCacheToBudgetLocked(existing, limitBytes)
             }
         }
     }

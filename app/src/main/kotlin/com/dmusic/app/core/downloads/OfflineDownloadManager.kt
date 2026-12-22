@@ -20,9 +20,12 @@ import com.dmusic.app.core.model.LyricProvider
 import com.dmusic.app.core.model.LyricsData
 import com.dmusic.app.core.model.StreamWant
 import com.dmusic.app.core.model.Track
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -39,13 +42,41 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+enum class DownloadStatus {
+    Queued,
+    Downloading,
+    Paused,
+    WaitingWifi,
+    Failed,
+}
 
 data class DownloadTaskState(
     val videoId: String,
     val title: String,
+    val artist: String = "",
     val progress: Float = 0f,
+    val status: DownloadStatus = DownloadStatus.Queued,
     val failed: Boolean = false,
     val error: String? = null,
+) {
+    val isActiveOrPending: Boolean
+        get() = status == DownloadStatus.Queued || status == DownloadStatus.Downloading
+}
+
+private data class PendingDownloadSpec(
+    val track: Track,
+    val preferOpus: Boolean,
+    val exportToMusicFolder: Boolean,
+    val customFolderUri: String,
+    val folderLabel: String,
+    val wantRomanization: Boolean,
+    val wantTranslation: Boolean,
+    val translationTargetLang: String,
+    val wifiOnly: Boolean,
 )
 
 /**
@@ -65,8 +96,13 @@ class OfflineDownloadManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloadSemaphore = Semaphore(permits = 3)
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val pendingSpecs = ConcurrentHashMap<String, PendingDownloadSpec>()
     private val dir = File(context.filesDir, "downloads").apply { mkdirs() }
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    @Volatile private var lastIsMetered: Boolean = false
+    @Volatile private var lastIsOnline: Boolean = true
+    @Volatile private var wifiOnlyGlobal: Boolean = false
 
     private val _downloads = MutableStateFlow<List<DownloadedTrack>>(emptyList())
     val downloads: StateFlow<List<DownloadedTrack>> = _downloads.asStateFlow()
@@ -118,7 +154,45 @@ class OfflineDownloadManager(
     }
 
     fun isDownloaded(videoId: String): Boolean =
-        _downloads.value.any { it.track.id == videoId && File(it.audioPath).exists() }
+        _downloads.value.any { it.track.id == videoId }
+
+    fun setWifiOnlyPolicy(wifiOnly: Boolean, isOnline: Boolean = lastIsOnline, isMetered: Boolean = lastIsMetered) {
+        wifiOnlyGlobal = wifiOnly
+        onNetworkChanged(isOnline = isOnline, isMetered = isMetered)
+    }
+
+    /**
+     * Called on Wi-Fi <-> 4G/5G network changes:
+     * - Automatically resumes every `WaitingWifi` download the moment unmetered Wi-Fi connects!
+     * - Pauses active downloads into `WaitingWifi` if Wi-Fi drops onto metered cellular while `wifiOnly` is ON.
+     */
+    fun onNetworkChanged(isOnline: Boolean, isMetered: Boolean) {
+        lastIsOnline = isOnline
+        lastIsMetered = isMetered
+        if (isOnline && !isMetered) {
+            val waitingIds = _activeTasks.value.values
+                .filter { it.status == DownloadStatus.WaitingWifi }
+                .map { it.videoId }
+            if (waitingIds.isNotEmpty()) {
+                _events.tryEmit("Wi-Fi tersambung · melanjutkan ${waitingIds.size} unduhan" to false)
+                waitingIds.forEach { resumeDownload(it, allowMeteredOverride = false) }
+            }
+        } else if (wifiOnlyGlobal && isMetered) {
+            val runningIds = _activeTasks.value.values
+                .filter { it.status == DownloadStatus.Downloading || it.status == DownloadStatus.Queued }
+                .map { it.videoId }
+            runningIds.forEach { vid ->
+                val spec = pendingSpecs[vid]
+                if (spec?.wifiOnly == true) {
+                    activeJobs.remove(vid)?.cancel()
+                    _activeTasks.update { map ->
+                        val cur = map[vid] ?: return@update map
+                        map + (vid to cur.copy(status = DownloadStatus.WaitingWifi, failed = false, error = "Menunggu Wi-Fi"))
+                    }
+                }
+            }
+        }
+    }
 
     fun getDownloadedFile(videoId: String): DownloadedTrack? =
         db.getDownload(videoId)?.takeIf { File(it.audioPath).exists() }
@@ -223,52 +297,109 @@ class OfflineDownloadManager(
         wantRomanization: Boolean = true,
         wantTranslation: Boolean = false,
         translationTargetLang: String = "id",
+        wifiOnly: Boolean = wifiOnlyGlobal,
+        isCurrentlyMetered: Boolean = lastIsMetered,
+        allowMeteredOverride: Boolean = false,
     ) {
-        if (_activeTasks.value[track.id]?.failed == false) return
-        _activeTasks.update { it + (track.id to DownloadTaskState(track.id, track.title, 0f)) }
-        _events.tryEmit("Mengunduh ${track.title}..." to false)
+        val existing = _activeTasks.value[track.id]
+        if (existing != null && (existing.status == DownloadStatus.Downloading || existing.status == DownloadStatus.Queued)) {
+            return
+        }
+        val spec = PendingDownloadSpec(
+            track = track,
+            preferOpus = preferOpus,
+            exportToMusicFolder = exportToMusicFolder,
+            customFolderUri = customFolderUri,
+            folderLabel = folderLabel,
+            wantRomanization = wantRomanization,
+            wantTranslation = wantTranslation,
+            translationTargetLang = translationTargetLang,
+            wifiOnly = wifiOnly && !allowMeteredOverride,
+        )
+        pendingSpecs[track.id] = spec
 
-        scope.launch {
-            downloadSemaphore.withPermit {
-                runCatching {
-                    val want = if (preferOpus) StreamWant.Opus else StreamWant.Aac
+        if (spec.wifiOnly && isCurrentlyMetered) {
+            _activeTasks.update {
+                it + (track.id to DownloadTaskState(
+                    videoId = track.id,
+                    title = track.title,
+                    artist = track.artistLine,
+                    progress = existing?.progress ?: 0f,
+                    status = DownloadStatus.WaitingWifi,
+                    failed = false,
+                    error = "Menunggu jaringan Wi-Fi",
+                ))
+            }
+            _events.tryEmit("${track.title} menunggu Wi-Fi" to false)
+            return
+        }
+
+        launchDownloadSpec(spec, initialProgress = existing?.progress ?: 0f)
+    }
+
+    private fun launchDownloadSpec(spec: PendingDownloadSpec, initialProgress: Float = 0f) {
+        val track = spec.track
+        activeJobs.remove(track.id)?.cancel()
+        _activeTasks.update {
+            it + (track.id to DownloadTaskState(
+                videoId = track.id,
+                title = track.title,
+                artist = track.artistLine,
+                progress = initialProgress,
+                status = DownloadStatus.Queued,
+                failed = false,
+                error = null,
+            ))
+        }
+        if (initialProgress <= 0.001f) {
+            _events.tryEmit("Mengunduh ${track.title}..." to false)
+        }
+
+        val job = scope.launch {
+            try {
+                downloadSemaphore.withPermit {
+                    ensureActive()
+                    _activeTasks.update { map ->
+                        val cur = map[track.id] ?: return@update map
+                        map + (track.id to cur.copy(status = DownloadStatus.Downloading, failed = false, error = null))
+                    }
+
+                    val want = if (spec.preferOpus) StreamWant.Opus else StreamWant.Aac
                     val stream = ytm.resolveStream(track.id, highQualityPremium = true, want = want, allowHls = false)
                     if (stream.isHls) error("Format HLS tidak didukung untuk unduhan offline")
                     val ext = if (stream.codec == AudioCodec.Opus) "opus" else "m4a"
                     val safeName = sanitizeFilename("${track.artistLine} - ${track.title}")
                     val audioFile = File(dir, "${track.id}.$ext")
+                    val previousItem = db.getDownload(track.id)
 
-                    // Remove any previous format file or prior export if re-downloading in a different format
-                    db.getDownload(track.id)?.let { prev ->
-                        if (prev.audioPath != audioFile.absolutePath) {
-                            runCatching { File(prev.audioPath).delete() }
-                        }
-                        runCatching { deleteExportedPublicFile(prev, customFolderUri) }
-                    }
-
-                    downloadBinary(stream.url, stream.userAgent, audioFile, stream.sizeBytes) { frac ->
+                    downloadBinary(
+                        url = stream.url,
+                        ua = stream.userAgent,
+                        target = audioFile,
+                        expectedBytes = stream.sizeBytes,
+                        allowResumePart = true,
+                    ) { frac ->
                         _activeTasks.update { map ->
                             val cur = map[track.id] ?: return@update map
-                            map + (track.id to cur.copy(progress = frac))
+                            map + (track.id to cur.copy(progress = frac, status = DownloadStatus.Downloading))
                         }
                     }
 
-                    // Save cover art locally
+                    ensureActive()
                     val thumbFile = track.bestThumbUrl(544)?.let { url ->
                         val f = File(dir, "${track.id}.jpg")
-                        runCatching { downloadBinary(url, stream.userAgent, f, 0L) {} }.getOrNull()
-                        f.takeIf { it.exists() }
+                        runCatching { downloadBinary(url, stream.userAgent, f, 0L, allowResumePart = false) {} }.getOrNull()
+                        f.takeIf { it.exists() && it.length() > 0L }
                     }
 
-                    // Save full rich offline karaoke lyrics (.lyrics.json + .lrc sidecar)
                     val lyricsPath = runCatching {
                         val bundle = lyricsRepo.fetchAll(track, stream.durationMs.toInt())
                         val best = bundle.sources.firstOrNull() ?: return@runCatching null
                         val enriched = lyricsRepo.enrichWithExtras(
                             lyrics = best,
-                            wantRomanization = wantRomanization,
-                            wantTranslation = wantTranslation,
-                            targetLang = translationTargetLang,
+                            wantRomanization = spec.wantRomanization,
+                            wantTranslation = spec.wantTranslation,
+                            targetLang = spec.translationTargetLang,
                         )
                         val jsonFile = File(dir, "${track.id}.lyrics.json").apply {
                             writeText(json.encodeToString(LyricsData.serializer(), enriched))
@@ -281,10 +412,10 @@ class OfflineDownloadManager(
                     }.getOrNull()
 
                     var exportedUri: String? = null
-                    var actualFolderLabel = folderLabel
-                    if (exportToMusicFolder) {
-                        if (customFolderUri.isNotBlank()) {
-                            exportedUri = runCatching { exportToSafFolder(audioFile, customFolderUri, "$safeName.$ext", ext) }.getOrNull()
+                    var actualFolderLabel = spec.folderLabel
+                    if (spec.exportToMusicFolder) {
+                        if (spec.customFolderUri.isNotBlank()) {
+                            exportedUri = runCatching { exportToSafFolder(audioFile, spec.customFolderUri, "$safeName.$ext", ext) }.getOrNull()
                         }
                         if (exportedUri == null) {
                             exportedUri = runCatching { exportToPublicMusic(audioFile, "$safeName.$ext", ext) }.getOrNull()
@@ -305,24 +436,104 @@ class OfflineDownloadManager(
                         downloadedAtMs = System.currentTimeMillis(),
                     )
                     db.upsertDownload(item)
+
+                    // Only delete previous format file & old export AFTER the new replacement succeeded cleanly!
+                    if (previousItem != null) {
+                        if (previousItem.audioPath != audioFile.absolutePath) {
+                            runCatching { File(previousItem.audioPath).delete() }
+                        }
+                        if (previousItem.exportedUri != exportedUri) {
+                            runCatching { deleteExportedPublicFile(previousItem, spec.customFolderUri) }
+                        }
+                    }
+
                     refreshDownloadStates()
+                    pendingSpecs.remove(track.id)
+                    activeJobs.remove(track.id)
                     _activeTasks.update { it - track.id }
                     _events.tryEmit("Berhasil mengunduh ${track.title} ($actualFolderLabel)" to false)
-                }.onFailure { err ->
-                    _activeTasks.update { map ->
-                        map + (track.id to DownloadTaskState(track.id, track.title, 0f, failed = true, error = err.message))
-                    }
-                    _events.tryEmit("Gagal mengunduh ${track.title}" to true)
                 }
+            } catch (ce: CancellationException) {
+                // Pause or cancel handled explicitly by pauseDownload() / cancelDownload(); never mark as failed!
+                throw ce
+            } catch (err: Throwable) {
+                activeJobs.remove(track.id)
+                _activeTasks.update { map ->
+                    map + (track.id to DownloadTaskState(
+                        videoId = track.id,
+                        title = track.title,
+                        artist = track.artistLine,
+                        progress = map[track.id]?.progress ?: 0f,
+                        status = DownloadStatus.Failed,
+                        failed = true,
+                        error = err.message ?: "Gagal mengunduh",
+                    ))
+                }
+                _events.tryEmit("Gagal mengunduh ${track.title}" to true)
+            }
+        }
+        activeJobs[track.id] = job
+    }
+
+    fun pauseDownload(videoId: String) {
+        activeJobs.remove(videoId)?.cancel()
+        _activeTasks.update { map ->
+            val cur = map[videoId] ?: return@update map
+            map + (videoId to cur.copy(status = DownloadStatus.Paused, failed = false, error = null))
+        }
+    }
+
+    fun resumeDownload(videoId: String, allowMeteredOverride: Boolean = false) {
+        val spec = pendingSpecs[videoId] ?: return
+        val cur = _activeTasks.value[videoId]
+        val effectiveSpec = if (allowMeteredOverride) spec.copy(wifiOnly = false) else spec
+        pendingSpecs[videoId] = effectiveSpec
+        if (effectiveSpec.wifiOnly && lastIsMetered) {
+            _activeTasks.update { map ->
+                map + (videoId to (cur ?: DownloadTaskState(videoId, spec.track.title, spec.track.artistLine))
+                    .copy(status = DownloadStatus.WaitingWifi, failed = false, error = "Menunggu Wi-Fi"))
+            }
+            return
+        }
+        launchDownloadSpec(effectiveSpec, initialProgress = cur?.progress ?: 0f)
+    }
+
+    fun retryDownload(videoId: String) = resumeDownload(videoId, allowMeteredOverride = false)
+
+    fun cancelDownload(videoId: String) {
+        activeJobs.remove(videoId)?.cancel()
+        pendingSpecs.remove(videoId)
+        _activeTasks.update { it - videoId }
+        scope.launch {
+            runCatching {
+                File(dir, "$videoId.m4a.part").delete()
+                File(dir, "$videoId.opus.part").delete()
             }
         }
     }
 
+    fun pauseAllDownloads() {
+        val ids = _activeTasks.value.values
+            .filter { it.status == DownloadStatus.Downloading || it.status == DownloadStatus.Queued }
+            .map { it.videoId }
+        ids.forEach { pauseDownload(it) }
+    }
+
+    fun resumeAllDownloads(allowMeteredOverride: Boolean = false) {
+        val ids = _activeTasks.value.values
+            .filter { it.status == DownloadStatus.Paused || it.status == DownloadStatus.WaitingWifi || it.status == DownloadStatus.Failed }
+            .map { it.videoId }
+        ids.forEach { resumeDownload(it, allowMeteredOverride = allowMeteredOverride) }
+    }
+
     fun dismissTask(videoId: String) {
-        _activeTasks.update { it - videoId }
+        cancelDownload(videoId)
     }
 
     fun deleteDownload(videoId: String, customFolderUri: String = "") {
+        activeJobs.remove(videoId)?.cancel()
+        pendingSpecs.remove(videoId)
+        _activeTasks.update { it - videoId }
         scope.launch {
             db.getDownload(videoId)?.let { item ->
                 File(item.audioPath).delete()
@@ -330,6 +541,8 @@ class OfflineDownloadManager(
                 item.lyricsPath?.let { File(it).delete() }
                 deleteExportedPublicFile(item, customFolderUri)
             }
+            File(dir, "$videoId.m4a.part").delete()
+            File(dir, "$videoId.opus.part").delete()
             File(dir, "$videoId.lyrics.json").delete()
             File(dir, "$videoId.lrc").delete()
             db.deleteDownload(videoId)
@@ -339,6 +552,10 @@ class OfflineDownloadManager(
     }
 
     fun deleteAllDownloads(customFolderUri: String = "") {
+        activeJobs.values.forEach { it.cancel() }
+        activeJobs.clear()
+        pendingSpecs.clear()
+        _activeTasks.value = emptyMap()
         scope.launch {
             val all = db.listDownloads()
             all.forEach { item ->
@@ -346,6 +563,8 @@ class OfflineDownloadManager(
                 item.thumbPath?.let { File(it).delete() }
                 item.lyricsPath?.let { File(it).delete() }
                 deleteExportedPublicFile(item, customFolderUri)
+                File(dir, "${item.track.id}.m4a.part").delete()
+                File(dir, "${item.track.id}.opus.part").delete()
                 File(dir, "${item.track.id}.lyrics.json").delete()
                 File(dir, "${item.track.id}.lrc").delete()
                 db.deleteDownload(item.track.id)
@@ -442,25 +661,34 @@ class OfflineDownloadManager(
         ua: String,
         target: File,
         expectedBytes: Long,
+        allowResumePart: Boolean = true,
         onProgress: (Float) -> Unit,
     ) = withContext(Dispatchers.IO) {
         val tmp = File(target.parentFile, "${target.name}.part")
+        var keepPartOnCancel = false
         try {
             if (com.dmusic.app.core.player.ChunkedStreamDataSource.isChunkableGoogleVideo(url)) {
-                // Bounded 512 KB &range= chunks bypass YouTube's open-ended throttle & prevent readTimeout cutoffs!
                 val cleanBase = com.dmusic.app.core.player.ChunkedStreamDataSource.stripRangeParam(url)
                 val total = com.dmusic.app.core.player.ChunkedStreamDataSource.extractContentLength(cleanBase)
                     ?: expectedBytes.takeIf { it > 0L }
                     ?: -1L
                 var activeUrl = cleanBase
-                var pos = 0L
-                FileOutputStream(tmp).use { output ->
+                val existingLen = if (allowResumePart && tmp.exists()) tmp.length() else 0L
+                var pos = if (existingLen > 0L && (total <= 0L || existingLen < total)) existingLen else 0L
+                val appendMode = pos > 0L
+                if (!appendMode && tmp.exists()) tmp.delete()
+                if (pos > 0L && total > 0L) onProgress((pos.toFloat() / total).coerceIn(0f, 1f))
+                keepPartOnCancel = allowResumePart
+
+                FileOutputStream(tmp, appendMode).use { output ->
                     while (true) {
+                        ensureActive()
                         if (total > 0L && pos >= total) break
                         val chunkSize = 512L * 1024L
                         val end = if (total > 0L) minOf(pos + chunkSize - 1L, total - 1L) else pos + chunkSize - 1L
                         var chunkBytes: ByteArray? = null
                         for (attempt in 0 until 3) {
+                            ensureActive()
                             val ranged = com.dmusic.app.core.player.ChunkedStreamDataSource.buildRangeUrl(activeUrl, pos, end)
                             val req = Request.Builder().url(ranged).header("User-Agent", ua).get().build()
                             val res = runCatching {
@@ -483,12 +711,20 @@ class OfflineDownloadManager(
                             }
                         }
                         val data = chunkBytes ?: ByteArray(0)
-                        if (data.isEmpty()) break
+                        if (data.isEmpty()) {
+                            if (total > 0L && pos < total) {
+                                throw IOException("Unduhan terpotong di tengah ($pos/$total byte)")
+                            }
+                            break
+                        }
                         output.write(data)
                         pos += data.size
                         if (total > 0L) onProgress((pos.toFloat() / total).coerceIn(0f, 1f))
                         if (data.size < chunkSize && total <= 0L) break
                     }
+                }
+                if (total > 0L && tmp.length() < (total * 98L) / 100L) {
+                    throw IOException("Berkas unduhan tidak lengkap (${tmp.length()}/$total byte)")
                 }
             } else {
                 val req = Request.Builder().url(url).header("User-Agent", ua).get().build()
@@ -501,6 +737,7 @@ class OfflineDownloadManager(
                             val buf = ByteArray(16 * 1024)
                             var readTotal = 0L
                             while (true) {
+                                ensureActive()
                                 val n = input.read(buf)
                                 if (n <= 0) break
                                 output.write(buf, 0, n)
@@ -509,35 +746,56 @@ class OfflineDownloadManager(
                             }
                         }
                     }
+                    if (total > 0L && tmp.length() < (total * 98L) / 100L) {
+                        throw IOException("Berkas unduhan tidak lengkap (${tmp.length()}/$total byte)")
+                    }
                 }
             }
+            if (tmp.length() <= 0L) throw IOException("Berkas unduhan kosong")
             if (target.exists()) target.delete()
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
             }
             onProgress(1f)
+        } catch (ce: CancellationException) {
+            if (!keepPartOnCancel) runCatching { if (tmp.exists()) tmp.delete() }
+            throw ce
         } catch (e: Throwable) {
-            runCatching { if (tmp.exists()) tmp.delete() }
+            // Keep partial chunked .part file for fast retry/resume unless corrupted/empty
+            if (!keepPartOnCancel || tmp.length() == 0L) {
+                runCatching { if (tmp.exists()) tmp.delete() }
+            }
             throw e
         }
+    }
+
+    private fun audioMimeForExt(ext: String): String = when {
+        ext.equals("opus", ignoreCase = true) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> "audio/opus"
+        ext.equals("opus", ignoreCase = true) -> "audio/ogg"
+        else -> "audio/mp4"
     }
 
     private fun exportToSafFolder(source: File, treeUriString: String, displayName: String, ext: String): String? {
         val treeUri = Uri.parse(treeUriString)
         val docId = DocumentsContract.getTreeDocumentId(treeUri)
         val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-        val mime = if (ext == "opus") "audio/ogg" else "audio/mp4"
+        val mime = audioMimeForExt(ext)
         val createdUri = DocumentsContract.createDocument(context.contentResolver, parentDocUri, mime, displayName)
             ?: return null
-        context.contentResolver.openOutputStream(createdUri)?.use { out ->
-            source.inputStream().use { it.copyTo(out) }
-        } ?: return null
-        return createdUri.toString()
+        return try {
+            context.contentResolver.openOutputStream(createdUri)?.use { out ->
+                source.inputStream().use { it.copyTo(out) }
+            } ?: error("OutputStream SAF null")
+            createdUri.toString()
+        } catch (e: Throwable) {
+            runCatching { DocumentsContract.deleteDocument(context.contentResolver, createdUri) }
+            throw e
+        }
     }
 
     private fun exportToPublicMusic(source: File, displayName: String, ext: String): String? {
-        val mime = if (ext == "opus") "audio/ogg" else "audio/mp4"
+        val mime = audioMimeForExt(ext)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
@@ -571,7 +829,7 @@ class OfflineDownloadManager(
             val min = line.startMs / 60_000
             val sec = (line.startMs % 60_000) / 1000
             val cs = (line.startMs % 1000) / 10
-            append("[%02d:%02d.%02d]%s\n".format(min, sec, cs, line.text))
+            append(String.format(Locale.US, "[%02d:%02d.%02d]%s\n", min, sec, cs, line.text))
         }
     }
 

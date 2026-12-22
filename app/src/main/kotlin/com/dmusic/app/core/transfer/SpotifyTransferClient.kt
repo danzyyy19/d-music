@@ -61,7 +61,21 @@ class SpotifyTransferClient(
         .build()
 
     suspend fun fetchSpotifyTracks(rawUrl: String): Pair<String, List<SpotifyTrackItem>> = withContext(Dispatchers.IO) {
-        val source = parseSpotifyLink(rawUrl)
+        val resolvedUrl = if (rawUrl.contains("spotify.link/", ignoreCase = true) || rawUrl.contains("spoti.fi/", ignoreCase = true)) {
+            val cleanShort = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE).find(rawUrl)?.value ?: rawUrl.trim()
+            runCatching {
+                val headReq = Request.Builder()
+                    .url(cleanShort)
+                    .header("User-Agent", CHROME_UA)
+                    .get()
+                    .build()
+                client.newCall(headReq).execute().use { resp ->
+                    resp.request.url.toString()
+                }
+            }.getOrDefault(rawUrl)
+        } else rawUrl
+
+        val source = parseSpotifyLink(resolvedUrl)
             ?: error("Tautan Spotify tidak valid. Tempel link playlist, album, atau lagu dari open.spotify.com.")
 
         val embedKind = when (source.kind) {

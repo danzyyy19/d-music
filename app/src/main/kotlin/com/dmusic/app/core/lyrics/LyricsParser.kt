@@ -46,12 +46,33 @@ object LyricsParser {
             val pText = StringBuilder()
             val pParts = mutableListOf<LyricPart>()
 
-            var spanDepth = 0
-            var bgDepth = 0
+            val bgStack = ArrayDeque<Boolean>()
             var activeSpanStart: Int? = null
             var activeSpanEnd: Int? = null
             var activeSpanBg = false
             val spanBuf = StringBuilder()
+
+            fun flushActiveSpan() {
+                val start = activeSpanStart ?: return
+                val word = spanBuf.toString()
+                if (word.isNotEmpty()) {
+                    val end = activeSpanEnd ?: start
+                    pParts.add(
+                        LyricPart(
+                            startMs = start,
+                            durationMs = (end - start).coerceAtLeast(0),
+                            text = word,
+                            isBackground = activeSpanBg,
+                        )
+                    )
+                    if (!activeSpanBg) {
+                        pText.append(word)
+                    }
+                }
+                activeSpanStart = null
+                activeSpanEnd = null
+                spanBuf.clear()
+            }
 
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
@@ -73,23 +94,21 @@ object LyricsParser {
                                 pAgent = attr(parser, "ttm:agent") ?: attr(parser, "agent")
                                 pText.clear()
                                 pParts.clear()
-                                spanDepth = 0
-                                bgDepth = 0
+                                bgStack.clear()
                                 activeSpanStart = null
                                 activeSpanEnd = null
+                                spanBuf.clear()
                             }
                             "span" -> if (inP) {
-                                spanDepth++
                                 val role = attr(parser, "ttm:role") ?: attr(parser, "role")
-                                if (role == "x-bg") {
-                                    bgDepth++
-                                }
+                                bgStack.addLast(role == "x-bg")
                                 val b = parseTtmlTimeMs(attr(parser, "begin"))
                                 val e = parseTtmlTimeMs(attr(parser, "end"))
                                 if (b != null) {
+                                    flushActiveSpan()
                                     activeSpanStart = b
                                     activeSpanEnd = e ?: b
-                                    activeSpanBg = bgDepth > 0
+                                    activeSpanBg = bgStack.any { it }
                                     spanBuf.clear()
                                 }
                             }
@@ -103,8 +122,6 @@ object LyricsParser {
                             if (activeSpanStart != null) {
                                 spanBuf.append(txt)
                             } else if (txt.isNotEmpty()) {
-                                // CRITICAL FIX: Preserve spaces between </span> and <span>!
-                                // Apple TTML places spaces OUTSIDE timed spans: `<span>Siapakah</span> <span>aku</span>`
                                 val hasSpace = txt.any { it.isWhitespace() }
                                 if (hasSpace && pParts.isNotEmpty()) {
                                     val lastIdx = pParts.lastIndex
@@ -114,7 +131,7 @@ object LyricsParser {
                                     }
                                 }
                                 if (txt.isNotBlank()) {
-                                    pText.append(txt)
+                                    if (!bgStack.any { it }) pText.append(txt)
                                 } else if (hasSpace && pText.isNotEmpty() && !pText.endsWith(" ")) {
                                     pText.append(' ')
                                 }
@@ -126,31 +143,8 @@ object LyricsParser {
                         when (tag) {
                             "songwriter" -> inSongwriter = false
                             "span" -> if (inP) {
-                                if (activeSpanStart != null) {
-                                    val word = spanBuf.toString()
-                                    if (word.isNotEmpty()) {
-                                        val start = activeSpanStart
-                                        val end = activeSpanEnd ?: start
-                                        pParts.add(
-                                            LyricPart(
-                                                startMs = start,
-                                                durationMs = (end - start).coerceAtLeast(0),
-                                                text = word,
-                                                isBackground = activeSpanBg,
-                                            )
-                                        )
-                                        if (!activeSpanBg) {
-                                            pText.append(word)
-                                        }
-                                    }
-                                    activeSpanStart = null
-                                    activeSpanEnd = null
-                                    spanBuf.clear()
-                                }
-                                if (bgDepth > 0 && spanDepth == bgDepth) {
-                                    bgDepth--
-                                }
-                                spanDepth = (spanDepth - 1).coerceAtLeast(0)
+                                flushActiveSpan()
+                                if (bgStack.isNotEmpty()) bgStack.removeLast()
                             }
                             "p" -> if (inP) {
                                 inP = false

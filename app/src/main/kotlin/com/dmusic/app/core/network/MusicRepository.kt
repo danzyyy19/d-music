@@ -1135,11 +1135,13 @@ class MusicRepository(
         backupStreamHls: Boolean = false,
         want: StreamWant = StreamWant.Play,
         allowHls: Boolean = true,
+        qualityTier: com.dmusic.app.core.vault.AudioQualityTier = com.dmusic.app.core.vault.AudioQualityTier.Ultra,
     ): ResolvedStream {
         val session = api.currentSession()
-        if (!backupStreamHls && highQualityPremium && session != null && session.isPremium && cipherSolver.isReady()) {
+        val wantPremium256 = qualityTier == com.dmusic.app.core.vault.AudioQualityTier.Ultra && highQualityPremium
+        if (!backupStreamHls && wantPremium256 && session != null && session.isPremium && cipherSolver.isReady()) {
             withTimeoutOrNull(7_000L) {
-                runCatching { playerClient.webMusicPremiumStream(session, cipherSolver, videoId, want) }.getOrNull()
+                runCatching { playerClient.webMusicPremiumStream(session, cipherSolver, videoId, want, qualityTier) }.getOrNull()
             }?.let { return it }
         }
 
@@ -1155,7 +1157,7 @@ class MusicRepository(
             }
         }
 
-        var visionRes = runCatching { playerClient.visionOsStream(videoId, vd, want) }
+        var visionRes = runCatching { playerClient.visionOsStream(videoId, vd, want, qualityTier) }
         if (visionRes.isSuccess) return visionRes.getOrThrow()
         var visionErr = visionRes.exceptionOrNull()
         runCatching { Log.w("DMusicStream", "VISIONOS failed for $videoId: ${visionErr?.message}") }
@@ -1165,7 +1167,7 @@ class MusicRepository(
             val freshVd = withTimeoutOrNull(2_500L) { runCatching { api.visitorData(fresh = true) }.getOrNull() }.orEmpty()
             if (freshVd.isNotBlank() && freshVd != vd) {
                 vd = freshVd
-                visionRes = runCatching { playerClient.visionOsStream(videoId, vd, want) }
+                visionRes = runCatching { playerClient.visionOsStream(videoId, vd, want, qualityTier) }
                 if (visionRes.isSuccess) return visionRes.getOrThrow()
                 visionErr = visionRes.exceptionOrNull()
             }
@@ -1173,7 +1175,7 @@ class MusicRepository(
 
         // Fast Made-for-Kids / alternate mobile client fallback (<200ms)
         runCatching {
-            return playerClient.iosProducerStream(videoId, vd)
+            return playerClient.iosProducerStream(videoId, vd, qualityTier)
         }.onFailure { e ->
             runCatching { Log.w("DMusicStream", "IOS_PRODUCER failed for $videoId: ${e.message}") }
         }
@@ -1190,7 +1192,7 @@ class MusicRepository(
         // Only invoke V8 EJS cipher solver when signed in AND track specifically requires login/age/Premium (bounded 10s!)
         if (session != null && (session.isPremium || visionErr is PlayerRefusedException)) {
             withTimeoutOrNull(10_000L) {
-                runCatching { playerClient.webMusicPremiumStream(session, cipherSolver, videoId, want) }.getOrNull()
+                runCatching { playerClient.webMusicPremiumStream(session, cipherSolver, videoId, want, qualityTier) }.getOrNull()
             }?.let { return it }
         }
 

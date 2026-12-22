@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicLong
 data class NetworkStatus(
     val isOnline: Boolean = true,
     val isMetered: Boolean = false,
+    val isWifi: Boolean = true,
     val networkGeneration: Long = 0L,
     val lastLostAtMs: Long = 0L,
     val lastRestoredAtMs: Long = 0L,
@@ -51,20 +52,24 @@ class NetworkMonitor(private val context: Context) {
     val isOnline: Boolean
         get() = _status.value.isOnline
 
+    val isMetered: Boolean
+        get() = _status.value.isMetered
+
     fun registerListener(cb: (prev: NetworkStatus, cur: NetworkStatus) -> Unit) {
         listeners.add(cb)
     }
 
     private fun readCurrentStatus(): NetworkStatus {
         val mgr = cm ?: return NetworkStatus(isOnline = true)
-        val active = mgr.activeNetwork ?: return NetworkStatus(isOnline = false, lastLostAtMs = System.currentTimeMillis())
+        val active = mgr.activeNetwork ?: return NetworkStatus(isOnline = false, isMetered = false, isWifi = false, lastLostAtMs = System.currentTimeMillis())
         val caps = mgr.getNetworkCapabilities(active)
         val online = caps != null &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) || Build.VERSION.SDK_INT < Build.VERSION_CODES.M)
-        val metered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
+        val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val metered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
         activeNetworkHandle = active.networkHandle
-        return NetworkStatus(isOnline = online, isMetered = metered, networkGeneration = generation.get())
+        return NetworkStatus(isOnline = online, isMetered = metered, isWifi = isWifi, networkGeneration = generation.get())
     }
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
@@ -72,8 +77,12 @@ class NetworkMonitor(private val context: Context) {
             val handleChanged = activeNetworkHandle != -1L && activeNetworkHandle != network.networkHandle
             activeNetworkHandle = network.networkHandle
             val caps = cm?.getNetworkCapabilities(network)
-            val metered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
-            updateState(online = true, metered = metered, bumpGen = handleChanged || !_status.value.isOnline)
+            val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+            val online = if (caps == null) _status.value.isOnline else (hasInternet && validated)
+            val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            val metered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
+            updateState(online = online, metered = metered, isWifi = isWifi, bumpGen = handleChanged || (online && !_status.value.isOnline))
         }
 
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
@@ -83,10 +92,12 @@ class NetworkMonitor(private val context: Context) {
                 val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 val online = hasInternet && validated
+                val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
                 val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                 updateState(
                     online = online,
                     metered = metered,
+                    isWifi = isWifi,
                     bumpGen = handleChanged || (online && !_status.value.isOnline),
                 )
             }
@@ -95,21 +106,25 @@ class NetworkMonitor(private val context: Context) {
         override fun onLost(network: Network) {
             val currentActive = cm?.activeNetwork
             if (currentActive != null && currentActive != network) {
-                // Already failed over to another active network (e.g. Wi-Fi -> 5G)!
+                // Already failed over to another active network (e.g. Wi-Fi -> 5G): avoid double-bumping if onAvailable already switched!
+                val alreadySwitched = activeNetworkHandle == currentActive.networkHandle
                 activeNetworkHandle = currentActive.networkHandle
                 val caps = cm.getNetworkCapabilities(currentActive)
-                val online = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                val metered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
-                updateState(online = online, metered = metered, bumpGen = true)
+                val online = caps != null &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                val metered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
+                updateState(online = online, metered = metered, isWifi = isWifi, bumpGen = !alreadySwitched)
             } else {
                 activeNetworkHandle = -1L
-                updateState(online = false, metered = _status.value.isMetered, bumpGen = false)
+                updateState(online = false, metered = _status.value.isMetered, isWifi = false, bumpGen = false)
             }
         }
 
         override fun onUnavailable() {
             activeNetworkHandle = -1L
-            updateState(online = false, metered = _status.value.isMetered, bumpGen = false)
+            updateState(online = false, metered = _status.value.isMetered, isWifi = false, bumpGen = false)
         }
     }
 
@@ -121,23 +136,28 @@ class NetworkMonitor(private val context: Context) {
         }
     }
 
-    private fun updateState(online: Boolean, metered: Boolean, bumpGen: Boolean) {
+    private fun updateState(online: Boolean, metered: Boolean, isWifi: Boolean, bumpGen: Boolean) {
         val prev = _status.value
         val nextGen = if (bumpGen) generation.incrementAndGet() else prev.networkGeneration
         val now = System.currentTimeMillis()
         val next = NetworkStatus(
             isOnline = online,
             isMetered = metered,
+            isWifi = isWifi,
             networkGeneration = nextGen,
             lastLostAtMs = if (!online && prev.isOnline) now else prev.lastLostAtMs,
             lastRestoredAtMs = if (online && !prev.isOnline) now else prev.lastRestoredAtMs,
         )
-        if (prev.isOnline == next.isOnline && prev.isMetered == next.isMetered && prev.networkGeneration == next.networkGeneration) {
+        if (prev.isOnline == next.isOnline &&
+            prev.isMetered == next.isMetered &&
+            prev.isWifi == next.isWifi &&
+            prev.networkGeneration == next.networkGeneration
+        ) {
             return
         }
         _status.value = next
         runCatching {
-            Log.i(TAG, "Network changed: online=${prev.isOnline}->${next.isOnline}, gen=${next.networkGeneration}, metered=${next.isMetered}")
+            Log.i(TAG, "Network changed: online=${prev.isOnline}->${next.isOnline}, gen=${next.networkGeneration}, wifi=${next.isWifi}, metered=${next.isMetered}")
         }
         listeners.forEach { cb -> runCatching { cb(prev, next) } }
     }

@@ -1439,4 +1439,93 @@ class MusicAppTest {
         assertTrue("data_extraction_rules must exclude Discord vault", dataRules.contains("dmusic_discord_vault.xml"))
         assertTrue("data_extraction_rules must exclude session backup", dataRules.contains("dmusic_session_backup.xml"))
     }
+
+    @Test
+    fun v090AdaptiveQualityLocalPlaylistExportImportPunchHoleAndScannerFixes() {
+        // 1. Adaptive Wi-Fi vs Cellular AudioQualityTier itag ordering
+        val ultraItags = com.dmusic.app.core.network.StreamResolverClient.itagOrderFor(
+            want = com.dmusic.app.core.model.StreamWant.Play,
+            qualityTier = com.dmusic.app.core.vault.AudioQualityTier.Ultra,
+            includePremium = true,
+        )
+        val saverItags = com.dmusic.app.core.network.StreamResolverClient.itagOrderFor(
+            want = com.dmusic.app.core.model.StreamWant.Play,
+            qualityTier = com.dmusic.app.core.vault.AudioQualityTier.DataSaver,
+            includePremium = true,
+        )
+        val mediumItags = com.dmusic.app.core.network.StreamResolverClient.itagOrderFor(
+            want = com.dmusic.app.core.model.StreamWant.Play,
+            qualityTier = com.dmusic.app.core.vault.AudioQualityTier.Medium,
+            includePremium = false,
+        )
+        assertEquals(774, ultraItags.first())
+        assertEquals(249, saverItags.first())
+        assertEquals(140, mediumItags.first())
+
+        // 2. Local Offline Playlist JSON & Extended M3U8 round-trip export & import
+        val samplePlaylist = com.dmusic.app.core.database.LocalPlaylistRecord(
+            id = "local:test_1",
+            title = "Roadtrip Malam",
+            description = "Santai di jalan tol",
+            tracks = listOf(
+                Track(
+                    id = "UmBNAt4xMSE",
+                    title = "Sesi Potret",
+                    artists = listOf(Link("eńau"), Link("Ari Lesmana")),
+                    album = Link("Sesi Potret"),
+                    durationSec = 243,
+                    thumbs = listOf(Thumb("https://i.ytimg.com/vi/UmBNAt4xMSE/hqdefault.jpg", 480, 360)),
+                ),
+                Track(
+                    id = "local_abc123",
+                    title = "Lagu Offline Lokal",
+                    artists = listOf(Link("Artis Lokal")),
+                    durationSec = 195,
+                    localUri = "content://media/external/audio/media/42",
+                ),
+            ),
+        )
+        val jsonOut = com.dmusic.app.core.database.MusicDatabase.exportLocalPlaylistJson(samplePlaylist)
+        val (parsedJsonTitle, parsedJsonTracks) = com.dmusic.app.core.database.MusicDatabase.parseImportedPlaylist("fallback", jsonOut)
+        assertEquals("Roadtrip Malam", parsedJsonTitle)
+        assertEquals(2, parsedJsonTracks.size)
+        assertEquals("UmBNAt4xMSE", parsedJsonTracks[0].id)
+        assertEquals("content://media/external/audio/media/42", parsedJsonTracks[1].localUri)
+
+        val m3uOut = com.dmusic.app.core.database.MusicDatabase.exportLocalPlaylistM3u8(samplePlaylist)
+        assertTrue(m3uOut.startsWith("#EXTM3U"))
+        assertTrue(m3uOut.contains("#PLAYLIST:Roadtrip Malam"))
+        assertTrue(m3uOut.contains("https://music.youtube.com/watch?v=UmBNAt4xMSE"))
+        val (parsedM3uTitle, parsedM3uTracks) = com.dmusic.app.core.database.MusicDatabase.parseImportedPlaylist("fallback.m3u8", m3uOut)
+        assertEquals("Roadtrip Malam", parsedM3uTitle)
+        assertEquals(2, parsedM3uTracks.size)
+        assertEquals("UmBNAt4xMSE", parsedM3uTracks[0].id)
+        assertEquals("Sesi Potret", parsedM3uTracks[0].title)
+        assertEquals("eńau, Ari Lesmana", parsedM3uTracks[0].artistLine)
+
+        // 3. LocalMusicScanner must NEVER falsely exclude "Music/Offline/Pop" or "Music/Online/Hits" while still excluding LINE messenger
+        assertFalse(com.dmusic.app.core.local.LocalMusicScanner.isVoiceOrSystemFolder("Music/Offline/Pop"))
+        assertFalse(com.dmusic.app.core.local.LocalMusicScanner.isVoiceOrSystemFolder("Music/Online/Hits"))
+        assertFalse(com.dmusic.app.core.local.LocalMusicScanner.isVoiceOrSystemFolder("Download/Skyline/OST"))
+        assertTrue(com.dmusic.app.core.local.LocalMusicScanner.isVoiceOrSystemFolder("LINE/Voice"))
+        assertTrue(com.dmusic.app.core.local.LocalMusicScanner.isVoiceOrSystemFolder("Android/media/jp.naver.line.android/audio"))
+
+        // 4. Dynamic Island FrostedLight darkened accent contrast check (must lower V <= 0.52)
+        val neonYellow = 0xFFFFFA65.toInt()
+        val darkened = com.dmusic.app.core.player.DynamicIslandLyricsOverlay.darkenAccentForLightSurface(neonYellow)
+        val r = (darkened shr 16) and 0xFF
+        val g = (darkened shr 8) and 0xFF
+        val b = darkened and 0xFF
+        val maxCh = maxOf(r, g, b) / 255f
+        assertTrue("Darkened accent for FrostedLight should have V <= 0.54 (got $maxCh)", maxCh <= 0.54f)
+
+        // 5. AndroidAutoLibraryTree parent-scoped keys do not clobber queues across playlists
+        val tree = com.dmusic.app.core.player.AndroidAutoLibraryTree()
+        val t1 = samplePlaylist.tracks[0].copy(thumbs = emptyList())
+        val t2 = samplePlaylist.tracks[1].copy(thumbs = emptyList())
+        val itemA = tree.playableItem(t1, listOf(t1), parentScope = "plA")
+        val itemB = tree.playableItem(t1, listOf(t1, t2), parentScope = "plB")
+        assertEquals(1, tree.lookupTrackContext(itemA.mediaId)?.queue?.size)
+        assertEquals(2, tree.lookupTrackContext(itemB.mediaId)?.queue?.size)
+    }
 }

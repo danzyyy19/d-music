@@ -343,14 +343,23 @@ fun SettingsAndThemesScreen(
     onSetJamPermissions: (Boolean, Boolean) -> Unit = { _, _ -> },
     activeAudioDevice: AudioOutputDevice = AudioOutputDevice(),
     savedBtEqProfiles: List<DeviceEqProfile> = emptyList(),
+    isNetworkMetered: Boolean = false,
+    backHandlerEnabled: Boolean = true,
     onSetDynamicIslandLyrics: (Boolean) -> Unit = {},
     onSetDynamicIslandStyle: (com.dmusic.app.core.vault.DynamicIslandStyle) -> Unit = {},
     onSetDynamicIslandSurface: (com.dmusic.app.core.vault.DynamicIslandSurface) -> Unit = {},
     onSetDynamicIslandSize: (com.dmusic.app.core.vault.DynamicIslandSize) -> Unit = {},
+    onSetDynamicIslandCameraMode: (com.dmusic.app.core.vault.DynamicIslandCameraMode) -> Unit = {},
+    onSetDynamicIslandCutoutGapDp: (Int) -> Unit = {},
+    onSetDynamicIslandCompactHeightDp: (Int) -> Unit = {},
+    onAutoCalibrateDynamicIslandCutout: () -> Unit = {},
     onSetDynamicIslandShowWaveform: (Boolean) -> Unit = {},
     onSetDynamicIslandHideInApp: (Boolean) -> Unit = {},
     onSetDynamicIslandHideWhenPaused: (Boolean) -> Unit = {},
     onSetDynamicIslandOffset: (Int, Int) -> Unit = { _, _ -> },
+    onSetWifiAudioQuality: (com.dmusic.app.core.vault.AudioQualityTier) -> Unit = {},
+    onSetCellularAudioQuality: (com.dmusic.app.core.vault.AudioQualityTier) -> Unit = {},
+    onSetDownloadWifiOnly: (Boolean) -> Unit = {},
     onSetBtAutoEqEnabled: (Boolean) -> Unit = {},
     onSaveEqProfileForDevice: (Boolean, String, List<Float>) -> Unit = { _, _, _ -> },
     onDeleteBtEqProfile: (String) -> Unit = {},
@@ -388,7 +397,7 @@ fun SettingsAndThemesScreen(
     var activePage by remember { mutableStateOf(SettingsPage.Root) }
     var discordLoginClearSession by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = activePage != SettingsPage.Root) {
+    BackHandler(enabled = backHandlerEnabled && activePage != SettingsPage.Root) {
         activePage = SettingsPage.Root
     }
 
@@ -806,6 +815,10 @@ fun SettingsAndThemesScreen(
                             onSetStyle = onSetDynamicIslandStyle,
                             onSetSurface = onSetDynamicIslandSurface,
                             onSetSize = onSetDynamicIslandSize,
+                            onSetCameraMode = onSetDynamicIslandCameraMode,
+                            onSetCutoutGapDp = onSetDynamicIslandCutoutGapDp,
+                            onSetCompactHeightDp = onSetDynamicIslandCompactHeightDp,
+                            onAutoCalibrateCutout = onAutoCalibrateDynamicIslandCutout,
                             onSetShowWaveform = onSetDynamicIslandShowWaveform,
                             onSetHideInApp = onSetDynamicIslandHideInApp,
                             onSetHideWhenPaused = onSetDynamicIslandHideWhenPaused,
@@ -953,8 +966,51 @@ fun SettingsAndThemesScreen(
                         )
                     }
                     item(key = "aud_div2") { FlatDivider() }
+                    item(key = "aud_adaptive_quality") {
+                        val activeTier = if (isNetworkMetered) settings.cellularAudioQuality else settings.wifiAudioQuality
+                        val netLabel = if (isNetworkMetered) "Data Seluler (4G/5G)" else "Wi-Fi"
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("Kualitas streaming adaptif", color = visuals.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "Aktif sekarang: $netLabel · ${activeTier.label}",
+                                    color = visuals.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Saat tersambung Wi-Fi", color = visuals.textDim, fontSize = 12.5.sp)
+                                DMusicSegmentedBar(
+                                    options = com.dmusic.app.core.vault.AudioQualityTier.entries,
+                                    selected = settings.wifiAudioQuality,
+                                    labelOf = { it.shortLabel },
+                                    onSelect = onSetWifiAudioQuality,
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Saat pakai Data Seluler (4G/5G)", color = visuals.textDim, fontSize = 12.5.sp)
+                                DMusicSegmentedBar(
+                                    options = com.dmusic.app.core.vault.AudioQualityTier.entries,
+                                    selected = settings.cellularAudioQuality,
+                                    labelOf = { it.shortLabel },
+                                    onSelect = onSetCellularAudioQuality,
+                                )
+                                Text(
+                                    settings.cellularAudioQuality.subtitle,
+                                    color = visuals.textFaint,
+                                    fontSize = 11.5.sp,
+                                )
+                            }
+                        }
+                    }
                     item(key = "aud_hq") {
-                        FlatSwitchRow("Prioritas 256 kbps Premium", "Audio bitrate tinggi untuk akun YouTube Premium", settings.highQualityPremium, onSetHighQuality)
+                        FlatSwitchRow("Prioritas 256 kbps Premium", "Audio bitrate tinggi untuk akun YouTube Premium saat tier 256k+", settings.highQualityPremium, onSetHighQuality)
                     }
                     item(key = "aud_norm") {
                         FlatSwitchRow("Normalisasi volume", "Setarakan kenyaringan ke -14 LUFS", settings.volumeNormalization, onSetNormalization)
@@ -1182,6 +1238,14 @@ fun SettingsAndThemesScreen(
                 ) {
                     item(key = "off_mode") {
                         FlatSwitchRow("Mode offline", "Putar lagu & lirik lokal tanpa internet", settings.offlineMode, onSetOfflineMode)
+                    }
+                    item(key = "off_wifi_only") {
+                        FlatSwitchRow(
+                            "Hanya unduh lewat Wi-Fi",
+                            "Jeda otomatis unduhan saat memakai 4G/5G dan lanjutkan begitu tersambung Wi-Fi",
+                            settings.downloadWifiOnly,
+                            onSetDownloadWifiOnly,
+                        )
                     }
                     item(key = "off_opus") {
                         FlatSwitchRow("Unduh format .opus", "Mati = .m4a (AAC), Aktif = .opus lebih hemat ruang", settings.downloadOpus, onSetDownloadOpus)

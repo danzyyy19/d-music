@@ -84,16 +84,15 @@ class SongRecognizer(
     private val _phase = MutableStateFlow<RecognizePhase>(RecognizePhase.Idle)
     val phase: StateFlow<RecognizePhase> = _phase.asStateFlow()
 
-    @Volatile
-    private var cancelled = false
+    private val sessionGen = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun reset() {
-        cancelled = true
+        sessionGen.incrementAndGet()
         _phase.value = RecognizePhase.Idle
     }
 
     fun cancel() {
-        cancelled = true
+        sessionGen.incrementAndGet()
         _phase.value = RecognizePhase.Idle
     }
 
@@ -148,11 +147,11 @@ class SongRecognizer(
 
     @SuppressLint("MissingPermission")
     suspend fun startListening(): RecognizePhase = withContext(Dispatchers.IO) {
-        cancelled = false
+        val myGen = sessionGen.incrementAndGet()
         val opened = openBestRecorder()
         if (opened == null) {
             val fail = RecognizePhase.Failed("Gagal membuka mikrofon. Pastikan izin mikrofon diberikan dan tidak sedang dipakai aplikasi lain.")
-            _phase.value = fail
+            if (sessionGen.get() == myGen) _phase.value = fail
             return@withContext fail
         }
 
@@ -160,7 +159,9 @@ class SongRecognizer(
         val ratio = opened.downsampleRatio
         val captured = ShortArray(SAMPLE_RATE * 14)
         var capturedLen = 0
-        val readBuf = ShortArray(1024 * ratio)
+        val readBuf = ShortArray(1024 * ratio + ratio)
+        var remCount = 0
+        val remBuf = ShortArray(ratio)
         val askAtSamples = listOf(
             (SAMPLE_RATE * 3.5).toInt(),
             (SAMPLE_RATE * 6.5).toInt(),
@@ -174,13 +175,15 @@ class SongRecognizer(
 
         try {
             recorder.startRecording()
-            _phase.value = RecognizePhase.Listening(0, false, List(12) { 0.08f })
+            if (sessionGen.get() == myGen) {
+                _phase.value = RecognizePhase.Listening(0, false, List(12) { 0.08f })
+            }
 
             val matchedHeard: HeardSong? = coroutineScope {
                 val probeJobs = mutableListOf<kotlinx.coroutines.Job>()
 
-                while (!cancelled && currentCoroutineContext().isActive && !foundSignal.isCompleted && nextAskIdx < askAtSamples.size) {
-                    val n = recorder.read(readBuf, 0, readBuf.size)
+                while (sessionGen.get() == myGen && currentCoroutineContext().isActive && !foundSignal.isCompleted && nextAskIdx < askAtSamples.size) {
+                    val n = recorder.read(readBuf, remCount, 1024 * ratio)
                     if (n <= 0) {
                         if (n < 0) {
                             runCatching { Log.w(TAG, "AudioRecord.read error code=$n") }
@@ -188,9 +191,16 @@ class SongRecognizer(
                         }
                         continue
                     }
+                    if (remCount > 0) {
+                        System.arraycopy(remBuf, 0, readBuf, 0, remCount)
+                    }
+                    val totalAvail = remCount + n
+                    val outCount = if (ratio == 1) totalAvail else totalAvail / ratio
+                    remCount = if (ratio == 1) 0 else totalAvail % ratio
+                    if (remCount > 0) {
+                        System.arraycopy(readBuf, outCount * ratio, remBuf, 0, remCount)
+                    }
 
-                    // Convert hardware sample rate -> 16 kHz mono PCM (exact 1:1 or 3:1 box filter)
-                    val outCount = if (ratio == 1) n else n / ratio
                     var peakAbs = 0
                     val copyLen = min(outCount, captured.size - capturedLen)
                     if (ratio == 1) {
@@ -201,17 +211,15 @@ class SongRecognizer(
                             if (a > peakAbs) peakAbs = a
                         }
                     } else {
-                        // 7-tap Hamming-windowed low-pass FIR anti-aliasing filter (fc ~ 7.2 kHz at 48 kHz) before 3:1 decimation!
-                        // Eliminates high-frequency aliasing into Shazam's 250–5500 Hz fingerprint bands.
                         for (i in 0 until copyLen) {
                             val c = i * ratio
                             val s0 = readBuf[(c - 3).coerceAtLeast(0)].toDouble()
                             val s1 = readBuf[(c - 2).coerceAtLeast(0)].toDouble()
                             val s2 = readBuf[(c - 1).coerceAtLeast(0)].toDouble()
-                            val s3 = readBuf[c.coerceIn(0, n - 1)].toDouble()
-                            val s4 = readBuf[(c + 1).coerceAtMost(n - 1)].toDouble()
-                            val s5 = readBuf[(c + 2).coerceAtMost(n - 1)].toDouble()
-                            val s6 = readBuf[(c + 3).coerceAtMost(n - 1)].toDouble()
+                            val s3 = readBuf[c.coerceIn(0, totalAvail - 1)].toDouble()
+                            val s4 = readBuf[(c + 1).coerceAtMost(totalAvail - 1)].toDouble()
+                            val s5 = readBuf[(c + 2).coerceAtMost(totalAvail - 1)].toDouble()
+                            val s6 = readBuf[(c + 3).coerceAtMost(totalAvail - 1)].toDouble()
                             val filtered = (s0 * -0.025 + s1 * 0.045 + s2 * 0.230 + s3 * 0.500 + s4 * 0.230 + s5 * 0.045 + s6 * -0.025)
                                 .roundToInt().coerceIn(-32768, 32767).toShort()
                             captured[capturedLen + i] = filtered
@@ -221,7 +229,6 @@ class SongRecognizer(
                     }
                     capturedLen += copyLen
 
-                    // Compute 12 responsive visual meter bars
                     val barSrcLen = copyLen.coerceAtLeast(1)
                     val barBase = (capturedLen - copyLen).coerceAtLeast(0)
                     val bars = List(12) { b ->
@@ -237,11 +244,10 @@ class SongRecognizer(
                     }
                     if (peakAbs > 120) heardAnySound = true
                     val elapsedSec = capturedLen / SAMPLE_RATE
-                    if (!foundSignal.isCompleted) {
+                    if (!foundSignal.isCompleted && sessionGen.get() == myGen) {
                         _phase.value = RecognizePhase.Listening(elapsedSec, heardAnySound, bars)
                     }
 
-                    // Fire Shazam probe asynchronously so AudioRecord NEVER pauses or overflows!
                     if (capturedLen >= askAtSamples[nextAskIdx]) {
                         val attempt = nextAskIdx + 1
                         nextAskIdx++
@@ -252,6 +258,8 @@ class SongRecognizer(
                                     val heard = identifyPcm16(slice, attempt)
                                     if (heard != null) {
                                         foundSignal.complete(heard)
+                                        // Immediately abort slower sibling probes so user gets instant results!
+                                        probeJobs.forEach { sibling -> if (sibling !== currentCoroutineContext()[kotlinx.coroutines.Job]) sibling.cancel() }
                                     }
                                 } catch (ce: CancellationException) {
                                     throw ce
@@ -268,12 +276,11 @@ class SongRecognizer(
                     }
                 }
 
-                // Stop mic cleanly while waiting for final in-flight Shazam probe if not already matched
                 runCatching { recorder.stop() }
-                if (!cancelled && !foundSignal.isCompleted && probeJobs.isNotEmpty()) {
+                if (sessionGen.get() == myGen && !foundSignal.isCompleted && probeJobs.isNotEmpty()) {
                     _phase.value = RecognizePhase.Identifying
                     for (j in probeJobs) {
-                        if (foundSignal.isCompleted || cancelled) break
+                        if (foundSignal.isCompleted || sessionGen.get() != myGen) break
                         j.join()
                     }
                 }
@@ -281,8 +288,7 @@ class SongRecognizer(
                 if (foundSignal.isCompleted) foundSignal.await() else null
             }
 
-            if (cancelled) {
-                _phase.value = RecognizePhase.Idle
+            if (sessionGen.get() != myGen) {
                 return@withContext RecognizePhase.Idle
             }
 

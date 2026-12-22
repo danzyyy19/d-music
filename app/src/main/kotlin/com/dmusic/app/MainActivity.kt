@@ -216,6 +216,7 @@ private fun MusicAppRoot(
     val exploreState by vm.explore.collectAsStateWithLifecycle()
     val searchState by vm.search.collectAsStateWithLifecycle()
     val searchHistoryEntries by vm.searchHistoryEntries.collectAsStateWithLifecycle()
+    val localPlaylists by vm.localPlaylists.collectAsStateWithLifecycle()
     val toastState by vm.toast.collectAsStateWithLifecycle()
     val libraryState by vm.library.collectAsStateWithLifecycle()
     val detailState by vm.detail.collectAsStateWithLifecycle()
@@ -297,6 +298,33 @@ private fun MusicAppRoot(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) vm.importThemeJsonUri(uri)
+    }
+
+    var pendingExportPlaylist by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
+    val exportLocalPlaylistM3u8Launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("audio/x-mpegurl"),
+    ) { uri ->
+        val req = pendingExportPlaylist
+        pendingExportPlaylist = null
+        if (uri != null && req != null) {
+            vm.exportLocalPlaylistToUri(req.first, uri, asM3u8 = true)
+        }
+    }
+    val exportLocalPlaylistJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        val req = pendingExportPlaylist
+        pendingExportPlaylist = null
+        if (uri != null && req != null) {
+            vm.exportLocalPlaylistToUri(req.first, uri, asM3u8 = false)
+        }
+    }
+    val importLocalPlaylistLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            vm.importLocalPlaylistFromUri(uri, fallbackName = "Playlist Impor")
+        }
     }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
@@ -548,6 +576,16 @@ private fun MusicAppRoot(
                                 onEditPlaylist = vm::editCurrentPlaylist,
                                 onDeletePlaylist = vm::deletePlaylist,
                                 onRemoveFromPlaylist = vm::removeTrackFromPlaylist,
+                                onMoveLocalPlaylistTrack = vm::moveLocalPlaylistTrack,
+                                onExportLocalPlaylist = { plId, plTitle, asM3u8 ->
+                                    val safe = plTitle.replace(Regex("""[\\/:*?"<>|]"""), "_").take(40).ifBlank { "playlist" }
+                                    pendingExportPlaylist = Triple(plId, plTitle, asM3u8)
+                                    if (asM3u8) {
+                                        exportLocalPlaylistM3u8Launcher.launch("$safe.m3u8")
+                                    } else {
+                                        exportLocalPlaylistJsonLauncher.launch("$safe.json")
+                                    }
+                                },
                                 onToggleAutoSyncPlaylist = vm::toggleAutoSyncPlaylist,
                             )
                         } else {
@@ -653,6 +691,7 @@ private fun MusicAppRoot(
                                         session = session,
                                         downloads = downloads,
                                         offlinePlaylists = offlinePlaylists,
+                                        localPlaylists = localPlaylists,
                                         activeDownloads = activeDownloads,
                                         syncingOfflineLyrics = syncingOfflineLyrics,
                                         stats = stats,
@@ -666,8 +705,19 @@ private fun MusicAppRoot(
                                         onOpenLocalFolderPicker = triggerLocalFolderPicker,
                                         onOpenAllOfflinePlaylist = vm::openAllOfflinePlaylist,
                                         onOpenOfflinePlaylist = vm::openOfflinePlaylistDetail,
+                                        onOpenLocalPlaylist = vm::openLocalPlaylistDetail,
+                                        onCreateLocalPlaylist = { title -> vm.createLocalPlaylist(title) },
+                                        onImportLocalPlaylist = {
+                                            importLocalPlaylistLauncher.launch(arrayOf("application/json", "audio/x-mpegurl", "text/plain", "*/*"))
+                                        },
                                         onOpenMonthlyCapsule = { idx -> capsuleDialogIndex = idx },
                                         onSyncOfflineLyrics = vm::syncOfflineLyrics,
+                                        onPauseDownload = vm::pauseDownload,
+                                        onResumeDownload = vm::resumeDownload,
+                                        onRetryDownload = vm::retryDownload,
+                                        onCancelDownload = vm::cancelDownload,
+                                        onPauseAllDownloads = vm::pauseAllDownloads,
+                                        onResumeAllDownloads = vm::resumeAllDownloads,
                                         onDismissDownloadTask = vm::dismissDownloadTask,
                                         onDeleteAllDownloads = vm::deleteAllDownloads,
                                         onOpenSignIn = { signInOpen = true },
@@ -801,14 +851,23 @@ private fun MusicAppRoot(
                                         onSetJamPermissions = vm.container.jamClient::setGuestPermissions,
                                         activeAudioDevice = activeAudioDevice,
                                         savedBtEqProfiles = savedBtEqProfiles,
+                                        isNetworkMetered = networkStatus.isMetered,
+                                        backHandlerEnabled = !nowPlayingOpen && !carModeOpen && detailState == null,
                                         onSetDynamicIslandLyrics = vm::setDynamicIslandLyricsEnabled,
                                         onSetDynamicIslandStyle = vm::setDynamicIslandStyle,
                                         onSetDynamicIslandSurface = vm::setDynamicIslandSurface,
                                         onSetDynamicIslandSize = vm::setDynamicIslandSize,
+                                        onSetDynamicIslandCameraMode = vm::setDynamicIslandCameraMode,
+                                        onSetDynamicIslandCutoutGapDp = vm::setDynamicIslandCutoutGapDp,
+                                        onSetDynamicIslandCompactHeightDp = vm::setDynamicIslandCompactHeightDp,
+                                        onAutoCalibrateDynamicIslandCutout = { vm.autoCalibrateDynamicIslandCutout(context) },
                                         onSetDynamicIslandShowWaveform = vm::setDynamicIslandShowWaveform,
                                         onSetDynamicIslandHideInApp = vm::setDynamicIslandHideInApp,
                                         onSetDynamicIslandHideWhenPaused = vm::setDynamicIslandHideWhenPaused,
                                         onSetDynamicIslandOffset = vm::setDynamicIslandOffset,
+                                        onSetWifiAudioQuality = vm::setWifiAudioQuality,
+                                        onSetCellularAudioQuality = vm::setCellularAudioQuality,
+                                        onSetDownloadWifiOnly = vm::setDownloadWifiOnly,
                                         onSetBtAutoEqEnabled = vm::setBtAutoEqEnabled,
                                         onSaveEqProfileForDevice = { en, pr, b -> vm.saveEqProfileForActiveDevice(en, pr, b) },
                                         onDeleteBtEqProfile = vm::deleteBtEqProfile,
@@ -989,6 +1048,7 @@ private fun MusicAppRoot(
                         onMoveQueueIndex = vm::moveQueueItem,
                         onRemoveQueueIndex = vm::removeFromQueueWithUndo,
                         onClearUpcomingQueue = vm.container.playerController::clearUpcomingQueue,
+                        onSaveQueueAsPlaylist = vm::saveCurrentQueueAsLocalPlaylist,
                         onSelectLyricSource = vm.container.playerController::selectLyricSource,
                         onChangeLyricMode = vm::setLyricMode,
                         onToggleRomanization = { vm.setShowRomanization(!settings.showRomanization) },
@@ -1163,8 +1223,12 @@ private fun MusicAppRoot(
                     AddToPlaylistDialog(
                         track = targetTrack,
                         playlists = libraryState.playlists,
+                        localPlaylists = localPlaylists,
                         signedIn = session != null,
                         onSelectPlaylist = { plId, plTitle -> vm.addTrackToPlaylist(plId, plTitle, targetTrack) },
+                        onCreateLocalPlaylist = { newTitle ->
+                            vm.createLocalPlaylist(newTitle, initialTracks = listOf(targetTrack))
+                        },
                         onCreateNewPlaylist = { newTitle -> vm.createPlaylist(newTitle, initialTrack = targetTrack) },
                         onOpenSignIn = { signInOpen = true },
                         onDismiss = { playlistPickerTrack = null },

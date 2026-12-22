@@ -307,7 +307,7 @@ fun CommentsPane(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(uiState.comments, key = { it.id }) { comment ->
+                    itemsIndexed(uiState.comments, key = { idx, c -> "${idx}_${c.id}" }) { _, comment ->
                         val replies = uiState.repliesByCommentId[comment.id]
                         val loadingReplies = comment.id in uiState.loadingRepliesIds
                         CommentItemCard(
@@ -1268,8 +1268,10 @@ fun CastOutputDialog(onDismiss: () -> Unit) {
 fun AddToPlaylistDialog(
     track: Track,
     playlists: List<Card>,
+    localPlaylists: List<com.dmusic.app.core.database.LocalPlaylistRecord> = emptyList(),
     signedIn: Boolean,
     onSelectPlaylist: (playlistId: String, title: String) -> Unit,
+    onCreateLocalPlaylist: (title: String) -> Unit = {},
     onCreateNewPlaylist: (title: String) -> Unit,
     onOpenSignIn: () -> Unit,
     onDismiss: () -> Unit,
@@ -1286,7 +1288,7 @@ fun AddToPlaylistDialog(
             color = visuals.surface,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 480.dp)
+                .heightIn(max = 520.dp)
                 .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
         ) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1304,74 +1306,137 @@ fun AddToPlaylistDialog(
                     }
                 }
 
-                if (!signedIn) {
-                    Text("Masuk akun Google untuk menyimpan lagu ke playlist YouTube Music.", color = visuals.textDim, fontSize = 13.sp)
+                // Always works offline without Google login! Creates Local Playlist (or YTM if user picks online)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newTitle,
+                        onValueChange = { newTitle = it },
+                        placeholder = {
+                            Text(
+                                if (signedIn) "Buat playlist lokal baru..." else "Nama playlist lokal baru...",
+                                color = visuals.textDim,
+                                fontSize = 13.sp,
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f),
+                    )
                     Button(
-                        onClick = { onDismiss(); onOpenSignIn() },
+                        onClick = {
+                            if (newTitle.isNotBlank()) {
+                                onCreateLocalPlaylist(newTitle.trim())
+                                onDismiss()
+                            }
+                        },
+                        enabled = newTitle.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
-                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
                     ) {
-                        Text("Masuk dengan Google", color = Color.White, fontWeight = FontWeight.Medium)
+                        Text("Buat", color = visuals.onAccent, fontSize = 12.sp)
                     }
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = newTitle,
-                            onValueChange = { newTitle = it },
-                            placeholder = { Text("Nama playlist baru...", color = visuals.textDim, fontSize = 13.sp) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(
-                            onClick = {
-                                if (newTitle.isNotBlank()) {
-                                    onCreateNewPlaylist(newTitle.trim())
-                                    onDismiss()
+                }
+
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 300.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (localPlaylists.isNotEmpty()) {
+                        item(key = "hdr_local") {
+                            Text(
+                                "Playlist Lokal Offline",
+                                color = visuals.textDim,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
+                            )
+                        }
+                        itemsIndexed(localPlaylists, key = { idx, pl -> "locpick_${idx}_${pl.id}" }) { _, pl ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(visuals.surfaceElevated.copy(alpha = 0.55f))
+                                    .clickable {
+                                        onSelectPlaylist(pl.id, pl.title)
+                                        onDismiss()
+                                    }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                AsyncImage(
+                                    model = pl.thumbUrl,
+                                    contentDescription = pl.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(visuals.accent.copy(alpha = 0.16f)),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(pl.title, color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${pl.tracks.size} lagu · Lokal", color = visuals.textDim, fontSize = 11.sp)
                                 }
-                            },
-                            enabled = newTitle.isNotBlank(),
-                            colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Text("Buat", color = Color.White, fontSize = 12.sp)
+                                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
+                            }
                         }
                     }
 
-                    if (playlists.isNotEmpty()) {
-                        LazyColumn(
-                            modifier = Modifier.heightIn(max = 260.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            itemsIndexed(playlists, key = { idx, c -> "plpick_${idx}_${c.title}" }) { _, card ->
-                                val plId = (card.target as? Target.Playlist)?.id ?: return@itemsIndexed
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(visuals.surfaceElevated.copy(alpha = 0.5f))
-                                        .clickable {
-                                            onSelectPlaylist(plId, card.title)
-                                            onDismiss()
-                                        }
-                                        .padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    AsyncImage(
-                                        model = card.bestThumbUrl(120),
-                                        contentDescription = card.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(visuals.surfaceElevated),
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(card.title, color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        if (card.subtitle.isNotBlank()) {
-                                            Text(card.subtitle, color = visuals.textDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
+                    if (signedIn && playlists.isNotEmpty()) {
+                        item(key = "hdr_ytm") {
+                            Text(
+                                "YouTube Music",
+                                color = visuals.textDim,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                            )
+                        }
+                        itemsIndexed(playlists, key = { idx, c -> "plpick_${idx}_${c.title}" }) { _, card ->
+                            val plId = (card.target as? Target.Playlist)?.id ?: return@itemsIndexed
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(visuals.surfaceElevated.copy(alpha = 0.5f))
+                                    .clickable {
+                                        onSelectPlaylist(plId, card.title)
+                                        onDismiss()
                                     }
-                                    Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                AsyncImage(
+                                    model = card.bestThumbUrl(120),
+                                    contentDescription = card.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(visuals.surfaceElevated),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(card.title, color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (card.subtitle.isNotBlank()) {
+                                        Text(card.subtitle, color = visuals.textDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
+                                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+
+                    if (!signedIn) {
+                        item(key = "signin_hint") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(visuals.text.copy(alpha = 0.05f))
+                                    .clickable { onDismiss(); onOpenSignIn() }
+                                    .padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Ingin sinkron ke YouTube Music?", color = visuals.textDim, fontSize = 12.sp)
+                                Text("Masuk", color = visuals.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }

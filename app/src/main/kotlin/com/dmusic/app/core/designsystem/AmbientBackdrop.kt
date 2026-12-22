@@ -296,36 +296,40 @@ fun AnimatedBackdrop(
                         drawRect(preset.bgSolid)
                         val w = size.width
                         val h = size.height
+                        if (w <= 0f || h <= 0f) return@Canvas
                         val p1 = Offset(w * (0.28f + 0.22f * cos(phase)), h * (0.24f + 0.16f * sin(phase)))
                         val p2 = Offset(w * (0.76f + 0.18f * sin(phase * 0.8f)), h * (0.68f + 0.18f * cos(phase * 0.7f)))
                         val p3 = Offset(w * (0.50f + 0.25f * sin(phase * 1.2f)), h * (0.48f + 0.22f * cos(phase * 1.1f)))
                         val alphaScale = if (isNowPlaying) 0.56f else 0.30f
+                        val r1 = (w * 0.95f).coerceAtLeast(1f)
+                        val r2 = (w * 1.05f).coerceAtLeast(1f)
+                        val r3 = (w * 0.85f).coerceAtLeast(1f)
 
                         drawCircle(
                             brush = Brush.radialGradient(
                                 listOf(c1.copy(alpha = alphaScale), Color.Transparent),
                                 center = p1,
-                                radius = w * 0.95f,
+                                radius = r1,
                             ),
-                            radius = w * 0.95f,
+                            radius = r1,
                             center = p1,
                         )
                         drawCircle(
                             brush = Brush.radialGradient(
                                 listOf(c2.copy(alpha = alphaScale * 0.95f), Color.Transparent),
                                 center = p2,
-                                radius = w * 1.05f,
+                                radius = r2,
                             ),
-                            radius = w * 1.05f,
+                            radius = r2,
                             center = p2,
                         )
                         drawCircle(
                             brush = Brush.radialGradient(
                                 listOf(c3.copy(alpha = alphaScale * 0.75f), Color.Transparent),
                                 center = p3,
-                                radius = w * 0.85f,
+                                radius = r3,
                             ),
-                            radius = w * 0.85f,
+                            radius = r3,
                             center = p3,
                         )
                         drawRect(Color.Black.copy(alpha = if (isNowPlaying) preset.bgScrim.coerceIn(0.18f, 0.52f) else 0.34f))

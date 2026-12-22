@@ -212,6 +212,8 @@ class DiscordRpcClient(
             return
         }
 
+        if (_state.value.authInvalid) return
+
         if (!_state.value.connected && !_state.value.connecting) {
             startConnectFlow(token)
         } else if (
@@ -225,7 +227,7 @@ class DiscordRpcClient(
 
     fun updatePresence(snapshot: DiscordPresenceSnapshot?) {
         latestPresence = snapshot
-        if (!latestSettings.discordRpcEnabled || latestSettings.offlineMode) return
+        if (!latestSettings.discordRpcEnabled || latestSettings.offlineMode || _state.value.authInvalid) return
         val token = loadToken() ?: return
         if (!_state.value.connected && !_state.value.connecting) {
             startConnectFlow(token)

@@ -514,6 +514,7 @@ fun NowPlayingScreen(
     onMoveQueueIndex: (Int, Int) -> Unit = { _, _ -> },
     onRemoveQueueIndex: (Int) -> Unit = {},
     onClearUpcomingQueue: () -> Unit = {},
+    onSaveQueueAsPlaylist: (String) -> Unit = {},
     onSelectLyricSource: (Int) -> Unit,
     onChangeLyricMode: (LyricDisplayMode) -> Unit,
     onToggleRomanization: () -> Unit,
@@ -561,6 +562,7 @@ fun NowPlayingScreen(
     val livePositionMs by positionMsFlow.collectAsStateWithLifecycle()
     var activeTab by remember { mutableStateOf(NowPlayingTab.Player) }
     var fullscreenKaraoke by remember { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = !fullscreenKaraoke) { onClose() }
     var showEqDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
     var showLangPickerDialog by remember { mutableStateOf(false) }
@@ -819,6 +821,7 @@ fun NowPlayingScreen(
                         onMoveQueueIndex = onMoveQueueIndex,
                         onRemoveQueueIndex = onRemoveQueueIndex,
                         onClearUpcomingQueue = onClearUpcomingQueue,
+                        onSaveQueueAsPlaylist = onSaveQueueAsPlaylist,
                     )
                     NowPlayingTab.Related -> RelatedPane(
                         uiState = relatedState,
@@ -1241,6 +1244,13 @@ private fun InlineMiniLyricsStrip(
                         text = "Lirik tidak tersedia",
                         color = Color.White.copy(alpha = 0.45f),
                         fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                } else if (lyricData?.sync == com.dmusic.app.core.model.LyricSync.None) {
+                    Text(
+                        text = "Lirik polos · ketuk untuk membaca",
+                        color = Color.White.copy(alpha = 0.56f),
+                        fontSize = 12.5.sp,
                         textAlign = TextAlign.Center,
                     )
                 } else {
@@ -2966,7 +2976,7 @@ private fun SleepTimerDialog(
                         }
                         Text(
                             text = "Matikan",
-                            color = Color(0xFFFF8A80),
+                            color = visuals.danger,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
@@ -3294,12 +3304,14 @@ private fun QueuePane(
     onMoveQueueIndex: (Int, Int) -> Unit,
     onRemoveQueueIndex: (Int) -> Unit,
     onClearUpcomingQueue: () -> Unit,
+    onSaveQueueAsPlaylist: (String) -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
     val haptics = LocalHapticFeedback.current
     val listState = rememberLazyListState()
     var filterQuery by remember { mutableStateOf("") }
     var reorderMode by remember { mutableStateOf(false) }
+    var showSaveQueueDialog by remember { mutableStateOf(false) }
     var draggedIndex by remember { mutableStateOf<Int?>(null) }
     var draggedOffsetY by remember { mutableFloatStateOf(0f) }
 
@@ -3411,57 +3423,87 @@ private fun QueuePane(
                             )
                         }
                     }
-                    if (state.queue.size > 1) {
+                    if (state.queue.isNotEmpty()) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (reorderMode) visuals.accent else Color.White.copy(alpha = 0.14f),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        reorderMode = !reorderMode
-                                        if (reorderMode) filterQuery = ""
-                                        draggedIndex = null
-                                        draggedOffsetY = 0f
-                                    },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (reorderMode) Icons.Rounded.Check else Icons.Rounded.SwapVert,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = if (reorderMode) "Selesai" else "Atur",
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                }
-                            }
                             if (!reorderMode) {
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = Color.White.copy(alpha = 0.10f),
+                                    color = visuals.accent.copy(alpha = 0.22f),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable(onClick = onClearUpcomingQueue),
+                                        .clickable { showSaveQueueDialog = true },
                                 ) {
-                                    Text(
-                                        text = "Kosongkan",
-                                        color = Color.White.copy(alpha = 0.85f),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                            contentDescription = "Simpan antrean",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "Simpan",
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                            if (state.queue.size > 1) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (reorderMode) visuals.accent else Color.White.copy(alpha = 0.14f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            reorderMode = !reorderMode
+                                            if (reorderMode) filterQuery = ""
+                                            draggedIndex = null
+                                            draggedOffsetY = 0f
+                                        },
+                                ) {
+                                    Row(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    )
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (reorderMode) Icons.Rounded.Check else Icons.Rounded.SwapVert,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = if (reorderMode) "Selesai" else "Atur",
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                                if (!reorderMode) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color.White.copy(alpha = 0.10f),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(onClick = onClearUpcomingQueue),
+                                    ) {
+                                        Text(
+                                            text = "Kosongkan",
+                                            color = Color.White.copy(alpha = 0.85f),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3666,6 +3708,72 @@ private fun QueuePane(
                     }
                     IconButton(onClick = { onRemoveQueueIndex(index) }, modifier = Modifier.size(28.dp)) {
                         Icon(Icons.Rounded.Close, "Hapus", tint = Color.White.copy(alpha = 0.52f), modifier = Modifier.size(15.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSaveQueueDialog) {
+        val defaultName = remember(state.queue.firstOrNull()?.id) {
+            val firstTitle = state.queue.firstOrNull()?.title?.take(28).orEmpty()
+            if (firstTitle.isNotBlank()) "Antrean · $firstTitle" else "Antrean Putar"
+        }
+        var draftName by remember(showSaveQueueDialog) { mutableStateOf(defaultName) }
+        Dialog(
+            onDismissRequest = { showSaveQueueDialog = false },
+            properties = DialogProperties(dismissOnClickOutside = false),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = visuals.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(22.dp)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Simpan Antrean Jadi Playlist", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                            Text("${state.queue.size} lagu · Tersimpan lokal offline", color = visuals.textDim, fontSize = 12.sp)
+                        }
+                        IconButton(onClick = { showSaveQueueDialog = false }, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    OutlinedTextField(
+                        value = draftName,
+                        onValueChange = { draftName = it },
+                        placeholder = { Text("Nama playlist...", color = visuals.textDim, fontSize = 13.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DMusicSecondaryButton(
+                            text = "Batal",
+                            onClick = { showSaveQueueDialog = false },
+                            modifier = Modifier.weight(1f),
+                        )
+                        DMusicPrimaryButton(
+                            text = "Simpan",
+                            enabled = draftName.isNotBlank(),
+                            onClick = {
+                                onSaveQueueAsPlaylist(draftName.trim())
+                                showSaveQueueDialog = false
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }

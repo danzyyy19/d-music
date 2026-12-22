@@ -1,8 +1,10 @@
 package com.dmusic.app.core.player
 
 import android.animation.ValueAnimator
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -38,6 +40,7 @@ import coil3.request.allowHardware
 import coil3.toBitmap
 import com.dmusic.app.MainActivity
 import com.dmusic.app.R
+import com.dmusic.app.core.vault.DynamicIslandCameraMode
 import com.dmusic.app.core.vault.DynamicIslandSize
 import com.dmusic.app.core.vault.DynamicIslandStyle
 import com.dmusic.app.core.vault.DynamicIslandSurface
@@ -59,9 +62,22 @@ data class DynamicIslandConfig(
     val style: DynamicIslandStyle = DynamicIslandStyle.Lyrics,
     val surface: DynamicIslandSurface = DynamicIslandSurface.OledBlack,
     val size: DynamicIslandSize = DynamicIslandSize.Medium,
+    val cameraMode: DynamicIslandCameraMode = DynamicIslandCameraMode.WrapCenter,
+    val cutoutGapDp: Int = 30,
+    val compactHeightDp: Int = 34,
     val showWaveform: Boolean = true,
     val offsetXdp: Int = 0,
     val offsetYdp: Int = 6,
+)
+
+data class CutoutCalibration(
+    val hasCutout: Boolean,
+    val cameraMode: DynamicIslandCameraMode,
+    val cutoutGapDp: Int,
+    val compactHeightDp: Int,
+    val offsetXdp: Int,
+    val offsetYdp: Int,
+    val summaryLabel: String,
 )
 
 /**
@@ -105,14 +121,19 @@ class DynamicIslandLyricsOverlay(
     private var pillBgDrawable: GradientDrawable? = null
     private var params: WindowManager.LayoutParams? = null
 
-    // Compact views
+    // Compact views (supports punch-hole left/center/right camera wrapping + optional chin lyric line!)
+    private var compactContainer: LinearLayout? = null
     private var compactRow: LinearLayout? = null
+    private var compactLeftCutoutSpacer: View? = null
     private var compactArtView: ImageView? = null
+    private var compactCenterCutoutSpacer: View? = null
     private var compactTextCol: LinearLayout? = null
     private var compactPrimaryTv: TextView? = null
     private var compactSubTv: TextView? = null
     private var compactSpacer: View? = null
     private var compactWaveView: IslandWaveformView? = null
+    private var compactRightCutoutSpacer: View? = null
+    private var compactChinTv: TextView? = null
 
     // Expanded views
     private var expandedCol: LinearLayout? = null
@@ -133,6 +154,8 @@ class DynamicIslandLyricsOverlay(
     private var hideBtnView: ImageView? = null
 
     private var morphAnimator: ValueAnimator? = null
+    private var heightAnimator: ValueAnimator? = null
+    private var activeLongPressRunnable: Runnable? = null
     private var morphProgress: Float = 0f // 0f = compact, 1f = expanded
 
     private var isShowing = false
@@ -142,6 +165,7 @@ class DynamicIslandLyricsOverlay(
     private var lastArtUrl: String? = null
     private var lastArtBitmap: Bitmap? = null
     private var accentColor: Int = Color.parseColor("#FF5277")
+    private var accentColorLight: Int = Color.parseColor("#B01C45")
     private var adaptiveBgColor: Int = Color.parseColor("#FF12101A")
     private var lastTitle: String = ""
     private var lastArtist: String = ""
@@ -152,6 +176,20 @@ class DynamicIslandLyricsOverlay(
     private var lastPosMs: Long = 0L
     private var lastDurMs: Long = 0L
     private var artJob: Job? = null
+
+    private val configCallbacks = object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) {
+            mainHandler.post {
+                if (isShowing) applyWindowBoundsAndPosition(animated = false)
+            }
+        }
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() = Unit
+    }
+
+    init {
+        runCatching { appCtx.registerComponentCallbacks(configCallbacks) }
+    }
 
     private val autoCollapseRunnable = Runnable {
         if (isExpanded) {
@@ -182,20 +220,37 @@ class DynamicIslandLyricsOverlay(
         return ((screenWidthPx() - currentPillWidthPx) / 2 - dp(8f)).coerceAtLeast(0)
     }
 
+    private fun isCenterWrapMode(): Boolean =
+        config.cameraMode == DynamicIslandCameraMode.WrapCenter && config.cutoutGapDp > 0
+
+    private fun showCompactChinText(): Boolean =
+        isCenterWrapMode() && config.style != DynamicIslandStyle.Minimal
+
     private fun compactWidthPx(): Int {
         val screenW = screenWidthPx()
-        val baseDp = when (config.style) {
-            DynamicIslandStyle.Minimal -> 156f
-            DynamicIslandStyle.Lyrics -> 244f
-            DynamicIslandStyle.TrackInfo -> 236f
+        val gapDp = when (config.cameraMode) {
+            DynamicIslandCameraMode.BelowCamera -> 0f
+            else -> config.cutoutGapDp.toFloat()
         }
-        return (dp(baseDp * config.size.widthFactor)).coerceAtMost(screenW - dp(28f))
+        val baseDp = when {
+            isCenterWrapMode() && config.style == DynamicIslandStyle.Minimal -> 114f + gapDp
+            isCenterWrapMode() -> (194f + gapDp * 0.45f)
+            config.style == DynamicIslandStyle.Minimal -> 146f + gapDp
+            config.style == DynamicIslandStyle.Lyrics -> 236f + gapDp
+            else -> 228f + gapDp
+        }
+        return (dp(baseDp * config.size.widthFactor)).coerceAtMost(screenW - dp(24f))
     }
 
-    private fun compactHeightPx(): Int = when (config.style) {
-        DynamicIslandStyle.Minimal -> dp(36f)
-        DynamicIslandStyle.Lyrics -> dp(38f)
-        DynamicIslandStyle.TrackInfo -> dp(42f)
+    private fun compactHeightPx(): Int {
+        val base = config.compactHeightDp.coerceIn(28, 48).toFloat()
+        val extraChin = if (showCompactChinText()) 24f else 0f
+        return dp(base + extraChin)
+    }
+
+    private fun expandedTopClearanceDp(): Float = when (config.cameraMode) {
+        DynamicIslandCameraMode.BelowCamera -> 15f
+        else -> (config.compactHeightDp.coerceIn(28, 48) - 4).coerceAtLeast(24).toFloat()
     }
 
     private fun expandedWidthPx(): Int {
@@ -212,7 +267,8 @@ class DynamicIslandLyricsOverlay(
             hasLyric -> 30f
             else -> 0f
         }
-        return dp(158f + extra)
+        val topPadBonus = (expandedTopClearanceDp() - 15f).coerceAtLeast(0f)
+        return dp(158f + extra + topPadBonus)
     }
 
     fun canDraw(): Boolean =
@@ -225,8 +281,11 @@ class DynamicIslandLyricsOverlay(
         mainHandler.post {
             if (!isShowing) return@post
             applyThemeAndLayoutToViews()
+            applyContentToViews()
             if (prev.offsetXdp != newConfig.offsetXdp || prev.offsetYdp != newConfig.offsetYdp ||
-                prev.style != newConfig.style || prev.size != newConfig.size
+                prev.style != newConfig.style || prev.size != newConfig.size ||
+                prev.cameraMode != newConfig.cameraMode || prev.cutoutGapDp != newConfig.cutoutGapDp ||
+                prev.compactHeightDp != newConfig.compactHeightDp
             ) {
                 applyWindowBoundsAndPosition(animated = false)
             }
@@ -258,7 +317,13 @@ class DynamicIslandLyricsOverlay(
                 ).apply {
                     gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                     x = clampedX
-                    y = dp(config.offsetYdp.toFloat()).coerceIn(0, dp(180f))
+                    y = dp(config.offsetYdp.toFloat()).coerceIn(-dp(12f), dp(180f))
+                    // Essential for punch-hole phones (Samsung Galaxy A56, Pixel, etc.) so the pill wraps the physical camera lens!
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
                 }
                 wm.addView(frame, lp)
                 rootFrame = frame
@@ -268,7 +333,6 @@ class DynamicIslandLyricsOverlay(
                 morphProgress = 0f
                 applyThemeAndLayoutToViews()
                 applyContentToViews()
-                // Crisp iPhone materialize entrance (scale 0.88 -> 1.0, alpha 0 -> 1, never scale(0)!)
                 pillShell?.apply {
                     alpha = 0f
                     scaleX = 0.88f
@@ -290,8 +354,13 @@ class DynamicIslandLyricsOverlay(
     fun hide() {
         mainHandler.post {
             mainHandler.removeCallbacks(autoCollapseRunnable)
+            activeLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
+            activeLongPressRunnable = null
             morphAnimator?.cancel()
             morphAnimator = null
+            heightAnimator?.cancel()
+            heightAnimator = null
+            pillShell?.animate()?.cancel()
             compactWaveView?.setActive(false)
             expandedWaveView?.setActive(false)
             if (isShowing) {
@@ -302,13 +371,18 @@ class DynamicIslandLyricsOverlay(
             pillShell = null
             pillBgDrawable = null
             params = null
+            compactContainer = null
             compactRow = null
+            compactLeftCutoutSpacer = null
             compactArtView = null
+            compactCenterCutoutSpacer = null
             compactTextCol = null
             compactPrimaryTv = null
             compactSubTv = null
             compactSpacer = null
             compactWaveView = null
+            compactRightCutoutSpacer = null
+            compactChinTv = null
             expandedCol = null
             expandedArtView = null
             expandedTitleTv = null
@@ -396,7 +470,20 @@ class DynamicIslandLyricsOverlay(
         }
         compactSubTv?.apply {
             text = lastArtist
-            visibility = if (config.style == DynamicIslandStyle.TrackInfo && lastArtist.isNotBlank()) View.VISIBLE else View.GONE
+            visibility = if (!isCenterWrapMode() && config.style == DynamicIslandStyle.TrackInfo && lastArtist.isNotBlank()) View.VISIBLE else View.GONE
+        }
+        compactChinTv?.let { tv ->
+            val chinText = when (config.style) {
+                DynamicIslandStyle.Lyrics -> lastLyricLine ?: lastTitle.ifBlank { "D'Music" }
+                DynamicIslandStyle.TrackInfo -> if (lastArtist.isNotBlank()) "$lastTitle · $lastArtist" else lastTitle.ifBlank { "D'Music" }
+                DynamicIslandStyle.Minimal -> ""
+            }
+            if (tv.text?.toString() != chinText) {
+                tv.animate().cancel()
+                tv.alpha = 0.25f
+                tv.text = chinText
+                tv.animate().alpha(1f).setDuration(180L).start()
+            }
         }
 
         expandedTitleTv?.text = lastTitle.ifBlank { "D'Music" }
@@ -427,22 +514,23 @@ class DynamicIslandLyricsOverlay(
 
         val lightInk = config.surface == DynamicIslandSurface.FrostedLight
         val primaryInk = if (lightInk) Color.parseColor("#111218") else Color.WHITE
+        val effectiveAccent = if (lightInk) accentColorLight else accentColor
         playBtnView?.setImageResource(if (lastPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play)
         likeBtnView?.apply {
             setImageResource(if (lastLiked) R.drawable.ic_notif_heart_filled else R.drawable.ic_notif_heart_outline)
-            setColorFilter(if (lastLiked) accentColor else primaryInk)
+            setColorFilter(if (lastLiked) effectiveAccent else primaryInk)
             alpha = if (lastLiked) 1f else 0.80f
         }
 
         val waveActive = lastPlaying && config.showWaveform
         compactWaveView?.apply {
             visibility = if (config.showWaveform) View.VISIBLE else View.GONE
-            setBarColor(accentColor)
+            setBarColor(effectiveAccent)
             setActive(waveActive && !isExpanded)
         }
         expandedWaveView?.apply {
             visibility = if (config.showWaveform) View.VISIBLE else View.GONE
-            setBarColor(accentColor)
+            setBarColor(effectiveAccent)
             setActive(waveActive && isExpanded)
         }
 
@@ -471,14 +559,43 @@ class DynamicIslandLyricsOverlay(
         val primaryInk = if (isLight) Color.parseColor("#111218") else Color.WHITE
         val secondaryInk = if (isLight) Color.parseColor("#99111218") else Color.parseColor("#A8FFFFFF")
         val faintInk = if (isLight) Color.parseColor("#66111218") else Color.parseColor("#78FFFFFF")
+        val effectiveAccent = if (isLight) accentColorLight else accentColor
 
         pillBgDrawable?.apply {
             setColor(bgColor)
             setStroke(dp(0.8f).coerceAtLeast(1), strokeColor)
         }
 
-        compactTextCol?.visibility = if (config.style == DynamicIslandStyle.Minimal) View.GONE else View.VISIBLE
-        compactSpacer?.visibility = if (config.style == DynamicIslandStyle.Minimal) View.VISIBLE else View.GONE
+        val gapPx = dp(config.cutoutGapDp.coerceIn(0, 64).toFloat())
+        val centerWrap = isCenterWrapMode()
+        val showChin = showCompactChinText()
+
+        compactRow?.layoutParams = (compactRow?.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            height = dp(config.compactHeightDp.coerceIn(28, 48).toFloat())
+        } ?: LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(config.compactHeightDp.coerceIn(28, 48).toFloat()))
+
+        compactLeftCutoutSpacer?.apply {
+            visibility = if (config.cameraMode == DynamicIslandCameraMode.WrapLeft && gapPx > 0) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(gapPx, 1)
+        }
+        compactRightCutoutSpacer?.apply {
+            visibility = if (config.cameraMode == DynamicIslandCameraMode.WrapRight && gapPx > 0) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(gapPx, 1)
+        }
+        compactCenterCutoutSpacer?.apply {
+            visibility = if (centerWrap) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(gapPx, 1)
+        }
+
+        compactTextCol?.visibility = if (centerWrap || config.style == DynamicIslandStyle.Minimal) View.GONE else View.VISIBLE
+        compactSpacer?.visibility = if (centerWrap || config.style == DynamicIslandStyle.Minimal) View.VISIBLE else View.GONE
+        compactChinTv?.apply {
+            visibility = if (showChin) View.VISIBLE else View.GONE
+            setTextColor(primaryInk)
+        }
+
+        expandedCol?.setPadding(dp(18f), dp(expandedTopClearanceDp()), dp(18f), dp(13f))
+
         compactPrimaryTv?.setTextColor(primaryInk)
         compactSubTv?.setTextColor(secondaryInk)
         expandedTitleTv?.setTextColor(primaryInk)
@@ -490,8 +607,8 @@ class DynamicIslandLyricsOverlay(
 
         progressTrackView?.setColors(
             trackColor = if (isLight) Color.parseColor("#24111218") else Color.parseColor("#2EFFFFFF"),
-            fillColor = if (config.surface == DynamicIslandSurface.OledBlack || config.surface == DynamicIslandSurface.AlbumAdaptive) {
-                accentColor
+            fillColor = if (config.surface == DynamicIslandSurface.OledBlack || config.surface == DynamicIslandSurface.AlbumAdaptive || isLight) {
+                effectiveAccent
             } else {
                 primaryInk
             },
@@ -501,31 +618,33 @@ class DynamicIslandLyricsOverlay(
         playBtnView?.setColorFilter(primaryInk)
         nextBtnView?.setColorFilter(primaryInk)
         hideBtnView?.setColorFilter(secondaryInk)
-        likeBtnView?.setColorFilter(if (lastLiked) accentColor else primaryInk)
+        likeBtnView?.setColorFilter(if (lastLiked) effectiveAccent else primaryInk)
 
         compactWaveView?.apply {
             visibility = if (config.showWaveform) View.VISIBLE else View.GONE
-            setBarColor(accentColor)
+            setBarColor(effectiveAccent)
         }
         expandedWaveView?.apply {
             visibility = if (config.showWaveform) View.VISIBLE else View.GONE
-            setBarColor(accentColor)
+            setBarColor(effectiveAccent)
         }
     }
 
     private fun loadArtBitmap(url: String?) {
         artJob?.cancel()
-        if (url.isNullOrBlank()) {
-            lastArtBitmap = null
-            accentColor = Color.parseColor("#FF5277")
-            adaptiveBgColor = Color.parseColor("#FF12101A")
-            mainHandler.post {
+        // Immediately clear stale previous-track artwork/palette so failed loads never leave the wrong cover!
+        lastArtBitmap = null
+        accentColor = Color.parseColor("#FF5277")
+        accentColorLight = Color.parseColor("#B01C45")
+        adaptiveBgColor = Color.parseColor("#FF12101A")
+        mainHandler.post {
+            if (isShowing) {
                 compactArtView?.setImageResource(R.drawable.ic_launcher_foreground)
                 expandedArtView?.setImageResource(R.drawable.ic_launcher_foreground)
                 applyThemeAndLayoutToViews()
             }
-            return
         }
+        if (url.isNullOrBlank()) return
         artJob = scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -545,6 +664,7 @@ class DynamicIslandLyricsOverlay(
                 val (bmp, vibrant, deepBg) = result
                 lastArtBitmap = bmp
                 accentColor = vibrant
+                accentColorLight = darkenAccentForLightSurface(vibrant)
                 adaptiveBgColor = deepBg
                 if (isShowing) {
                     compactArtView?.setImageBitmap(bmp)
@@ -568,21 +688,22 @@ class DynamicIslandLyricsOverlay(
         val endW = expandedWidthPx()
         val startH = compactHeightPx()
         val endH = expandedHeightPx()
-        val startRadius = startH * 0.5f
+        val startRadius = if (showCompactChinText()) dpF(22f) else startH * 0.5f
         val endRadius = dpF(32f)
 
         morphAnimator?.cancel()
+        heightAnimator?.cancel()
+        heightAnimator = null
         morphAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = if (expand) 370L else 260L
             addUpdateListener { anim ->
                 val rawT = anim.animatedValue as Float
-                // True Apple-style damped spring curve on expand (subtle 4% organic bounce), crisp ease-out on collapse!
                 val eased = if (expand) dampedSpringCurve(rawT) else easeOutCubic(rawT)
                 val p = start + (end - start) * eased
                 morphProgress = p.coerceIn(0f, 1.06f)
 
                 val w = (startW + (endW - startW) * p).roundToInt().coerceAtLeast(dp(110f))
-                val h = (startH + (endH - startH) * p).roundToInt().coerceAtLeast(dp(34f))
+                val h = (startH + (endH - startH) * p).roundToInt().coerceAtLeast(dp(28f))
                 val r = (startRadius + (endRadius - startRadius) * p.coerceIn(0f, 1f))
 
                 pillBgDrawable?.cornerRadius = r
@@ -593,11 +714,10 @@ class DynamicIslandLyricsOverlay(
                 pillShell?.requestLayout()
 
                 val pClamped = p.coerceIn(0f, 1f)
-                // Cross-fade compact vs expanded smoothly with subtle scale-in (0.94 -> 1.0)
                 val compactAlpha = (1f - pClamped * 2.2f).coerceIn(0f, 1f)
                 val expandedAlpha = ((pClamped - 0.30f) / 0.70f).coerceIn(0f, 1f)
 
-                compactRow?.apply {
+                compactContainer?.apply {
                     alpha = compactAlpha
                     visibility = if (compactAlpha > 0.02f) View.VISIBLE else View.GONE
                 }
@@ -609,7 +729,6 @@ class DynamicIslandLyricsOverlay(
                     visibility = if (expandedAlpha > 0.02f) View.VISIBLE else View.GONE
                 }
 
-                // Keep pill horizontally clamped inside screen bounds while expanding!
                 val lp = params
                 val root = rootFrame
                 if (lp != null && root != null && isShowing) {
@@ -639,18 +758,24 @@ class DynamicIslandLyricsOverlay(
         val targetH = if (isExpanded) expandedHeightPx() else compactHeightPx()
         val maxX = maxHorizontalOffsetPx(targetW)
         lp.x = if (isExpanded) 0 else dp(config.offsetXdp.toFloat()).coerceIn(-maxX, maxX)
-        lp.y = dp(config.offsetYdp.toFloat()).coerceIn(0, dp(180f))
+        lp.y = dp(config.offsetYdp.toFloat()).coerceIn(-dp(12f), dp(180f))
 
+        heightAnimator?.cancel()
+        heightAnimator = null
         if (!animated) {
             shell.layoutParams = (shell.layoutParams as? FrameLayout.LayoutParams)?.apply {
                 width = targetW
                 height = targetH
             } ?: FrameLayout.LayoutParams(targetW, targetH)
-            pillBgDrawable?.cornerRadius = if (isExpanded) dpF(32f) else targetH * 0.5f
+            pillBgDrawable?.cornerRadius = when {
+                isExpanded -> dpF(32f)
+                showCompactChinText() -> dpF(22f)
+                else -> targetH * 0.5f
+            }
             shell.requestLayout()
         } else {
             val fromH = shell.height.takeIf { it > 0 } ?: targetH
-            ValueAnimator.ofInt(fromH, targetH).apply {
+            heightAnimator = ValueAnimator.ofInt(fromH, targetH).apply {
                 duration = 200L
                 interpolator = DecelerateInterpolator(2f)
                 addUpdateListener { a ->
@@ -711,25 +836,46 @@ class DynamicIslandLyricsOverlay(
         }
         pillShell = shell
 
-        // -------------------------------------------------- 1. Compact iPhone Pill Row
-        val cRow = LinearLayout(appCtx).apply {
+        // -------------------------------------------------- 1. Compact iPhone Pill (Punch-Hole Aware Container)
+        val cContainer = LinearLayout(appCtx).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
             )
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(7f), dp(5f), dp(10f), dp(5f))
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
         }
 
+        val cRow = LinearLayout(appCtx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(config.compactHeightDp.coerceIn(28, 48).toFloat()),
+            )
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(7f), dp(4f), dp(10f), dp(4f))
+        }
+
+        val cLeftGap = View(appCtx).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1)
+            visibility = View.GONE
+        }
+        compactLeftCutoutSpacer = cLeftGap
+
         val cArt = ImageView(appCtx).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(24f), dp(24f))
+            layoutParams = LinearLayout.LayoutParams(dp(22f), dp(22f))
             scaleType = ImageView.ScaleType.CENTER_CROP
             clipToOutline = true
-            outlineProvider = roundedOutline(dpF(7f))
+            outlineProvider = roundedOutline(dpF(6.5f))
             setImageResource(R.drawable.ic_launcher_foreground)
         }
         compactArtView = cArt
+
+        val cCenterGap = View(appCtx).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(config.cutoutGapDp.toFloat()), 1)
+            visibility = View.GONE
+        }
+        compactCenterCutoutSpacer = cCenterGap
 
         val cTextCol = LinearLayout(appCtx).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -768,16 +914,47 @@ class DynamicIslandLyricsOverlay(
         compactSpacer = cSpacer
 
         val cWave = IslandWaveformView(appCtx).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(22f), dp(16f))
+            layoutParams = LinearLayout.LayoutParams(dp(22f), dp(15f))
         }
         compactWaveView = cWave
 
+        val cRightGap = View(appCtx).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1)
+            visibility = View.GONE
+        }
+        compactRightCutoutSpacer = cRightGap
+
+        cRow.addView(cLeftGap)
         cRow.addView(cArt)
         cRow.addView(cTextCol)
         cRow.addView(cSpacer)
+        cRow.addView(cCenterGap)
         cRow.addView(cWave)
+        cRow.addView(cRightGap)
         compactRow = cRow
-        shell.addView(cRow)
+
+        // Integrated lyric / track chin sitting cleanly BELOW center camera punch-hole so lens NEVER hides text!
+        val cChin = TextView(appCtx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                setMargins(dp(12f), 0, dp(12f), dp(6f))
+            }
+            gravity = Gravity.CENTER_HORIZONTAL
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+        }
+        compactChinTv = cChin
+
+        cContainer.addView(cRow)
+        cContainer.addView(cChin)
+        compactContainer = cContainer
+        shell.addView(cContainer)
 
         // -------------------------------------------------- 2. Expanded iPhone Media Card
         val eCol = LinearLayout(appCtx).apply {
@@ -998,15 +1175,17 @@ class DynamicIslandLyricsOverlay(
         var startWinY = 0
         var draggingPosition = false
         var swipingTrack = false
+        var collapsedBySwipe = false
         var downTimeMs = 0L
 
         val longPressRunnable = Runnable {
-            if (!isExpanded && !swipingTrack) {
+            if (!isExpanded && !swipingTrack && isShowing) {
                 draggingPosition = true
                 shell.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 shell.animate().scaleX(1.04f).scaleY(1.04f).setDuration(120L).start()
             }
         }
+        activeLongPressRunnable = longPressRunnable
 
         shell.setOnTouchListener { _, ev ->
             val lp = params ?: return@setOnTouchListener false
@@ -1019,8 +1198,8 @@ class DynamicIslandLyricsOverlay(
                     startWinY = lp.y
                     draggingPosition = false
                     swipingTrack = false
+                    collapsedBySwipe = false
                     downTimeMs = SystemClock.uptimeMillis()
-                    // Apple rule #1: instant tactile response on touch-down!
                     shell.animate().scaleX(0.965f).scaleY(0.965f).setDuration(90L).start()
                     mainHandler.postDelayed(longPressRunnable, 340L)
                     true
@@ -1031,20 +1210,19 @@ class DynamicIslandLyricsOverlay(
                     if (draggingPosition) {
                         val maxX = maxHorizontalOffsetPx(shell.width.coerceAtLeast(compactWidthPx()))
                         lp.x = (startWinX + dx.roundToInt()).coerceIn(-maxX, maxX)
-                        lp.y = (startWinY + dy.roundToInt()).coerceIn(0, dp(160f))
+                        lp.y = (startWinY + dy.roundToInt()).coerceIn(-dp(12f), dp(160f))
                         runCatching { windowManager?.updateViewLayout(root, lp) }
-                    } else if (!isExpanded && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.25f) {
+                    } else if (!isExpanded && !collapsedBySwipe && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.25f) {
                         mainHandler.removeCallbacks(longPressRunnable)
                         swipingTrack = true
-                        // Rubber-banded horizontal nudge while swiping to skip!
                         val rubber = rubberBand(dx, dpF(110f))
                         shell.translationX = rubber
-                    } else if (abs(dy) > touchSlop * 1.6f && !swipingTrack) {
+                    } else if (abs(dy) > touchSlop * 1.6f && !swipingTrack && !collapsedBySwipe) {
                         mainHandler.removeCallbacks(longPressRunnable)
                         if (isExpanded && dy < -dp(30f)) {
-                            // Swipe up on expanded card collapses it cleanly just like iOS!
+                            // Swipe up on expanded card collapses it cleanly without ever triggering skip!
+                            collapsedBySwipe = true
                             setExpanded(false)
-                            swipingTrack = true
                         }
                     }
                     true
@@ -1057,11 +1235,11 @@ class DynamicIslandLyricsOverlay(
                     when {
                         draggingPosition -> {
                             val newXdp = pxToDp(lp.x).coerceIn(-120, 120)
-                            val newYdp = pxToDp(lp.y).coerceIn(0, 160)
+                            val newYdp = pxToDp(lp.y).coerceIn(-12, 160)
                             config = config.copy(offsetXdp = newXdp, offsetYdp = newYdp)
                             onPositionChanged(newXdp, newYdp)
                         }
-                        swipingTrack && !isExpanded -> {
+                        swipingTrack && !collapsedBySwipe && !isExpanded -> {
                             val threshold = dpF(42f)
                             if (dx <= -threshold) {
                                 shell.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -1071,12 +1249,13 @@ class DynamicIslandLyricsOverlay(
                                 onSkipPrev()
                             }
                         }
-                        ev.action == MotionEvent.ACTION_UP && abs(dx) <= touchSlop && abs(dy) <= touchSlop -> {
+                        ev.action == MotionEvent.ACTION_UP && !collapsedBySwipe && abs(dx) <= touchSlop && abs(dy) <= touchSlop -> {
                             setExpanded(!isExpanded)
                         }
                     }
                     draggingPosition = false
                     swipingTrack = false
+                    collapsedBySwipe = false
                     true
                 }
                 else -> false
@@ -1093,6 +1272,7 @@ class DynamicIslandLyricsOverlay(
     }
 
     fun destroy() {
+        runCatching { appCtx.unregisterComponentCallbacks(configCallbacks) }
         artJob?.cancel()
         hide()
         scope.cancel()
@@ -1202,8 +1382,10 @@ class DynamicIslandLyricsOverlay(
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
         private val rect = RectF()
         private var progress: Float = 0f
+        private var dragging: Boolean = false
 
         fun setProgress(frac: Float) {
+            if (dragging) return
             val clamped = frac.coerceIn(0f, 1f)
             if (abs(clamped - progress) >= 0.002f) {
                 progress = clamped
@@ -1221,16 +1403,22 @@ class DynamicIslandLyricsOverlay(
             if (width <= 0) return false
             when (event.action) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    dragging = true
                     val f = (event.x / width.toFloat()).coerceIn(0f, 1f)
                     progress = f
                     invalidate()
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
+                    dragging = false
                     val f = (event.x / width.toFloat()).coerceIn(0f, 1f)
                     progress = f
                     invalidate()
                     onSeekFraction(f)
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
                     return true
                 }
             }
@@ -1257,6 +1445,93 @@ class DynamicIslandLyricsOverlay(
     companion object {
         private const val TAG = "DMusicIsland"
         private const val AUTO_COLLAPSE_MS = 6_000L
+
+        /**
+         * Reads the hardware DisplayCutout bounding rect (API 30+) on punch-hole phones
+         * (e.g. Samsung Galaxy A56, S-series, Pixel, Xiaomi) and computes an exact calibration
+         * so the Dynamic Island wraps cleanly around the physical camera lens with zero text overlap!
+         */
+        fun detectDeviceCutout(context: Context): CutoutCalibration {
+            val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+            val screenW = context.resources.displayMetrics.widthPixels.coerceAtLeast(1)
+            val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                runCatching { wm?.currentWindowMetrics?.windowInsets?.displayCutout }.getOrNull()
+            } else null
+
+            val topRect = cutout?.boundingRectTop?.takeIf { !it.isEmpty }
+                ?: cutout?.boundingRects?.firstOrNull { !it.isEmpty && it.top <= (density * 80f) }
+
+            if (topRect == null) {
+                return CutoutCalibration(
+                    hasCutout = false,
+                    cameraMode = DynamicIslandCameraMode.BelowCamera,
+                    cutoutGapDp = 0,
+                    compactHeightDp = 36,
+                    offsetXdp = 0,
+                    offsetYdp = 8,
+                    summaryLabel = "Tanpa lubang kamera terdeteksi · Mode Bawah",
+                )
+            }
+
+            val rectCenterX = (topRect.left + topRect.right) * 0.5f
+            val relX = rectCenterX / screenW.toFloat()
+            val mode = when {
+                relX < 0.36f -> DynamicIslandCameraMode.WrapLeft
+                relX > 0.64f -> DynamicIslandCameraMode.WrapRight
+                else -> DynamicIslandCameraMode.WrapCenter
+            }
+            val holeWdp = (topRect.width() / density).roundToInt().coerceIn(16, 56)
+            val holeHdp = (topRect.height() / density).roundToInt().coerceIn(18, 42)
+            val topDp = (topRect.top / density).roundToInt()
+            val gapDp = (holeWdp + 8).coerceIn(22, 60)
+            val compactH = (holeHdp + 8).coerceIn(30, 44)
+            val offsetY = (topDp - 4).coerceIn(-6, 28)
+            val offsetX = when (mode) {
+                DynamicIslandCameraMode.WrapCenter -> ((rectCenterX - screenW * 0.5f) / density).roundToInt().coerceIn(-40, 40)
+                DynamicIslandCameraMode.WrapLeft -> -((screenW * 0.5f - topRect.left - density * 72f) / density).roundToInt().coerceIn(0, 110)
+                DynamicIslandCameraMode.WrapRight -> ((topRect.right - screenW * 0.5f - density * 72f) / density).roundToInt().coerceIn(0, 110)
+                DynamicIslandCameraMode.BelowCamera -> 0
+            }
+            val posText = when (mode) {
+                DynamicIslandCameraMode.WrapCenter -> "Punch-Hole Tengah"
+                DynamicIslandCameraMode.WrapLeft -> "Punch-Hole Kiri"
+                DynamicIslandCameraMode.WrapRight -> "Punch-Hole Kanan"
+                DynamicIslandCameraMode.BelowCamera -> "Bawah Kamera"
+            }
+            return CutoutCalibration(
+                hasCutout = true,
+                cameraMode = mode,
+                cutoutGapDp = gapDp,
+                compactHeightDp = compactH,
+                offsetXdp = offsetX,
+                offsetYdp = offsetY,
+                summaryLabel = "$posText (${holeWdp}×${holeHdp} dp)",
+            )
+        }
+
+        internal fun darkenAccentForLightSurface(color: Int): Int {
+            val r = ((color shr 16) and 0xFF) / 255f
+            val g = ((color shr 8) and 0xFF) / 255f
+            val b = (color and 0xFF) / 255f
+            val maxC = maxOf(r, g, b)
+            val minC = minOf(r, g, b)
+            val targetV = maxC.coerceAtMost(0.52f)
+            val scale = if (maxC > 0.001f) targetV / maxC else 0f
+            // Preserve vivid saturation while keeping luminance comfortably dark on FrostedLight
+            val rScaled = (r * scale)
+            val gScaled = (g * scale)
+            val bScaled = (b * scale)
+            val avg = (rScaled + gScaled + bScaled) / 3f
+            val satBoost = if (maxC > 0.001f && (maxC - minC) / maxC < 0.55f) 1.35f else 1.0f
+            val outR = (avg + (rScaled - avg) * satBoost).coerceIn(0f, targetV)
+            val outG = (avg + (gScaled - avg) * satBoost).coerceIn(0f, targetV)
+            val outB = (avg + (bScaled - avg) * satBoost).coerceIn(0f, targetV)
+            return (0xFF shl 24) or
+                ((outR * 255f).roundToInt().coerceIn(0, 255) shl 16) or
+                ((outG * 255f).roundToInt().coerceIn(0, 255) shl 8) or
+                (outB * 255f).roundToInt().coerceIn(0, 255)
+        }
 
         internal fun dampedSpringCurve(t: Float): Float {
             val x = t.coerceIn(0f, 1f).toDouble()

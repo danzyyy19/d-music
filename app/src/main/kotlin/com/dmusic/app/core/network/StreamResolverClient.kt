@@ -7,6 +7,7 @@ import com.dmusic.app.core.model.GoogleSession
 import com.dmusic.app.core.model.ResolvedStream
 import com.dmusic.app.core.model.StreamOrigin
 import com.dmusic.app.core.model.StreamWant
+import com.dmusic.app.core.vault.AudioQualityTier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -227,9 +228,14 @@ class StreamResolverClient(
         return options
     }
 
-    suspend fun visionOsStream(videoId: String, visitorData: String, want: StreamWant = StreamWant.Play): ResolvedStream {
+    suspend fun visionOsStream(
+        videoId: String,
+        visitorData: String,
+        want: StreamWant = StreamWant.Play,
+        qualityTier: AudioQualityTier = AudioQualityTier.Ultra,
+    ): ResolvedStream {
         val resp = callPlayer(videoId, visitorData, VISIONOS)
-        return pickAudio(resp, want, VISIONOS.ua, StreamOrigin.VisionOs)
+        return pickAudio(resp, want, VISIONOS.ua, StreamOrigin.VisionOs, qualityTier)
     }
 
     suspend fun visionOsHlsStream(videoId: String, visitorData: String): ResolvedStream = withContext(Dispatchers.IO) {
@@ -256,9 +262,13 @@ class StreamResolverClient(
         )
     }
 
-    suspend fun iosProducerStream(videoId: String, visitorData: String): ResolvedStream {
+    suspend fun iosProducerStream(
+        videoId: String,
+        visitorData: String,
+        qualityTier: AudioQualityTier = AudioQualityTier.Ultra,
+    ): ResolvedStream {
         val resp = callPlayer(videoId, visitorData, IOS_PRODUCER)
-        return pickAudio(resp, StreamWant.Aac, IOS_PRODUCER.ua, StreamOrigin.IosProducer)
+        return pickAudio(resp, StreamWant.Aac, IOS_PRODUCER.ua, StreamOrigin.IosProducer, qualityTier)
     }
 
     suspend fun webMusicPremiumStream(
@@ -266,6 +276,7 @@ class StreamResolverClient(
         solver: EjsCipherSolver,
         videoId: String,
         want: StreamWant = StreamWant.Play,
+        qualityTier: AudioQualityTier = AudioQualityTier.Ultra,
     ): ResolvedStream = withContext(Dispatchers.IO) {
         val player = solver.getPlayer()
         val body = buildJsonObject {
@@ -319,11 +330,7 @@ class StreamResolverClient(
 
         val formats = resp["streamingData"]?.jsonObject?.get("adaptiveFormats")?.jsonArray
             ?: error("no adaptiveFormats in web player response")
-        val itags = when (want) {
-            StreamWant.Play -> listOf(774, 141, 251, 140, 139)
-            StreamWant.Aac -> listOf(141, 140, 139)
-            StreamWant.Opus -> listOf(774, 251, 141, 140, 139)
-        }
+        val itags = itagOrderFor(want = want, qualityTier = qualityTier, includePremium = true)
         val chosen = itags.firstNotNullOfOrNull { selectAudioFormat(formats, it) }
             ?: error("no audio stream in web music response")
 
@@ -462,20 +469,27 @@ class StreamResolverClient(
         }
     }
 
-    private fun pickAudio(resp: JsonObject, want: StreamWant, ua: String, origin: StreamOrigin): ResolvedStream {
+    private fun pickAudio(
+        resp: JsonObject,
+        want: StreamWant,
+        ua: String,
+        origin: StreamOrigin,
+        qualityTier: AudioQualityTier = AudioQualityTier.Ultra,
+    ): ResolvedStream {
         val formats = resp["streamingData"]?.jsonObject?.get("adaptiveFormats")?.jsonArray
             ?: error("no adaptiveFormats in player response")
-        val itags = if (want == StreamWant.Aac) listOf(140, 139) else listOf(251, 140, 139)
+        val itags = itagOrderFor(want = want, qualityTier = qualityTier, includePremium = false)
         for (itag in itags) {
             val f = selectAudioFormat(formats, itag) ?: continue
             val url = f["url"]?.jsonPrimitive?.contentOrNull ?: continue
+            val isOpus = itag in OPUS_ITAGS
             return ResolvedStream(
                 url = url,
                 userAgent = ua,
                 sizeBytes = f["contentLength"]?.jsonPrimitive?.longOrNull ?: 0L,
                 durationMs = f["approxDurationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
                 loudnessDb = extractLoudness(resp, f),
-                codec = if (itag == 251) AudioCodec.Opus else AudioCodec.Aac,
+                codec = if (isOpus) AudioCodec.Opus else AudioCodec.Aac,
                 itag = itag,
                 bitrateBps = extractBitrate(f),
                 origin = origin,
@@ -529,6 +543,41 @@ class StreamResolverClient(
             os = "iPhone",
             osVersion = "18.3.2.22D82",
         )
+
+        private val OPUS_ITAGS = setOf(774, 251, 250, 249)
+
+        /**
+         * Adaptive audio itag preference order matching Wi-Fi vs Cellular (4G/5G Metered) quality tier:
+         * - Ultra: 256kbps Premium (774/141) -> 160k Opus (251) -> 128k AAC (140)
+         * - High: 160k Opus (251) -> 128k AAC (140) -> 70k Opus (250)
+         * - Medium: 128k AAC (140) -> 70k Opus (250) -> 160k Opus (251) -> 48k AAC (139)
+         * - DataSaver: 48-64k Opus (249) -> 48k AAC (139) -> 70k Opus (250) -> 128k AAC (140) -> 251
+         */
+        internal fun itagOrderFor(
+            want: StreamWant,
+            qualityTier: AudioQualityTier,
+            includePremium: Boolean,
+        ): List<Int> {
+            return when (want) {
+                StreamWant.Aac -> when (qualityTier) {
+                    AudioQualityTier.DataSaver -> listOf(139, 140)
+                    AudioQualityTier.Medium, AudioQualityTier.High -> listOf(140, 139)
+                    AudioQualityTier.Ultra -> if (includePremium) listOf(141, 140, 139) else listOf(140, 139)
+                }
+                StreamWant.Opus -> when (qualityTier) {
+                    AudioQualityTier.DataSaver -> listOf(249, 250, 139, 140, 251)
+                    AudioQualityTier.Medium -> listOf(250, 251, 140, 139)
+                    AudioQualityTier.High -> listOf(251, 250, 140, 139)
+                    AudioQualityTier.Ultra -> if (includePremium) listOf(774, 251, 141, 140, 139) else listOf(251, 140, 139)
+                }
+                StreamWant.Play -> when (qualityTier) {
+                    AudioQualityTier.DataSaver -> listOf(249, 139, 250, 140, 251)
+                    AudioQualityTier.Medium -> listOf(140, 250, 251, 139)
+                    AudioQualityTier.High -> listOf(251, 140, 250, 139)
+                    AudioQualityTier.Ultra -> if (includePremium) listOf(774, 141, 251, 140, 139) else listOf(251, 140, 139)
+                }
+            }
+        }
 
         private val ORIGINAL_XTAGS_MARKER = byteArrayOf(
             0x05, 'a'.code.toByte(), 'c'.code.toByte(), 'o'.code.toByte(), 'n'.code.toByte(), 't'.code.toByte(),

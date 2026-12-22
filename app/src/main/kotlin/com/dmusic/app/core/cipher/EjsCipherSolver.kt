@@ -103,16 +103,18 @@ class EjsCipherSolver(
         if (!JavaScriptSandbox.isSupported()) {
             error("AndroidX JavaScriptSandbox is not supported on this device")
         }
-        if (n == null && sig == null) {
-            ensureLoaded(player.id)
+        try {
+            if (n == null && sig == null) {
+                ensureLoaded(player.id)
+                return@withLock null to null
+            }
+            val iso = ensureLoaded(player.id)
+            val nOut = n?.let { evalSolverFn(iso, "n", it) }
+            val sigOut = sig?.let { evalSolverFn(iso, "sig", it) }
+            nOut to sigOut
+        } finally {
             scheduleIdleClose()
-            return@withLock null to null
         }
-        val iso = ensureLoaded(player.id)
-        val nOut = n?.let { evalSolverFn(iso, "n", it) }
-        val sigOut = sig?.let { evalSolverFn(iso, "sig", it) }
-        scheduleIdleClose()
-        nOut to sigOut
     }
 
     private suspend fun evalSolverFn(iso: JavaScriptIsolate, fn: String, value: String): String {
@@ -128,12 +130,18 @@ class EjsCipherSolver(
         closeIsolateLocked()
         val sb = sandbox ?: JavaScriptSandbox.createConnectedInstanceAsync(context).await().also { sandbox = it }
         val iso = sb.createIsolate()
-        val pre = withContext(Dispatchers.IO) { File(dir, "$playerId.js").readText() }
-        val wrapper = "var _r = {n: null, sig: null};\n(function(_result) {\n$pre\n})(_r);\n'ok';"
-        iso.evaluateJavaScriptAsync(wrapper).await()
-        isolate = iso
-        loadedPlayerId = playerId
-        return iso
+        try {
+            val pre = withContext(Dispatchers.IO) { File(dir, "$playerId.js").readText() }
+            val wrapper = "var _r = {n: null, sig: null};\n(function(_result) {\n$pre\n})(_r);\n'ok';"
+            iso.evaluateJavaScriptAsync(wrapper).await()
+            isolate = iso
+            loadedPlayerId = playerId
+            return iso
+        } catch (t: Throwable) {
+            runCatching { iso.close() }
+            closeIsolateLocked()
+            throw t
+        }
     }
 
     private suspend fun preprocessBaseJs(baseJs: String): String = jsMutex.withLock {

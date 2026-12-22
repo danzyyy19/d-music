@@ -28,10 +28,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowCircleDown
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -40,6 +44,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
@@ -47,12 +52,15 @@ import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.dmusic.app.feature.settings.DMusicPrimaryButton
@@ -98,6 +106,7 @@ import com.dmusic.app.LibraryUiState
 import com.dmusic.app.SearchUiState
 import com.dmusic.app.core.database.DownloadedTrack
 import com.dmusic.app.core.database.ListeningStats
+import com.dmusic.app.core.database.LocalPlaylistRecord
 import com.dmusic.app.core.database.MonthlyCapsuleData
 import com.dmusic.app.core.database.OfflinePlaylistRecord
 import com.dmusic.app.core.database.SearchHistoryEntry
@@ -107,6 +116,7 @@ import com.dmusic.app.core.designsystem.AppLocalization
 import com.dmusic.app.core.designsystem.HomeHeroBanner
 import com.dmusic.app.core.designsystem.LocalAppVisuals
 import com.dmusic.app.core.designsystem.LocalAppStrings
+import com.dmusic.app.core.downloads.DownloadStatus
 import com.dmusic.app.core.downloads.DownloadTaskState
 import com.dmusic.app.core.model.Card
 import com.dmusic.app.core.model.CollectionDetail
@@ -1170,6 +1180,7 @@ fun LibraryScreen(
     session: GoogleSession?,
     downloads: List<DownloadedTrack>,
     offlinePlaylists: List<OfflinePlaylistRecord> = emptyList(),
+    localPlaylists: List<LocalPlaylistRecord> = emptyList(),
     activeDownloads: Map<String, DownloadTaskState>,
     syncingOfflineLyrics: Boolean,
     stats: ListeningStats,
@@ -1183,8 +1194,17 @@ fun LibraryScreen(
     onOpenLocalFolderPicker: () -> Unit = {},
     onOpenAllOfflinePlaylist: () -> Unit = {},
     onOpenOfflinePlaylist: (OfflinePlaylistRecord) -> Unit = {},
+    onOpenLocalPlaylist: (LocalPlaylistRecord) -> Unit = {},
+    onCreateLocalPlaylist: (String) -> Unit = {},
+    onImportLocalPlaylist: () -> Unit = {},
     onOpenMonthlyCapsule: (Int) -> Unit = {},
     onSyncOfflineLyrics: (String?) -> Unit,
+    onPauseDownload: (String) -> Unit = {},
+    onResumeDownload: (String, Boolean) -> Unit = { _, _ -> },
+    onRetryDownload: (String) -> Unit = {},
+    onCancelDownload: (String) -> Unit = {},
+    onPauseAllDownloads: () -> Unit = {},
+    onResumeAllDownloads: (Boolean) -> Unit = {},
     onDismissDownloadTask: (String) -> Unit,
     onDeleteAllDownloads: () -> Unit,
     onOpenSignIn: () -> Unit,
@@ -1203,6 +1223,7 @@ fun LibraryScreen(
     var offlineSort by remember { mutableStateOf(OfflineSort.Recent) }
     var confirmDeleteAll by remember { mutableStateOf(false) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
+    var showCreateLocalPlaylist by remember { mutableStateOf(false) }
 
     val glassSurface = if (visuals.isLight) visuals.surface.copy(alpha = 0.80f) else Color.White.copy(alpha = 0.06f)
     val glassBorder = if (visuals.isLight) visuals.text.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.11f)
@@ -1210,7 +1231,7 @@ fun LibraryScreen(
 
     val totalMb = remember(downloads) { downloads.sumOf { it.sizeBytes } / (1024f * 1024f) }
     val withLyricsCount = remember(downloads) {
-        downloads.count { it.lyricsPath?.let { p -> File(p).exists() } == true }
+        downloads.count { !it.lyricsPath.isNullOrBlank() }
     }
     val visibleDownloads = remember(downloads, offlineQuery, offlineSort) {
         val q = offlineQuery.trim().lowercase()
@@ -1246,10 +1267,13 @@ fun LibraryScreen(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    IconButton(onClick = { showCreatePlaylist = true }) {
+                        Icon(Icons.Rounded.Add, "Buat Playlist", tint = visuals.accent)
+                    }
+                    IconButton(onClick = onImportLocalPlaylist) {
+                        Icon(Icons.Rounded.FileUpload, "Impor Playlist", tint = visuals.textDim)
+                    }
                     if (session != null && !offlineMode) {
-                        IconButton(onClick = { showCreatePlaylist = true }) {
-                            Icon(Icons.Rounded.Add, "Buat Playlist", tint = visuals.accent)
-                        }
                         IconButton(onClick = onRefresh) {
                             Icon(Icons.Rounded.Refresh, "Muat Ulang", tint = visuals.textDim)
                         }
@@ -1317,8 +1341,8 @@ fun LibraryScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                            Text("Putar Offline", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Rounded.PlayArrow, null, tint = visuals.onAccent, modifier = Modifier.size(16.dp))
+                            Text("Putar Offline", color = visuals.onAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Row(
                             modifier = Modifier
@@ -1375,9 +1399,14 @@ fun LibraryScreen(
             }
         }
 
-        // Active Download Tasks Queue
+        // Interactive Download Queue Manager (Pause / Resume / Wi-Fi Wait / Retry / Cancel per track!)
         if (activeDownloads.isNotEmpty()) {
             item(key = "active_downloads") {
+                val tasks = activeDownloads.values.toList()
+                val hasRunning = tasks.any { it.status == DownloadStatus.Downloading || it.status == DownloadStatus.Queued }
+                val hasPausedOrWaiting = tasks.any {
+                    it.status == DownloadStatus.Paused || it.status == DownloadStatus.WaitingWifi || it.status == DownloadStatus.Failed
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1388,37 +1417,254 @@ fun LibraryScreen(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Sedang mengunduh (${activeDownloads.size})", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    activeDownloads.values.forEach { task ->
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(task.title, color = visuals.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                if (task.failed) {
-                                    TextButton(onClick = { onDismissDownloadTask(task.videoId) }) {
-                                        Text("Tutup", color = visuals.danger, fontSize = 11.sp)
-                                    }
-                                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Antrean unduhan (${tasks.size})",
+                            color = visuals.text,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (tasks.size > 1) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (hasRunning) {
                                     Text(
-                                        "${(task.progress * 100).toInt()}%",
+                                        "Jeda semua",
+                                        color = visuals.textDim,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable(onClick = onPauseAllDownloads)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                if (hasPausedOrWaiting) {
+                                    Text(
+                                        "Lanjut semua",
                                         color = visuals.accent,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        style = TextStyle(fontFeatureSettings = "tnum"),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { onResumeAllDownloads(false) }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
                                     )
                                 }
                             }
-                            if (task.failed) {
-                                Text(task.error ?: "Unduhan gagal", color = visuals.danger, fontSize = 11.sp)
-                            } else {
+                        }
+                    }
+
+                    tasks.forEach { task ->
+                        val statusLabel = when (task.status) {
+                            DownloadStatus.Queued -> "Dalam antrean"
+                            DownloadStatus.Downloading -> "Mengunduh ${(task.progress * 100).toInt()}%"
+                            DownloadStatus.Paused -> "Dijeda · ${(task.progress * 100).toInt()}%"
+                            DownloadStatus.WaitingWifi -> "Menunggu Wi-Fi"
+                            DownloadStatus.Failed -> task.error ?: "Unduhan gagal"
+                        }
+                        val statusColor = when (task.status) {
+                            DownloadStatus.Downloading -> visuals.accent
+                            DownloadStatus.WaitingWifi -> Color(0xFFFFB74D)
+                            DownloadStatus.Failed -> visuals.danger
+                            else -> visuals.textDim
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(
+                                        task.title,
+                                        color = visuals.text,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        statusLabel,
+                                        color = statusColor,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = TextStyle(fontFeatureSettings = "tnum"),
+                                    )
+                                }
+                                when (task.status) {
+                                    DownloadStatus.Downloading, DownloadStatus.Queued -> {
+                                        IconButton(onClick = { onPauseDownload(task.videoId) }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Rounded.Pause, "Jeda", tint = visuals.text, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    DownloadStatus.Paused -> {
+                                        IconButton(onClick = { onResumeDownload(task.videoId, false) }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Rounded.PlayArrow, "Lanjutkan", tint = visuals.accent, modifier = Modifier.size(19.dp))
+                                        }
+                                    }
+                                    DownloadStatus.WaitingWifi -> {
+                                        IconButton(onClick = { onResumeDownload(task.videoId, true) }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Rounded.Wifi, "Unduh sekarang pakai data", tint = visuals.accent, modifier = Modifier.size(17.dp))
+                                        }
+                                    }
+                                    DownloadStatus.Failed -> {
+                                        IconButton(onClick = { onRetryDownload(task.videoId) }, modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Rounded.Refresh, "Coba lagi", tint = visuals.accent, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        onCancelDownload(task.videoId)
+                                        onDismissDownloadTask(task.videoId)
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Close, "Batalkan", tint = visuals.textDim, modifier = Modifier.size(17.dp))
+                                }
+                            }
+                            if (task.status != DownloadStatus.Failed) {
                                 LinearProgressIndicator(
-                                    progress = { task.progress },
+                                    progress = { task.progress.coerceIn(0f, 1f) },
                                     modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape),
-                                    color = visuals.accent,
+                                    color = if (task.status == DownloadStatus.Paused || task.status == DownloadStatus.WaitingWifi) {
+                                        visuals.textDim.copy(alpha = 0.55f)
+                                    } else {
+                                        visuals.accent
+                                    },
                                     trackColor = visuals.text.copy(alpha = 0.12f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Local Offline Playlists Section (100% offline — works without Google Sign-In!)
+        item(key = "local_playlists_section") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Playlist Lokal Offline",
+                        color = visuals.text,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Impor",
+                            color = visuals.textDim,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onImportLocalPlaylist)
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                        )
+                        Text(
+                            text = "+ Buat",
+                            color = visuals.accent,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showCreateLocalPlaylist = true }
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                if (localPlaylists.isEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(glassSurface)
+                            .border(0.8.dp, glassBorder, RoundedCornerShape(14.dp))
+                            .clickable { showCreateLocalPlaylist = true }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(visuals.accent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = visuals.accent, modifier = Modifier.size(22.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Buat playlist lokal tanpa login", color = visuals.text, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                            Text("Atur urutan lagu, simpan antrean, atau ekspor ke .m3u8 / .json", color = visuals.textDim, fontSize = 11.5.sp)
+                        }
+                        Icon(Icons.Rounded.Add, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
+                    }
+                } else {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(localPlaylists, key = { "locpl_${it.id}" }) { rec ->
+                            Column(
+                                modifier = Modifier
+                                    .width(142.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onOpenLocalPlaylist(rec) },
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(142.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(visuals.accent.copy(alpha = 0.30f), visuals.surfaceElevated)
+                                            )
+                                        )
+                                        .border(0.8.dp, glassBorder, RoundedCornerShape(14.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    val thumb = rec.thumbUrl
+                                    if (!thumb.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = thumb,
+                                            contentDescription = rec.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = visuals.accent, modifier = Modifier.size(36.dp))
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(8.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color.Black.copy(alpha = 0.65f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    ) {
+                                        Text("LOKAL", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Spacer(Modifier.height(7.dp))
+                                Text(rec.title, color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${rec.tracks.size} lagu",
+                                    color = visuals.textDim,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -1841,10 +2087,19 @@ fun LibraryScreen(
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
+        } else if (visibleDownloads.isEmpty()) {
+            item(key = "downloads_filter_empty") {
+                Text(
+                    "Tidak ada lagu offline yang cocok dengan \"$offlineQuery\".",
+                    color = visuals.textDim,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
         } else {
             itemsIndexed(visibleDownloads, key = { idx, it -> "dl_${idx}_${it.track.id}" }) { _, item ->
                 val allOffline = visibleDownloads.map { it.track }
-                val hasOfflineLyrics = item.lyricsPath?.let { File(it).exists() } == true
+                val hasOfflineLyrics = !item.lyricsPath.isNullOrBlank()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1856,7 +2111,7 @@ fun LibraryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AsyncImage(
-                        model = item.thumbPath?.takeIf { File(it).exists() } ?: item.track.bestThumbUrl(160),
+                        model = item.thumbPath?.takeIf { it.isNotBlank() } ?: item.track.bestThumbUrl(160),
                         contentDescription = item.track.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
@@ -2140,6 +2395,14 @@ fun LibraryScreen(
         }
     }
 
+    if (showCreateLocalPlaylist) {
+        CreateOrEditPlaylistDialog(
+            isEdit = false,
+            onConfirm = { title, _ -> onCreateLocalPlaylist(title) },
+            onDismiss = { showCreateLocalPlaylist = false },
+        )
+    }
+
     if (showCreatePlaylist) {
         CreateOrEditPlaylistDialog(
             isEdit = false,
@@ -2180,6 +2443,8 @@ fun DetailScreen(
     onEditPlaylist: ((playlistId: String, title: String, description: String) -> Unit)? = null,
     onDeletePlaylist: ((playlistId: String) -> Unit)? = null,
     onRemoveFromPlaylist: ((playlistId: String, track: Track) -> Unit)? = null,
+    onMoveLocalPlaylistTrack: ((playlistId: String, fromIndex: Int, toIndex: Int) -> Unit)? = null,
+    onExportLocalPlaylist: ((playlistId: String, title: String, asM3u8: Boolean) -> Unit)? = null,
     onToggleAutoSyncPlaylist: ((com.dmusic.app.core.model.CollectionDetail) -> Unit)? = null,
 ) {
     val visuals = LocalAppVisuals.current
@@ -2187,6 +2452,8 @@ fun DetailScreen(
     var filterQuery by remember(uiState.target) { mutableStateOf("") }
     var showEditPlaylist by remember { mutableStateOf(false) }
     var confirmDeletePlaylist by remember { mutableStateOf(false) }
+    var reorderLocalMode by remember(uiState.target) { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -2213,6 +2480,24 @@ fun DetailScreen(
                 )
                 val col = uiState.collection
                 if (col != null && !col.isAlbum && col.isEditable) {
+                    val isLocalPl = col.id.startsWith("local:")
+                    if (isLocalPl && col.tracks.size > 1 && onMoveLocalPlaylistTrack != null) {
+                        IconButton(onClick = {
+                            reorderLocalMode = !reorderLocalMode
+                            if (reorderLocalMode) filterQuery = ""
+                        }) {
+                            Icon(
+                                if (reorderLocalMode) Icons.Rounded.Check else Icons.Rounded.SwapVert,
+                                "Atur urutan",
+                                tint = if (reorderLocalMode) visuals.accent else visuals.textDim,
+                            )
+                        }
+                    }
+                    if (isLocalPl && onExportLocalPlaylist != null) {
+                        IconButton(onClick = { showExportDialog = true }) {
+                            Icon(Icons.Rounded.FileUpload, "Ekspor playlist", tint = visuals.textDim)
+                        }
+                    }
                     IconButton(onClick = { showEditPlaylist = true }) {
                         Icon(Icons.Rounded.Edit, "Ubah Playlist", tint = visuals.textDim)
                     }
@@ -2296,8 +2581,8 @@ fun DetailScreen(
                         }
                     }
 
-                    // Auto-sync offline playlist toggle
-                    if (!col.isAlbum && !col.id.startsWith("offline:") && onToggleAutoSyncPlaylist != null) {
+                    // Auto-sync offline playlist toggle (only for online YouTube Music playlists)
+                    if (!col.isAlbum && !col.id.startsWith("offline:") && !col.id.startsWith("local:") && onToggleAutoSyncPlaylist != null) {
                         Spacer(Modifier.height(8.dp))
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -2347,21 +2632,61 @@ fun DetailScreen(
             }
 
             itemsIndexed(visibleTracks, key = { idx, t -> "col_${idx}_${t.id}" }) { idx, track ->
-                TrackRowItem(
-                    track = track,
-                    isPlaying = track.id == currentTrackId,
-                    indexNumber = idx + 1,
-                    onClick = { onPlayTracks(visibleTracks, idx) },
-                    onPlayNext = { onPlayNext(track) },
-                    onAddToQueue = { onAddToQueue(track) },
-                    onDownload = { onDownloadTrack(track) },
-                    onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } },
-                    onOpenArtist = onOpenArtistForTrack?.let { cb -> { cb(track) } },
-                    onRemoveFromPlaylist = if (!col.isAlbum && col.isEditable && onRemoveFromPlaylist != null) {
-                        { onRemoveFromPlaylist(col.id, track) }
-                    } else null,
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                )
+                val isLocalReorder = reorderLocalMode && col.id.startsWith("local:") && onMoveLocalPlaylistTrack != null
+                if (isLocalReorder) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(visuals.text.copy(alpha = 0.05f))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "${idx + 1}",
+                            color = visuals.textDim,
+                            fontSize = 12.sp,
+                            modifier = Modifier.width(22.dp),
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(track.title, color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(track.artistLine, color = visuals.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(
+                            onClick = { if (idx > 0) onMoveLocalPlaylistTrack(col.id, idx, idx - 1) },
+                            enabled = idx > 0,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(Icons.Rounded.ArrowUpward, "Pindah ke atas", tint = if (idx > 0) visuals.text else visuals.textFaint, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = { if (idx < visibleTracks.lastIndex) onMoveLocalPlaylistTrack(col.id, idx, idx + 1) },
+                            enabled = idx < visibleTracks.lastIndex,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(Icons.Rounded.ArrowDownward, "Pindah ke bawah", tint = if (idx < visibleTracks.lastIndex) visuals.text else visuals.textFaint, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                } else {
+                    TrackRowItem(
+                        track = track,
+                        isPlaying = track.id == currentTrackId,
+                        indexNumber = idx + 1,
+                        onClick = { onPlayTracks(visibleTracks, idx) },
+                        onPlayNext = { onPlayNext(track) },
+                        onAddToQueue = { onAddToQueue(track) },
+                        onDownload = { onDownloadTrack(track) },
+                        onAddToPlaylist = onAddToPlaylist?.let { cb -> { cb(track) } },
+                        onOpenArtist = onOpenArtistForTrack?.let { cb -> { cb(track) } },
+                        onRemoveFromPlaylist = if (!col.isAlbum && col.isEditable && onRemoveFromPlaylist != null) {
+                            { onRemoveFromPlaylist(col.id, track) }
+                        } else null,
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                    )
+                }
             }
         }
 
@@ -2465,9 +2790,14 @@ fun DetailScreen(
     }
 
     if (confirmDeletePlaylist && col != null && onDeletePlaylist != null) {
+        val isLocalPl = col.id.startsWith("local:")
         ConfirmActionDialog(
             title = "Hapus Playlist \"${col.title}\"?",
-            message = "Playlist ini akan dihapus dari akun YouTube Music Anda.",
+            message = if (isLocalPl) {
+                "Playlist lokal ini akan dihapus dari perangkat Anda. Lagu unduhan offline tidak ikut terhapus."
+            } else {
+                "Playlist ini akan dihapus dari akun YouTube Music Anda."
+            },
             confirmLabel = "Hapus",
             destructive = true,
             onConfirm = {
@@ -2476,6 +2806,58 @@ fun DetailScreen(
             },
             onDismiss = { confirmDeletePlaylist = false },
         )
+    }
+
+    if (showExportDialog && col != null && onExportLocalPlaylist != null) {
+        Dialog(
+            onDismissRequest = { showExportDialog = false },
+            properties = DialogProperties(dismissOnClickOutside = false),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = visuals.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(22.dp)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Ekspor Playlist Lokal", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        IconButton(onClick = { showExportDialog = false }, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Text(
+                        "Pilih format ekspor untuk \"${col.title}\" (${col.tracks.size} lagu):",
+                        color = visuals.textDim,
+                        fontSize = 13.sp,
+                    )
+                    DMusicPrimaryButton(
+                        text = "Ekspor .m3u8 (Universal · VLC / Poweramp)",
+                        onClick = {
+                            showExportDialog = false
+                            onExportLocalPlaylist(col.id, col.title, true)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    DMusicSecondaryButton(
+                        text = "Ekspor .json (Penuh · D'Music)",
+                        onClick = {
+                            showExportDialog = false
+                            onExportLocalPlaylist(col.id, col.title, false)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
     }
 }
 
