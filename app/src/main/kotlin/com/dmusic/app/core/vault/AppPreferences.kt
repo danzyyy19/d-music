@@ -13,25 +13,44 @@ import kotlinx.coroutines.flow.map
 private val Context.danzyDataStore by preferencesDataStore(name = "danzy_settings")
 
 enum class LyricDisplayMode(val label: String, val subtitle: String) {
-    KaraokeWave("Karaoke Wave", "Word-by-word sweep with float & glow"),
-    AppleFocus("Apple Focus", "Bold active line with soft depth blur"),
-    ClassicLine("Classic Line", "Clean line-by-line highlight"),
-    MinimalCenter("Minimal Center", "Centered lyrics with subtle fade"),
+    KaraokeWave("Karaoke Wave", "Sorotan kata demi kata halus & mengambang"),
+    AppleFocus("Apple Focus", "Baris aktif tebal dengan blur kedalaman lembut"),
+    ClassicLine("Baris Klasik", "Sorotan bersih baris demi baris"),
+    MinimalCenter("Minimal Tengah", "Lirik rata tengah dengan pudar halus"),
 }
 
 enum class ThemeAppearanceMode(val label: String) {
-    System("Follow System"),
-    Dark("Dark"),
-    Light("Light"),
-    SongDynamic("Match Song"),
+    System("Ikuti Sistem"),
+    Dark("Gelap"),
+    Light("Terang"),
+    SongDynamic("Ikuti Lagu"),
 }
 
 enum class AppLanguage(val code: String, val label: String, val gl: String) {
     Indonesia("id", "Bahasa Indonesia", "ID"),
     English("en", "English", "US"),
+    Malay("ms", "Bahasa Melayu", "MY"),
     Japanese("ja", "日本語", "JP"),
     Korean("ko", "한국어", "KR"),
     Spanish("es", "Español", "ES"),
+}
+
+enum class LockscreenStyle(val label: String, val subtitle: String) {
+    BlurCover("Blur Sampul", "Latar belakang warna sampul blur atmosferik"),
+    FullPoster("Poster Penuh", "Foto sampul layar penuh dengan gradasi elegan"),
+    MinimalDark("Gelap Minimal", "Hitam pekat hemat baterai AMOLED"),
+}
+
+enum class LockscreenClockStyle(val label: String) {
+    LargeCenter("Jam Besar"),
+    CompactTop("Jam Ringkas"),
+    Hidden("Sembunyikan"),
+}
+
+enum class LockscreenLyricMode(val label: String) {
+    Off("Mati"),
+    SingleLine("1 Baris Aktif"),
+    MultiLine("3 Baris Karaoke"),
 }
 
 enum class LogoStyle(val label: String) {
@@ -168,6 +187,18 @@ data class UserSettings(
     val karaokeRomanization: Boolean = true,
     val showTranslation: Boolean = false,
     val translationTargetLang: String = "id",
+    // Inline 1-line mini lyrics directly under album art on Player screen
+    val showMiniLyricsOnPlayer: Boolean = false,
+    val miniLyricsShowOriginal: Boolean = true,
+    val miniLyricsShowRomanization: Boolean = false,
+    val miniLyricsShowTranslation: Boolean = true,
+    // Customizable Lockscreen Player
+    val lockscreenEnabled: Boolean = false,
+    val lockscreenStyle: LockscreenStyle = LockscreenStyle.BlurCover,
+    val lockscreenClockStyle: LockscreenClockStyle = LockscreenClockStyle.LargeCenter,
+    val lockscreenLyricMode: LockscreenLyricMode = LockscreenLyricMode.SingleLine,
+    val lockscreenShowRomanization: Boolean = false,
+    val lockscreenShowTranslation: Boolean = true,
     // Playback & DSP
     val highQualityPremium: Boolean = true,
     val volumeNormalization: Boolean = true,
@@ -245,6 +276,16 @@ class AppPreferences(private val context: Context) {
         val KARAOKE_ROMAN = booleanPreferencesKey("karaoke_roman")
         val SHOW_TRANS = booleanPreferencesKey("show_trans")
         val TRANS_LANG = stringPreferencesKey("trans_lang")
+        val SHOW_MINI_LYRICS = booleanPreferencesKey("show_mini_lyrics_player")
+        val MINI_LYRICS_ORIG = booleanPreferencesKey("mini_lyrics_orig")
+        val MINI_LYRICS_ROMAN = booleanPreferencesKey("mini_lyrics_roman")
+        val MINI_LYRICS_TRANS = booleanPreferencesKey("mini_lyrics_trans")
+        val LOCKSCREEN_ENABLED = booleanPreferencesKey("lockscreen_enabled")
+        val LOCKSCREEN_STYLE = stringPreferencesKey("lockscreen_style")
+        val LOCKSCREEN_CLOCK = stringPreferencesKey("lockscreen_clock")
+        val LOCKSCREEN_LYRIC_MODE = stringPreferencesKey("lockscreen_lyric_mode")
+        val LOCKSCREEN_ROMAN = booleanPreferencesKey("lockscreen_roman")
+        val LOCKSCREEN_TRANS = booleanPreferencesKey("lockscreen_trans")
         val HQ_PREMIUM = booleanPreferencesKey("hq_premium")
         val NORMALIZATION = booleanPreferencesKey("normalization")
         val SKIP_SILENCE = booleanPreferencesKey("skip_silence")
@@ -328,6 +369,19 @@ class AppPreferences(private val context: Context) {
             karaokeRomanization = p[Keys.KARAOKE_ROMAN] ?: true,
             showTranslation = p[Keys.SHOW_TRANS] ?: false,
             translationTargetLang = p[Keys.TRANS_LANG] ?: "id",
+            showMiniLyricsOnPlayer = p[Keys.SHOW_MINI_LYRICS] ?: false,
+            miniLyricsShowOriginal = p[Keys.MINI_LYRICS_ORIG] ?: true,
+            miniLyricsShowRomanization = p[Keys.MINI_LYRICS_ROMAN] ?: false,
+            miniLyricsShowTranslation = p[Keys.MINI_LYRICS_TRANS] ?: true,
+            lockscreenEnabled = p[Keys.LOCKSCREEN_ENABLED] ?: false,
+            lockscreenStyle = LockscreenStyle.entries.firstOrNull { it.name == p[Keys.LOCKSCREEN_STYLE] }
+                ?: LockscreenStyle.BlurCover,
+            lockscreenClockStyle = LockscreenClockStyle.entries.firstOrNull { it.name == p[Keys.LOCKSCREEN_CLOCK] }
+                ?: LockscreenClockStyle.LargeCenter,
+            lockscreenLyricMode = LockscreenLyricMode.entries.firstOrNull { it.name == p[Keys.LOCKSCREEN_LYRIC_MODE] }
+                ?: LockscreenLyricMode.SingleLine,
+            lockscreenShowRomanization = p[Keys.LOCKSCREEN_ROMAN] ?: false,
+            lockscreenShowTranslation = p[Keys.LOCKSCREEN_TRANS] ?: true,
             highQualityPremium = p[Keys.HQ_PREMIUM] ?: true,
             volumeNormalization = p[Keys.NORMALIZATION] ?: true,
             skipSilence = p[Keys.SKIP_SILENCE] ?: false,
@@ -410,6 +464,20 @@ class AppPreferences(private val context: Context) {
     suspend fun setKaraokeRomanization(on: Boolean) = context.danzyDataStore.edit { it[Keys.KARAOKE_ROMAN] = on }
     suspend fun setShowTranslation(on: Boolean) = context.danzyDataStore.edit { it[Keys.SHOW_TRANS] = on }
     suspend fun setTranslationLang(lang: String) = context.danzyDataStore.edit { it[Keys.TRANS_LANG] = lang }
+    suspend fun setShowMiniLyricsOnPlayer(on: Boolean) = context.danzyDataStore.edit { it[Keys.SHOW_MINI_LYRICS] = on }
+    suspend fun setMiniLyricsOptions(showOriginal: Boolean, showRoman: Boolean, showTrans: Boolean) = context.danzyDataStore.edit {
+        it[Keys.MINI_LYRICS_ORIG] = showOriginal
+        it[Keys.MINI_LYRICS_ROMAN] = showRoman
+        it[Keys.MINI_LYRICS_TRANS] = showTrans
+    }
+    suspend fun setLockscreenEnabled(on: Boolean) = context.danzyDataStore.edit { it[Keys.LOCKSCREEN_ENABLED] = on }
+    suspend fun setLockscreenStyle(style: LockscreenStyle) = context.danzyDataStore.edit { it[Keys.LOCKSCREEN_STYLE] = style.name }
+    suspend fun setLockscreenClockStyle(style: LockscreenClockStyle) = context.danzyDataStore.edit { it[Keys.LOCKSCREEN_CLOCK] = style.name }
+    suspend fun setLockscreenLyricMode(mode: LockscreenLyricMode) = context.danzyDataStore.edit { it[Keys.LOCKSCREEN_LYRIC_MODE] = mode.name }
+    suspend fun setLockscreenLyricExtras(showRoman: Boolean, showTrans: Boolean) = context.danzyDataStore.edit {
+        it[Keys.LOCKSCREEN_ROMAN] = showRoman
+        it[Keys.LOCKSCREEN_TRANS] = showTrans
+    }
     suspend fun setHighQualityPremium(on: Boolean) = context.danzyDataStore.edit { it[Keys.HQ_PREMIUM] = on }
     suspend fun setVolumeNormalization(on: Boolean) = context.danzyDataStore.edit { it[Keys.NORMALIZATION] = on }
     suspend fun setSkipSilence(on: Boolean) = context.danzyDataStore.edit { it[Keys.SKIP_SILENCE] = on }

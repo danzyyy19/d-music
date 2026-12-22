@@ -1070,12 +1070,39 @@ class MusicAppTest {
         assertEquals("2026-10", capsules[1].yearMonthKey)
         assertEquals("Pagi Produktif", capsules[1].peakVibeLabel)
 
-        // Time-of-day greetings
-        assertEquals("Selamat pagi", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(7, com.dmusic.app.core.vault.AppLanguage.Indonesia))
-        assertEquals("Selamat siang", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(12, com.dmusic.app.core.vault.AppLanguage.Indonesia))
-        assertEquals("Selamat sore", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(16, com.dmusic.app.core.vault.AppLanguage.Indonesia))
-        assertEquals("Selamat malam", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(21, com.dmusic.app.core.vault.AppLanguage.Indonesia))
+        // Time-of-day greetings (Indonesia: 04–10 pagi, 11–14 siang, 15–17 sore, 18–03 malam!)
+        assertEquals("Selamat pagi", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(10, com.dmusic.app.core.vault.AppLanguage.Indonesia))
+        assertEquals("Selamat siang", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(11, com.dmusic.app.core.vault.AppLanguage.Indonesia))
+        assertEquals("Selamat sore", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(15, com.dmusic.app.core.vault.AppLanguage.Indonesia))
+        assertEquals("Selamat malam", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(18, com.dmusic.app.core.vault.AppLanguage.Indonesia))
+        assertEquals("Selamat tengah hari", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(12, com.dmusic.app.core.vault.AppLanguage.Malay))
         assertEquals("Good morning", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(8, com.dmusic.app.core.vault.AppLanguage.English))
+
+        // Jam Host State payload MUST satisfy ytm-rs server/src/lib.rs::valid_state (including required `"by": {}` & YouTube-only thumbs!)
+        val validTrack = Track(
+            id = "UmBNAt4xMSE",
+            title = "Sesi Potret",
+            artists = listOf(Link("eńau")),
+            thumbs = listOf(
+                Thumb("file:///local/cover.jpg", 300, 300),
+                Thumb("https://lh3.googleusercontent.com/cover=w544-h544", 544, 544),
+            ),
+        )
+        val localOnlyTrack = Track(id = "local_999", title = "Local MP3")
+        val stateJson = JamClient.buildHostStatePayload(
+            queue = listOf(localOnlyTrack, validTrack),
+            index = 1,
+            videoId = validTrack.id,
+            positionMs = 42_500L,
+            playing = true,
+        )
+        assertNotNull(stateJson)
+        assertEquals("\"state\"", stateJson!!["t"].toString())
+        assertEquals("0", stateJson["index"].toString()) // remapped index after filtering local_999!
+        assertNotNull("Relay server requires 'by' JSON object!", stateJson["by"]?.jsonObject)
+        assertTrue(JamClient.isAllowedRelayImageUrl("https://lh3.googleusercontent.com/abc"))
+        assertFalse(JamClient.isAllowedRelayImageUrl("file:///local/a.jpg"))
+        assertFalse(JamClient.isAllowedRelayImageUrl("https://evil.example.com/a.jpg"))
 
         // Offline vs Device-local quality badge
         val offlineStream = com.dmusic.app.core.model.ResolvedStream(

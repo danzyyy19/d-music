@@ -75,29 +75,18 @@ class AppContainer(context: Context) {
         eqProcessor = eqProcessor,
     )
 
-    val jamClient: JamClient = JamClient(backgroundHttpClient) { videoId, posMs, playing ->
-        val cur = playerController.state.value.currentTrack
-        if (cur?.id == videoId) {
-            if (kotlin.math.abs(playerController.positionMs.value - posMs) > 1500L) {
-                playerController.seekTo(posMs)
-            }
-            if (playerController.state.value.isPlaying != playing) {
-                playerController.togglePlayPause()
-            }
-        } else {
-            // Host switched to a new track -> automatically load & sync on Guest!
-            val inQueueIdx = playerController.state.value.queue.indexOfFirst { it.id == videoId }
-            if (inQueueIdx >= 0) {
-                playerController.playQueueIndex(inQueueIdx)
-            } else {
-                playerController.playTrack(
-                    track = Track(id = videoId, title = "Jam Track"),
-                    queue = listOf(Track(id = videoId, title = "Jam Track")),
-                    startIndex = 0,
-                )
-            }
-        }
-    }
+    val jamClient: JamClient = JamClient(
+        http = backgroundHttpClient,
+        onRemoteSync = { sync ->
+            playerController.syncFromJam(sync)
+        },
+        onHostShouldBroadcast = {
+            playerController.forceBroadcastJamState()
+        },
+        onGuestRequestForHost = { req ->
+            playerController.handleJamGuestRequest(req)
+        },
+    )
 
     init {
         proxyController.registerOnChanged {
@@ -111,6 +100,9 @@ class AppContainer(context: Context) {
             },
             onTick = { vid, posMs, playing ->
                 jamClient.sendHostTick(vid, posMs, playing)
+            },
+            onGuestCommand = { kind, posMs, idx ->
+                jamClient.sendGuestCommand(kind = kind, posMs = posMs, index = idx)
             },
         )
     }

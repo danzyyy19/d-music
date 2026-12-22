@@ -3,6 +3,7 @@ package com.dmusic.app
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -66,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -191,9 +194,10 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
         } else null
     }
 
-    var showLaunchSplash by remember { mutableStateOf(true) }
+    val splashShown by vm.splashShown.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableStateOf(RootTab.Home) }
     var nowPlayingOpen by remember { mutableStateOf(false) }
+    var karaokeLaunchToken by remember { mutableStateOf(0) }
     var lyricsOrVideoWakeActive by remember { mutableStateOf(false) }
     var themeGalleryOpen by remember { mutableStateOf(false) }
     var bannerPickerOpen by remember { mutableStateOf(false) }
@@ -395,6 +399,8 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
         }
 
         CompositionLocalProvider(LocalDownloadedIds provides downloadedIds) {
+            val config = LocalConfiguration.current
+            val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE && config.screenWidthDp >= 560
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -415,10 +421,15 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                     modifier = Modifier
                         .fillMaxSize()
                         .statusBarsPadding()
-                        .navigationBarsPadding(),
+                        .navigationBarsPadding()
+                        .then(if (isLandscape) Modifier.displayCutoutPadding() else Modifier),
                 ) {
                     val activeDetail = detailState
-                    val extraMiniPadding = if (playback.currentTrack != null && !nowPlayingOpen) 78.dp else 0.dp
+                    val extraMiniPadding = when {
+                        isLandscape -> 0.dp
+                        playback.currentTrack != null && !nowPlayingOpen -> 78.dp
+                        else -> 0.dp
+                    }
                     Box(modifier = Modifier.fillMaxSize().padding(bottom = extraMiniPadding)) {
                         if (activeDetail != null) {
                             DetailScreen(
@@ -663,6 +674,28 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                                         onSetNotifActionLeft = vm::setNotifActionLeft,
                                         onSetNotifActionRight = vm::setNotifActionRight,
                                         onSetNotifSubtitleMode = vm::setNotifSubtitleMode,
+                                        onSetShowMiniLyricsOnPlayer = vm::setShowMiniLyricsOnPlayer,
+                                        onSetMiniLyricsOptions = vm::setMiniLyricsOptions,
+                                        onSetLockscreenEnabled = vm::setLockscreenEnabled,
+                                        onSetLockscreenStyle = vm::setLockscreenStyle,
+                                        onSetLockscreenClockStyle = vm::setLockscreenClockStyle,
+                                        onSetLockscreenLyricMode = vm::setLockscreenLyricMode,
+                                        onSetLockscreenLyricExtras = vm::setLockscreenLyricExtras,
+                                        onPreviewLockscreen = {
+                                            runCatching {
+                                                context.startActivity(LockScreenActivity.createIntent(context, preview = true))
+                                            }
+                                        },
+                                        onStartJamKaraoke = {
+                                            if (!playback.singEnabled) vm.container.playerController.toggleSingMode()
+                                            vm.container.jamClient.setKaraokeMode(true)
+                                            if (playback.currentTrack != null) {
+                                                nowPlayingOpen = true
+                                                karaokeLaunchToken++
+                                            } else {
+                                                vm.showToast("Putar lagu terlebih dahulu untuk memulai Karaoke Bersama")
+                                            }
+                                        },
                                         onSetWidgetStylePreset = vm::setWidgetStylePreset,
                                         onSetWidgetSurfaceMode = vm::setWidgetSurfaceMode,
                                         onSetWidgetCornerStyle = vm::setWidgetCornerStyle,
@@ -685,62 +718,96 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                         }
                     }
 
-                    // Thick translucent glass Mini-Player + Floating Glass Navigation Dock
-                    // Soft bottom atmosphere fade keeps scrolling items from clashing behind the glass dock
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color.Transparent,
-                                        visuals.background.copy(alpha = if (visuals.isLight) 0.88f else 0.84f),
-                                        visuals.background.copy(alpha = if (visuals.isLight) 0.98f else 0.96f),
-                                    )
-                                )
-                            )
-                            .padding(top = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        AnimatedVisibility(
-                            visible = playback.currentTrack != null && !nowPlayingOpen,
-                            enter = slideInVertically(
-                                initialOffsetY = { it / 2 },
-                                animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
-                            ) + fadeIn(tween(180)),
-                            exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(140)),
-                        ) {
-                            FloatingMiniPlayer(
-                                state = playback,
-                                positionMsFlow = vm.playbackPositionMs,
-                                onOpenNowPlaying = { nowPlayingOpen = true },
-                                onTogglePlayPause = vm.container.playerController::togglePlayPause,
-                                onSkipNext = vm.container.playerController::skipNext,
-                                onSkipPrev = vm.container.playerController::skipPrevious,
-                            )
+                    // Adaptive Bottom Bar:
+                    // - Portrait: stacked frosted Mini-Player + Liquid-Glass NavBar
+                    // - Landscape: single unified horizontal strip (Mini-Player left + NavBar right) saving vertical space!
+                    val navItems = remember(strings) {
+                        RootTab.entries.map { tab ->
+                            val label = when (tab) {
+                                RootTab.Home -> strings.home
+                                RootTab.Explore -> strings.explore
+                                RootTab.Search -> strings.search
+                                RootTab.Library -> strings.library
+                                RootTab.Settings -> strings.settings
+                            }
+                            NavBarTabItem(id = tab.name, label = label, icon = tab.icon)
                         }
-
-                        val navItems = remember(strings) {
-                            RootTab.entries.map { tab ->
-                                val label = when (tab) {
-                                    RootTab.Home -> strings.home
-                                    RootTab.Explore -> strings.explore
-                                    RootTab.Search -> strings.search
-                                    RootTab.Library -> strings.library
-                                    RootTab.Settings -> strings.settings
+                    }
+                    val bottomScrim = Brush.verticalGradient(
+                        listOf(
+                            Color.Transparent,
+                            visuals.background.copy(alpha = if (visuals.isLight) 0.88f else 0.84f),
+                            visuals.background.copy(alpha = if (visuals.isLight) 0.98f else 0.96f),
+                        )
+                    )
+                    if (isLandscape) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .background(bottomScrim)
+                                .padding(top = 8.dp, start = 4.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (playback.currentTrack != null && !nowPlayingOpen) {
+                                Box(modifier = Modifier.weight(0.42f)) {
+                                    FloatingMiniPlayer(
+                                        state = playback,
+                                        positionMsFlow = vm.playbackPositionMs,
+                                        onOpenNowPlaying = { nowPlayingOpen = true },
+                                        onTogglePlayPause = vm.container.playerController::togglePlayPause,
+                                        onSkipNext = vm.container.playerController::skipNext,
+                                        onSkipPrev = vm.container.playerController::skipPrevious,
+                                    )
                                 }
-                                NavBarTabItem(id = tab.name, label = label, icon = tab.icon)
+                            }
+                            Box(modifier = Modifier.weight(if (playback.currentTrack != null && !nowPlayingOpen) 0.58f else 1f)) {
+                                DMusicGlassBottomNavBar(
+                                    items = navItems,
+                                    selectedIndex = RootTab.entries.indexOf(selectedTab),
+                                    onSelect = { idx ->
+                                        vm.closeDetail()
+                                        selectedTab = RootTab.entries[idx]
+                                    },
+                                )
                             }
                         }
-                        DMusicGlassBottomNavBar(
-                            items = navItems,
-                            selectedIndex = RootTab.entries.indexOf(selectedTab),
-                            onSelect = { idx ->
-                                vm.closeDetail()
-                                selectedTab = RootTab.entries[idx]
-                            },
-                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .background(bottomScrim)
+                                .padding(top = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            AnimatedVisibility(
+                                visible = playback.currentTrack != null && !nowPlayingOpen,
+                                enter = slideInVertically(
+                                    initialOffsetY = { it / 2 },
+                                    animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
+                                ) + fadeIn(tween(180)),
+                                exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(140)),
+                            ) {
+                                FloatingMiniPlayer(
+                                    state = playback,
+                                    positionMsFlow = vm.playbackPositionMs,
+                                    onOpenNowPlaying = { nowPlayingOpen = true },
+                                    onTogglePlayPause = vm.container.playerController::togglePlayPause,
+                                    onSkipNext = vm.container.playerController::skipNext,
+                                    onSkipPrev = vm.container.playerController::skipPrevious,
+                                )
+                            }
+
+                            DMusicGlassBottomNavBar(
+                                items = navItems,
+                                selectedIndex = RootTab.entries.indexOf(selectedTab),
+                                onSelect = { idx ->
+                                    vm.closeDetail()
+                                    selectedTab = RootTab.entries[idx]
+                                },
+                            )
+                        }
                     }
                 }
 
@@ -857,6 +924,10 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                                 },
                             )
                         },
+                        onToggleMiniLyrics = vm::setShowMiniLyricsOnPlayer,
+                        onSetMiniLyricsOptions = vm::setMiniLyricsOptions,
+                        jamState = jam,
+                        karaokeLaunchToken = karaokeLaunchToken,
                         onKeepScreenActiveChange = { keep -> lyricsOrVideoWakeActive = keep },
                     )
                 }
@@ -953,6 +1024,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                     SongRecognitionDialog(
                         phase = recognizePhase,
                         onStartAgain = vm::startSongRecognition,
+                        onIdentifyLyricsPhrase = vm::identifySongFromLyricsPhrase,
                         onCancel = vm::cancelSongRecognition,
                         onPlayTrack = { track ->
                             vm.resetSongRecognition()
@@ -1084,11 +1156,11 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                     }
                 }
 
-                // Branded animated D'Music launch splash overlay (runs once while Home loads in parallel!)
-                if (showLaunchSplash) {
+                // Branded animated D'Music launch splash overlay (runs ONCE per process, never replays on rotation!)
+                if (!splashShown) {
                     DMusicLaunchSplash(
                         logoStyle = settings.logoStyle,
-                        onFinished = { showLaunchSplash = false },
+                        onFinished = vm::markSplashShown,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

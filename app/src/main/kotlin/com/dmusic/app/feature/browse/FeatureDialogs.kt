@@ -67,22 +67,76 @@ import com.dmusic.app.core.recognize.RecognizePhase
 fun SongRecognitionDialog(
     phase: RecognizePhase,
     onStartAgain: () -> Unit,
+    onIdentifyLyricsPhrase: (String) -> Unit = {},
     onCancel: () -> Unit,
     onPlayTrack: (Track) -> Unit,
     onSearchQuery: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
+    val strings = com.dmusic.app.core.designsystem.LocalAppStrings.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var mode by remember { mutableStateOf(0) } // 0 = Dengar Musik (Shazam), 1 = Senandung & Lirik
+    var lyricDraft by remember { mutableStateOf("") }
+    var voiceStatus by remember { mutableStateOf<String?>(null) }
+
+    val speechLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+    ) { res ->
+        val matches = res.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+        val spoken = matches?.firstOrNull()?.trim().orEmpty()
+        if (spoken.isNotBlank()) {
+            lyricDraft = spoken
+            voiceStatus = null
+            onIdentifyLyricsPhrase(spoken)
+        } else {
+            voiceStatus = "Suara belum tertangkap jelas. Coba nyanyikan atau ucapkan potongan liriknya."
+        }
+    }
+
+    fun launchSingOrHumVoice() {
+        voiceStatus = null
+        val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Nyanyikan atau ucapkan potongan lirik lagu...")
+            putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        }
+        runCatching { speechLauncher.launch(intent) }.onFailure {
+            voiceStatus = "Layanan pengenalan suara Google tidak tersedia di perangkat ini. Ketik potongan lirik di bawah."
+        }
+    }
+
+    fun launchGoogleHumToSearch() {
+        val candidates = listOf(
+            android.content.Intent("com.google.android.googlequicksearchbox.MUSIC_SEARCH").apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            android.content.Intent("android.intent.action.VOICE_COMMAND").apply {
+                setPackage("com.google.android.googlequicksearchbox")
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
+        val launched = candidates.any { intent ->
+            runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+        }
+        if (!launched) {
+            voiceStatus = "Aplikasi Google Hum-to-Search tidak terpasang. Gunakan mode Nyanyi Lirik di atas."
+        }
+    }
+
     Dialog(onDismissRequest = {
         onCancel()
         onDismiss()
     }) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(22.dp),
             color = visuals.surface,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(22.dp)),
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
@@ -96,24 +150,90 @@ fun SongRecognitionDialog(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.Mic, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
-                        Text("Kenali Lagu", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Text(strings.recognizeSongTitle, color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     }
                     IconButton(onClick = { onCancel(); onDismiss() }, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim)
+                        Icon(Icons.Rounded.Close, strings.close, tint = visuals.textDim)
                     }
                 }
 
+                // Mode Switcher: Dengar Musik (Shazam) vs Senandung & Lirik
+                com.dmusic.app.feature.settings.DMusicSegmentedBar(
+                    options = listOf(0, 1),
+                    selected = mode,
+                    labelOf = { if (it == 0) "Dengar Musik" else strings.humOrSingLyrics },
+                    onSelect = { nextMode ->
+                        if (mode != nextMode) {
+                            onCancel()
+                            mode = nextMode
+                            voiceStatus = null
+                        }
+                    },
+                )
+
                 when (phase) {
                     is RecognizePhase.Idle -> {
-                        Text("Ketuk mulai lalu dekatkan mikrofon ke lagu yang sedang diputar.", color = visuals.textDim, fontSize = 13.sp)
-                        Button(
-                            onClick = onStartAgain,
-                            colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Rounded.Mic, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Mulai Mendengarkan", color = Color.White, fontWeight = FontWeight.Medium)
+                        if (mode == 0) {
+                            Text(
+                                "Ketuk mulai lalu dekatkan mikrofon ke musik yang sedang diputar (Shazam akurasi tinggi).",
+                                color = visuals.textDim,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                            )
+                            Button(
+                                onClick = onStartAgain,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.Mic, null, tint = visuals.onAccent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Mulai Mendengarkan", color = visuals.onAccent, fontWeight = FontWeight.SemiBold)
+                            }
+                        } else {
+                            Text(
+                                "Nyanyikan atau ucapkan potongan lirik, atau dengungkan nada lewat Google Hum-to-Search.",
+                                color = visuals.textDim,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                            )
+                            Button(
+                                onClick = ::launchSingOrHumVoice,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.Mic, null, tint = visuals.onAccent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Nyanyi / Ucapkan Lirik", color = visuals.onAccent, fontWeight = FontWeight.SemiBold)
+                            }
+                            OutlinedButton(
+                                onClick = ::launchGoogleHumToSearch,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.GraphicEq, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Dengungkan Nada (Google)", color = visuals.text, fontWeight = FontWeight.Medium)
+                            }
+                            OutlinedTextField(
+                                value = lyricDraft,
+                                onValueChange = { lyricDraft = it },
+                                placeholder = { Text("Atau ketik penggalan lirik...", color = visuals.textFaint, fontSize = 12.sp) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                trailingIcon = {
+                                    if (lyricDraft.trim().length >= 3) {
+                                        IconButton(onClick = { onIdentifyLyricsPhrase(lyricDraft.trim()) }) {
+                                            Icon(Icons.Rounded.Search, "Cari lirik", tint = visuals.accent)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            voiceStatus?.let { msg ->
+                                Text(msg, color = visuals.danger, fontSize = 12.sp, lineHeight = 16.sp)
+                            }
                         }
                     }
                     is RecognizePhase.Listening -> {
@@ -151,7 +271,7 @@ fun SongRecognitionDialog(
                             model = phase.track.bestThumbUrl(300),
                             contentDescription = phase.track.title,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(110.dp).clip(RoundedCornerShape(12.dp)).background(visuals.surfaceElevated),
+                            modifier = Modifier.size(110.dp).clip(RoundedCornerShape(14.dp)).background(visuals.surfaceElevated),
                         )
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(phase.track.title, color = visuals.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -164,24 +284,24 @@ fun SongRecognitionDialog(
                                     onDismiss()
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.PlayArrow, null, tint = visuals.onAccent, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Putar", color = Color.White, fontWeight = FontWeight.Medium)
+                                Text(strings.playAll, color = visuals.onAccent, fontWeight = FontWeight.SemiBold)
                             }
                             OutlinedButton(
                                 onClick = {
                                     onSearchQuery("${phase.heard.title} ${phase.heard.artist}")
                                     onDismiss()
                                 },
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Rounded.Search, null, tint = visuals.text, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Cari", color = visuals.text)
+                                Text(strings.search, color = visuals.text)
                             }
                         }
                     }
@@ -197,27 +317,27 @@ fun SongRecognitionDialog(
                             colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Cari di YouTube Music", color = Color.White)
+                            Text("Cari di YouTube Music", color = visuals.onAccent)
                         }
                     }
                     is RecognizePhase.NoMatch -> {
-                        Text("Lagu tidak dikenali. Coba dekatkan mikrofon atau ulangi.", color = visuals.textDim, fontSize = 13.sp)
+                        Text("Lagu tidak dikenali. Dekatkan mikrofon ke sumber audio atau coba mode Senandung & Lirik.", color = visuals.textDim, fontSize = 13.sp)
                         Button(
-                            onClick = onStartAgain,
+                            onClick = { if (mode == 0) onStartAgain() else launchSingOrHumVoice() },
                             colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Coba Lagi", color = Color.White)
+                            Text(strings.retry, color = visuals.onAccent)
                         }
                     }
                     is RecognizePhase.Failed -> {
-                        Text(phase.message, color = if (visuals.isLight) Color(0xFFB3261E) else Color(0xFFFFB4AB), fontSize = 13.sp)
+                        Text(phase.message, color = visuals.danger, fontSize = 13.sp)
                         Button(
-                            onClick = onStartAgain,
+                            onClick = { if (mode == 0) onStartAgain() else launchSingOrHumVoice() },
                             colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Coba Lagi", color = Color.White)
+                            Text(strings.retry, color = visuals.onAccent)
                         }
                     }
                 }

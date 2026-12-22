@@ -149,9 +149,15 @@ fun HomeScreen(
     val visuals = LocalAppVisuals.current
     val strings = LocalAppStrings.current
     val currentTrackId = currentTrack?.id
-    val greeting = remember(settings.appLanguage, session?.accountName) {
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        val base = AppLocalization.timeGreeting(hour, settings.appLanguage)
+    var currentHour by remember { androidx.compose.runtime.mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        while (true) {
+            currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            kotlinx.coroutines.delay(30_000L)
+        }
+    }
+    val greeting = remember(currentHour, settings.appLanguage, session?.accountName) {
+        val base = AppLocalization.timeGreeting(currentHour, settings.appLanguage)
         val firstName = session?.accountName?.trim()?.substringBefore(' ')?.takeIf { it.isNotBlank() }
         if (firstName != null) "$base, $firstName" else base
     }

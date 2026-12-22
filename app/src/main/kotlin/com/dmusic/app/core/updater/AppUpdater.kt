@@ -639,6 +639,13 @@ class AppUpdater(
         const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
         val BUNDLED_CHANGELOG: String = """
+            v0.5.1 - Landscape Adaptif Tanpa Reload, Perbaikan Total Jam & Shazam, Lirik Mini, Layar Kunci Kustom & Bahasa Lengkap
+            • Memperbaiki bug rotasi Portrait ↔ Landscape yang sebelumnya me-reload aplikasi + menambahkan tata letak Landscape adaptif (Now Playing 2 kolom studio & bilah bawah terpadu Mini-Player + Navbar)
+            • Memperbaiki akar bug Dengarkan Bersama (Jam): menyertakan objek "by" wajib protokol ytm-rs agar room tidak putus saat ganti/putar lagu, sinkronisasi penuh antrean/judul/sampul/milidetik, auto-reconnect, izin kontrol tamu, serta tombol Karaoke Bersama
+            • Memperbaiki bug formula DSP Shazam (ln(max(v, 1/64)) + mikrofon UNPROCESSED + filter anti-aliasing 7-tap + validasi kecocokan YouTube Music) dan menambahkan mode Senandung & Lirik + pintasan Google Hum-to-Search
+            • Fitur baru Lirik Mini (1 baris aktif di bawah sampul album dengan pengaturan Asli / Romanisasi / Terjemahan) dan Pemutar Layar Kunci D'Music yang bisa diaktifkan/dinonaktifkan serta dikustomisasi (gaya latar, jam, lirik, dan pratinjau langsung)
+            • Animasi splash pembuka lebih halus & organik, lokalisasi 6 bahasa lengkap (bebas campuran bahasa Inggris di UI Bahasa Indonesia), dan jam sapaan real-time otomatis (04.00–10.59 pagi, 11.00–14.59 siang, 15.00–17.59 sore, 18.00–03.59 malam)
+
             v0.5.0 - Pembaruan Besar UI Kaca, Mode Terang Sempurna, Playlist Offline, Kapsul Bulanan & Perbaikan Kritis
             • Memperbaiki bug Mode Terang yang sebelumnya menampilkan latar belakang hitam dengan teks gelap, menyempurnakan kontras di semua layar/dialog, serta menambahkan backdrop pastel lembut khusus Mode Terang
             • Navbar bawah baru bergaya kaca transparan tebal dengan animasi kapsul liquid-stretch yang lentur, efek tekan taktil, transisi tab direksional halus, dan animasi splash pembuka logo D'Music

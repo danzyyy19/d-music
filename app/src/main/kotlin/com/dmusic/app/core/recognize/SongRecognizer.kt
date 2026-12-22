@@ -54,7 +54,7 @@ data class HeardSong(
 
 sealed interface RecognizePhase {
     data object Idle : RecognizePhase
-    data class Listening(val elapsedSec: Int, val hearing: Boolean, val bars: List<Float>) : RecognizePhase
+    data class Listening(val elapsedSec: Int, val hearing: Boolean, val bars: List<Float>, val modeLabel: String = "Dengar Musik") : RecognizePhase
     data object Identifying : RecognizePhase
     data class Found(val track: Track, val heard: HeardSong) : RecognizePhase
     data class Unsure(val heard: HeardSong) : RecognizePhase
@@ -106,12 +106,12 @@ class SongRecognizer(
     @SuppressLint("MissingPermission")
     private fun openBestRecorder(excludeSources: Set<Int> = emptySet()): OpenedRecorder? {
         val sources = buildList {
-            // VOICE_RECOGNITION disables voice-call noise cancellation/AGC on Samsung & Pixel while keeping full mic gain
-            add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-            add(MediaRecorder.AudioSource.MIC)
+            // Prefer UNPROCESSED (flat frequency response, no Samsung voice bandpass filter!) then MIC, then VOICE_RECOGNITION
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 add(MediaRecorder.AudioSource.UNPROCESSED)
             }
+            add(MediaRecorder.AudioSource.MIC)
+            add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
         }.filterNot { it in excludeSources }
         val configs = listOf(
             SAMPLE_RATE to 1,
@@ -201,13 +201,21 @@ class SongRecognizer(
                             if (a > peakAbs) peakAbs = a
                         }
                     } else {
+                        // 7-tap Hamming-windowed low-pass FIR anti-aliasing filter (fc ~ 7.2 kHz at 48 kHz) before 3:1 decimation!
+                        // Eliminates high-frequency aliasing into Shazam's 250–5500 Hz fingerprint bands.
                         for (i in 0 until copyLen) {
-                            var acc = 0
-                            val base = i * ratio
-                            for (r in 0 until ratio) acc += readBuf[base + r].toInt()
-                            val avg = (acc / ratio).toShort()
-                            captured[capturedLen + i] = avg
-                            val a = abs(avg.toInt())
+                            val c = i * ratio
+                            val s0 = readBuf[(c - 3).coerceAtLeast(0)].toDouble()
+                            val s1 = readBuf[(c - 2).coerceAtLeast(0)].toDouble()
+                            val s2 = readBuf[(c - 1).coerceAtLeast(0)].toDouble()
+                            val s3 = readBuf[c.coerceIn(0, n - 1)].toDouble()
+                            val s4 = readBuf[(c + 1).coerceAtMost(n - 1)].toDouble()
+                            val s5 = readBuf[(c + 2).coerceAtMost(n - 1)].toDouble()
+                            val s6 = readBuf[(c + 3).coerceAtMost(n - 1)].toDouble()
+                            val filtered = (s0 * -0.025 + s1 * 0.045 + s2 * 0.230 + s3 * 0.500 + s4 * 0.230 + s5 * 0.045 + s6 * -0.025)
+                                .roundToInt().coerceIn(-32768, 32767).toShort()
+                            captured[capturedLen + i] = filtered
+                            val a = abs(filtered.toInt())
                             if (a > peakAbs) peakAbs = a
                         }
                     }
@@ -359,6 +367,9 @@ class SongRecognizer(
                 throw ShazamError("Server pengenal lagu merespons HTTP ${resp.code}.")
             }
             val root = json.parseToJsonElement(rawText).jsonObject
+            // Reject false-positive responses where Shazam returned empty matches!
+            val matches = root["matches"]?.let { runCatching { it as kotlinx.serialization.json.JsonArray }.getOrNull() }
+            if (matches != null && matches.isEmpty()) return null
             val trackObj = root["track"]?.jsonObject ?: return null
             val title = trackObj["title"]?.jsonPrimitive?.contentOrNull?.trim() ?: return null
             val artist = trackObj["subtitle"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -366,10 +377,71 @@ class SongRecognizer(
         }
     }
 
+    /**
+     * Resolves a Shazam match on YouTube Music AND verifies token overlap so a completely
+     * unrelated song (false match) is never shown as Found!
+     */
     private suspend fun resolveOnYouTubeMusic(heard: HeardSong): Track? {
         val query = "${heard.title} ${heard.artist}".trim()
         val page = runCatching { repository.searchSongs(query) }.getOrNull() ?: return null
-        return page.tracks.firstOrNull { !it.video } ?: page.tracks.firstOrNull()
+        val candidates = page.tracks.filter { !it.video }.ifEmpty { page.tracks }
+        val expectedTokens = MusicRepository.normalizeSearchText("${heard.title} ${heard.artist}")
+            .split(' ').filter { it.length >= 2 }.toSet()
+        if (expectedTokens.isEmpty()) return candidates.firstOrNull()
+
+        val best = candidates.firstOrNull { tr ->
+            val trTokens = MusicRepository.normalizeSearchText("${tr.title} ${tr.artistLine}")
+                .split(' ').filter { it.length >= 2 }.toSet()
+            val overlap = expectedTokens.count { it in trTokens }
+            overlap >= 1 && (overlap * 2 >= min(expectedTokens.size, 4) ||
+                MusicRepository.normalizeSearchText(tr.title).contains(MusicRepository.normalizeSearchText(heard.title)))
+        }
+        return best
+    }
+
+    /**
+     * Identifies a song from sung/spoken lyric snippets (used by Hum / Sing-Lyrics mode!)
+     * by combining LRCLib full-lyrics corpus search + YouTube Music InnerTube search.
+     */
+    suspend fun identifyFromLyricsPhrase(phrase: String): RecognizePhase = withContext(Dispatchers.IO) {
+        val clean = phrase.trim()
+        if (clean.length < 3) {
+            val fail = RecognizePhase.Failed("Ucapkan atau nyanyikan minimal beberapa kata lirik lagu.")
+            _phase.value = fail
+            return@withContext fail
+        }
+        _phase.value = RecognizePhase.Identifying
+        return@withContext try {
+            // 1. Query LRCLib full lyrics corpus first for exact lyric matches
+            val lrcHits = runCatching { repository.searchLyricsCandidates(clean, limit = 3) }.getOrDefault(emptyList())
+            for ((title, artist) in lrcHits) {
+                val heard = HeardSong(title = title, artist = artist)
+                val resolved = resolveOnYouTubeMusic(heard)
+                if (resolved != null) {
+                    val found = RecognizePhase.Found(resolved, heard)
+                    _phase.value = found
+                    return@withContext found
+                }
+            }
+            // 2. Fallback to YouTube Music lyric search directly
+            val ytmPage = runCatching { repository.searchSongs(clean) }.getOrNull()
+            val top = ytmPage?.tracks?.firstOrNull { !it.video } ?: ytmPage?.tracks?.firstOrNull()
+            if (top != null) {
+                val found = RecognizePhase.Found(top, HeardSong(top.title, top.artistLine))
+                _phase.value = found
+                found
+            } else {
+                _phase.value = RecognizePhase.NoMatch
+                RecognizePhase.NoMatch
+            }
+        } catch (ce: CancellationException) {
+            _phase.value = RecognizePhase.Idle
+            throw ce
+        } catch (e: Throwable) {
+            val fail = RecognizePhase.Failed("Gagal mencocokkan lirik: ${e.message ?: "gangguan jaringan"}")
+            _phase.value = fail
+            fail
+        }
     }
 
     companion object {
@@ -554,9 +626,12 @@ class ShazamSignature(
                         }
                         if (v <= around) continue
 
-                        val m = max(ln(v.toDouble()), 1.0 / 64.0) * 1477.3 + 6144.0
-                        val before = max(ln(fft46[bin - 1].toDouble()), 1.0 / 64.0) * 1477.3 + 6144.0
-                        val after = max(ln(fft46[bin + 1].toDouble()), 1.0 / 64.0) * 1477.3 + 6144.0
+                        // CRITICAL SHAZAM FORMULA (matches songrec / ShazamIO / ytm-rs):
+                        // ln(max(v, 1/64)), NOT max(ln(v), 1/64)! Values in (1/64 .. 1.0) have negative ln(v)
+                        // which is essential for parabolic frequency interpolation & accurate fingerprint bins!
+                        val m = ln(max(v.toDouble(), 1.0 / 64.0)) * 1477.3 + 6144.0
+                        val before = ln(max(fft46[bin - 1].toDouble(), 1.0 / 64.0)) * 1477.3 + 6144.0
+                        val after = ln(max(fft46[bin + 1].toDouble(), 1.0 / 64.0)) * 1477.3 + 6144.0
                         val var1 = m * 2.0 - before - after
                         if (var1 <= 0.0 || !var1.isFinite()) continue
                         val var2 = (after - before) * 32.0 / var1

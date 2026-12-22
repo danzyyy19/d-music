@@ -1,9 +1,13 @@
 package com.dmusic.app.core.player
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -57,6 +61,9 @@ class MusicPlaybackService : MediaSessionService() {
 
     @Volatile
     private var latestStyledMeta: MediaMetadata? = null
+    @Volatile
+    private var lockscreenEnabledFlag: Boolean = false
+    private var screenOffReceiver: BroadcastReceiver? = null
     private val sessionListeners = CopyOnWriteArraySet<Player.Listener>()
 
     @OptIn(UnstableApi::class)
@@ -228,6 +235,37 @@ class MusicPlaybackService : MediaSessionService() {
         mediaSession = session
         controller.attachPlayer(exo)
 
+        // Track Lockscreen Player preference and launch LockScreenActivity automatically when screen locks during playback
+        serviceScope.launch {
+            preferences.settings
+                .map { it.lockscreenEnabled }
+                .distinctUntilChanged()
+                .collect { enabled -> lockscreenEnabledFlag = enabled }
+        }
+        val screenRecv = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action != Intent.ACTION_SCREEN_OFF) return
+                if (!lockscreenEnabledFlag) return
+                val st = controller.state.value
+                if (st.currentTrack == null || !st.isPlaying) return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !Settings.canDrawOverlays(this@MusicPlaybackService)) {
+                    return
+                }
+                runCatching {
+                    startActivity(com.dmusic.app.LockScreenActivity.createIntent(this@MusicPlaybackService, preview = false))
+                }.onFailure { err ->
+                    runCatching { Log.w("DMusicLock", "Could not launch lockscreen: ${err.message}") }
+                }
+            }
+        }
+        screenOffReceiver = screenRecv
+        val lockFilter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(screenRecv, lockFilter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(screenRecv, lockFilter)
+        }
+
         // Observe ONLY notification button inputs (distinctUntilChanged!) to avoid spamming SystemUI Binder IPC!
         serviceScope.launch {
             combine(controller.state, preferences.settings) { pb, prefs ->
@@ -363,6 +401,8 @@ class MusicPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        screenOffReceiver?.let { runCatching { unregisterReceiver(it) } }
+        screenOffReceiver = null
         serviceScope.cancel()
         (application as? MusicApplication)?.container?.playerController?.detachPlayer()
         mediaSession?.release()

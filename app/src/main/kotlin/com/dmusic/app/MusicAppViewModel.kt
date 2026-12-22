@@ -246,6 +246,9 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     private var commentsJob: Job? = null
     private var recognizeJob: Job? = null
     private var transferJob: Job? = null
+    private val _splashShown = MutableStateFlow(false)
+    val splashShown: StateFlow<Boolean> = _splashShown.asStateFlow()
+    fun markSplashShown() { _splashShown.value = true }
 
     private var lastLibraryFetchMs: Long = 0L
     private var lastStatsFetchMs: Long = 0L
@@ -1664,6 +1667,26 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     fun setKaraokeRomanization(on: Boolean) = viewModelScope.launch { container.preferences.setKaraokeRomanization(on) }
     fun setShowTranslation(on: Boolean) = viewModelScope.launch { container.preferences.setShowTranslation(on) }
     fun setTranslationLang(lang: String) = viewModelScope.launch { container.preferences.setTranslationLang(lang) }
+    fun setShowMiniLyricsOnPlayer(on: Boolean) = viewModelScope.launch { container.preferences.setShowMiniLyricsOnPlayer(on) }
+    fun setMiniLyricsOptions(showOriginal: Boolean, showRoman: Boolean, showTrans: Boolean) = viewModelScope.launch {
+        container.preferences.setMiniLyricsOptions(showOriginal, showRoman, showTrans)
+    }
+    fun setLockscreenEnabled(on: Boolean) = viewModelScope.launch {
+        container.preferences.setLockscreenEnabled(on)
+        showToast(if (on) "Layar Kunci D'Music diaktifkan" else "Layar Kunci D'Music dinonaktifkan")
+    }
+    fun setLockscreenStyle(style: com.dmusic.app.core.vault.LockscreenStyle) = viewModelScope.launch { container.preferences.setLockscreenStyle(style) }
+    fun setLockscreenClockStyle(style: com.dmusic.app.core.vault.LockscreenClockStyle) = viewModelScope.launch { container.preferences.setLockscreenClockStyle(style) }
+    fun setLockscreenLyricMode(mode: com.dmusic.app.core.vault.LockscreenLyricMode) = viewModelScope.launch { container.preferences.setLockscreenLyricMode(mode) }
+    fun setLockscreenLyricExtras(showRoman: Boolean, showTrans: Boolean) = viewModelScope.launch {
+        container.preferences.setLockscreenLyricExtras(showRoman, showTrans)
+    }
+    fun identifySongFromLyricsPhrase(phrase: String) {
+        recognizeJob?.cancel()
+        recognizeJob = viewModelScope.launch {
+            container.songRecognizer.identifyFromLyricsPhrase(phrase)
+        }
+    }
     fun setHighQuality(on: Boolean) = viewModelScope.launch { container.preferences.setHighQualityPremium(on) }
     fun setNormalization(on: Boolean) = viewModelScope.launch { container.preferences.setVolumeNormalization(on) }
     fun setSkipSilence(on: Boolean) = viewModelScope.launch { container.preferences.setSkipSilence(on) }

@@ -223,6 +223,7 @@ private enum class ActiveSettingsPicker {
     Jam,
     Scrobble,
     Notification,
+    Lockscreen,
     Changelog,
 }
 
@@ -302,6 +303,15 @@ fun SettingsAndThemesScreen(
     onSetNotifActionLeft: (NotificationActionChoice) -> Unit,
     onSetNotifActionRight: (NotificationActionChoice) -> Unit,
     onSetNotifSubtitleMode: (NotificationSubtitleMode) -> Unit,
+    onSetShowMiniLyricsOnPlayer: (Boolean) -> Unit = {},
+    onSetMiniLyricsOptions: (Boolean, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onSetLockscreenEnabled: (Boolean) -> Unit = {},
+    onSetLockscreenStyle: (com.dmusic.app.core.vault.LockscreenStyle) -> Unit = {},
+    onSetLockscreenClockStyle: (com.dmusic.app.core.vault.LockscreenClockStyle) -> Unit = {},
+    onSetLockscreenLyricMode: (com.dmusic.app.core.vault.LockscreenLyricMode) -> Unit = {},
+    onSetLockscreenLyricExtras: (Boolean, Boolean) -> Unit = { _, _ -> },
+    onPreviewLockscreen: () -> Unit = {},
+    onStartJamKaraoke: () -> Unit = {},
     onSetWidgetStylePreset: (WidgetStylePreset) -> Unit = {},
     onSetWidgetSurfaceMode: (WidgetSurfaceMode) -> Unit = {},
     onSetWidgetCornerStyle: (WidgetCornerStyle) -> Unit = {},
@@ -473,27 +483,27 @@ fun SettingsAndThemesScreen(
                         FlatDivider()
                     }
 
-                    // 9 calm, borderless, perfectly aligned category rows
+                    // 9 calm, borderless, perfectly aligned localized category rows
                     item(key = "cat_appearance") {
                         HubCategoryRow(
                             icon = Icons.Rounded.Palette,
-                            title = "Tampilan & tema",
-                            subtitle = "${visuals.preset.name} · ${settings.appearanceMode.label}",
+                            title = strings.appearance,
+                            subtitle = "${visuals.preset.name} · ${strings.appearanceLabel(settings.appearanceMode)}",
                             onClick = { activePage = SettingsPage.Appearance },
                         )
                     }
                     item(key = "cat_widget_notif") {
                         HubCategoryRow(
                             icon = Icons.Rounded.Widgets,
-                            title = "Widget & notifikasi",
-                            subtitle = "${settings.widgetStylePreset.label} · ${settings.notifArtStyle.label}",
+                            title = strings.widgetsNotif,
+                            subtitle = "${settings.widgetStylePreset.label} · ${settings.notifArtStyle.label}${if (settings.lockscreenEnabled) " · Layar Kunci" else ""}",
                             onClick = { activePage = SettingsPage.WidgetAndNotif },
                         )
                     }
                     item(key = "cat_audio") {
                         HubCategoryRow(
                             icon = Icons.Rounded.Equalizer,
-                            title = "Audio & equalizer",
+                            title = strings.soundEq,
                             subtitle = buildString {
                                 append(if (settings.eqEnabled) "EQ ${settings.eqPresetName}" else "Equalizer mati")
                                 if (settings.hifiEnhancer) append(" · Hi-Fi")
@@ -505,9 +515,9 @@ fun SettingsAndThemesScreen(
                     item(key = "cat_playback") {
                         HubCategoryRow(
                             icon = Icons.Rounded.PlayArrow,
-                            title = "Pemutaran",
+                            title = strings.playback,
                             subtitle = buildString {
-                                append(if (settings.autoplayRadio) "Autoplay aktif" else "Autoplay mati")
+                                append(if (settings.autoplayRadio) "Putar otomatis aktif" else "Putar otomatis mati")
                                 if (settings.sponsorBlockEnabled) append(" · SponsorBlock")
                             },
                             onClick = { activePage = SettingsPage.Playback },
@@ -516,9 +526,10 @@ fun SettingsAndThemesScreen(
                     item(key = "cat_lyrics") {
                         HubCategoryRow(
                             icon = Icons.Rounded.Lyrics,
-                            title = "Lirik & terjemahan",
+                            title = strings.lyrics,
                             subtitle = buildString {
                                 append(settings.lyricDisplayMode.label)
+                                if (settings.showMiniLyricsOnPlayer) append(" · ${strings.miniLyricsLabel}")
                                 if (settings.showTranslation) {
                                     append(" · ${TranslationLanguages.shortCode(settings.translationTargetLang)}")
                                 }
@@ -529,7 +540,7 @@ fun SettingsAndThemesScreen(
                     item(key = "cat_offline") {
                         HubCategoryRow(
                             icon = Icons.Rounded.CloudOff,
-                            title = "Offline & penyimpanan",
+                            title = strings.offlineStorage,
                             subtitle = "${downloads.size} lagu · ${"%.1f".format(totalMb)} MB${if (settings.offlineMode) " · Offline" else ""}",
                             onClick = { activePage = SettingsPage.Offline },
                         )
@@ -537,15 +548,15 @@ fun SettingsAndThemesScreen(
                     item(key = "cat_connections") {
                         HubCategoryRow(
                             icon = Icons.Rounded.Forum,
-                            title = "Koneksi & sosial",
-                            subtitle = "Discord $discordShort · Jam · Shazam",
+                            title = strings.connections,
+                            subtitle = "Discord $discordShort · ${strings.listenTogetherLabel} · ${strings.recognizeSongTitle}",
                             onClick = { activePage = SettingsPage.Connections },
                         )
                     }
                     item(key = "cat_network") {
                         HubCategoryRow(
                             icon = Icons.Rounded.Language,
-                            title = "Bahasa & jaringan",
+                            title = strings.languageNetwork,
                             subtitle = "${settings.appLanguage.label} · Proxy $proxyLabel",
                             onClick = { activePage = SettingsPage.LanguageAndNetwork },
                         )
@@ -553,7 +564,7 @@ fun SettingsAndThemesScreen(
                     item(key = "cat_about") {
                         HubCategoryRow(
                             icon = Icons.Rounded.Info,
-                            title = "Tentang D'Music",
+                            title = strings.aboutApp,
                             subtitle = if (updateState.available != null) {
                                 "Pembaruan ${updateState.available.tagName} tersedia"
                             } else {
@@ -609,7 +620,7 @@ fun SettingsAndThemesScreen(
                         FlatDivider()
                     }
                     item(key = "app_mode") {
-                        FlatNavRow("Mode tampilan", settings.appearanceMode.label) {
+                        FlatNavRow("Mode tampilan", strings.appearanceLabel(settings.appearanceMode)) {
                             activePicker = ActiveSettingsPicker.AppearanceMode
                         }
                     }
@@ -675,6 +686,18 @@ fun SettingsAndThemesScreen(
                             subtitle = "Kiri: ${settings.notifActionLeft.label} · Kanan: ${settings.notifActionRight.label}",
                         ) {
                             activePicker = ActiveSettingsPicker.Notification
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        FlatDivider()
+                    }
+                    item(key = "sec_lockscreen") {
+                        SubSectionTitle(strings.lockscreenTitle)
+                        FlatNavRow(
+                            title = "Pemutar Layar Kunci",
+                            value = if (settings.lockscreenEnabled) "Aktif" else "Mati",
+                            subtitle = "${settings.lockscreenStyle.label} · Lirik: ${settings.lockscreenLyricMode.label}",
+                        ) {
+                            activePicker = ActiveSettingsPicker.Lockscreen
                         }
                     }
                 }
@@ -838,6 +861,38 @@ fun SettingsAndThemesScreen(
                     item(key = "lyr_lang") {
                         FlatNavRow("Bahasa terjemahan", TranslationLanguages.shortCode(settings.translationTargetLang)) {
                             activePicker = ActiveSettingsPicker.TranslationLang
+                        }
+                    }
+                    item(key = "lyr_mini_div") { FlatDivider() }
+                    item(key = "lyr_mini_toggle") {
+                        FlatSwitchRow(
+                            "Lirik 1 baris di bawah sampul",
+                            "Angkat sampul album sedikit & tampilkan lirik aktif di layar Pemutar",
+                            settings.showMiniLyricsOnPlayer,
+                            onSetShowMiniLyricsOnPlayer,
+                        )
+                    }
+                    if (settings.showMiniLyricsOnPlayer) {
+                        item(key = "lyr_mini_orig") {
+                            FlatSwitchRow(
+                                "Tampilkan lirik asli (Lirik Mini)",
+                                "Baris teks asli lagu di bawah sampul",
+                                settings.miniLyricsShowOriginal,
+                            ) { onSetMiniLyricsOptions(it, settings.miniLyricsShowRomanization, settings.miniLyricsShowTranslation) }
+                        }
+                        item(key = "lyr_mini_roman") {
+                            FlatSwitchRow(
+                                "Tampilkan romanisasi (Lirik Mini)",
+                                "Teks romaji / latin di bawah sampul",
+                                settings.miniLyricsShowRomanization,
+                            ) { onSetMiniLyricsOptions(settings.miniLyricsShowOriginal, it, settings.miniLyricsShowTranslation) }
+                        }
+                        item(key = "lyr_mini_trans") {
+                            FlatSwitchRow(
+                                "Tampilkan terjemahan (Lirik Mini)",
+                                "Arti lirik di bawah sampul album",
+                                settings.miniLyricsShowTranslation,
+                            ) { onSetMiniLyricsOptions(settings.miniLyricsShowOriginal, settings.miniLyricsShowRomanization, it) }
                         }
                     }
                 }
@@ -1102,7 +1157,7 @@ fun SettingsAndThemesScreen(
             title = "Mode tampilan",
             options = ThemeAppearanceMode.entries,
             selected = settings.appearanceMode,
-            labelOf = { it.label },
+            labelOf = { strings.appearanceLabel(it) },
             onSelect = { onSetAppearanceMode(it); activePicker = null },
             onDismiss = { activePicker = null },
         )
@@ -1153,7 +1208,7 @@ fun SettingsAndThemesScreen(
             options = LyricDisplayMode.entries,
             selected = settings.lyricDisplayMode,
             labelOf = { it.label },
-            subtitleOf = { it.subtitle },
+            subtitleOf = { strings.lyricModeSubtitle(it) },
             onSelect = { onSetLyricMode(it); activePicker = null },
             onDismiss = { activePicker = null },
         )
@@ -1218,13 +1273,17 @@ fun SettingsAndThemesScreen(
         )
         ActiveSettingsPicker.Jam -> JamSettingsDialog(
             jamState = jamState,
-            defaultName = session?.accountName ?: "D'Music Listener",
+            defaultName = session?.accountName ?: "Pendengar D'Music",
             serverUrl = settings.jamServerUrl,
             onCreateJam = onCreateJam,
             onJoinJam = onJoinJam,
             onLeaveJam = onLeaveJam,
             onEndJam = onEndJam,
             onSetPermissions = onSetJamPermissions,
+            onStartKaraoke = {
+                activePicker = null
+                onStartJamKaraoke()
+            },
             onSaveServerUrl = onSaveJamServerUrl,
             onDismiss = { activePicker = null },
         )
@@ -1241,6 +1300,19 @@ fun SettingsAndThemesScreen(
             onSetActionLeft = onSetNotifActionLeft,
             onSetActionRight = onSetNotifActionRight,
             onSetSubtitleMode = onSetNotifSubtitleMode,
+            onDismiss = { activePicker = null },
+        )
+        ActiveSettingsPicker.Lockscreen -> LockScreenCustomizerDialog(
+            settings = settings,
+            onSetEnabled = onSetLockscreenEnabled,
+            onSetStyle = onSetLockscreenStyle,
+            onSetClockStyle = onSetLockscreenClockStyle,
+            onSetLyricMode = onSetLockscreenLyricMode,
+            onSetLyricExtras = onSetLockscreenLyricExtras,
+            onPreview = {
+                activePicker = null
+                onPreviewLockscreen()
+            },
             onDismiss = { activePicker = null },
         )
         ActiveSettingsPicker.Changelog -> ChangelogDialog(
@@ -2355,6 +2427,7 @@ private fun JamSettingsDialog(
     onLeaveJam: () -> Unit,
     onEndJam: () -> Unit,
     onSetPermissions: (Boolean, Boolean) -> Unit,
+    onStartKaraoke: () -> Unit = {},
     onSaveServerUrl: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -2519,6 +2592,13 @@ private fun JamSettingsDialog(
                             )
                         }
                     }
+
+                    DMusicPrimaryButton(
+                        text = "Mulai Karaoke Bersama",
+                        icon = Icons.Rounded.Lyrics,
+                        onClick = onStartKaraoke,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         DMusicSecondaryButton(
@@ -3299,6 +3379,188 @@ private fun NotificationCustomizerDialog(
                     onClick = onDismiss,
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Customizable Lockscreen Player Dialog
+
+@Composable
+private fun LockScreenCustomizerDialog(
+    settings: UserSettings,
+    onSetEnabled: (Boolean) -> Unit,
+    onSetStyle: (com.dmusic.app.core.vault.LockscreenStyle) -> Unit,
+    onSetClockStyle: (com.dmusic.app.core.vault.LockscreenClockStyle) -> Unit,
+    onSetLyricMode: (com.dmusic.app.core.vault.LockscreenLyricMode) -> Unit,
+    onSetLyricExtras: (Boolean, Boolean) -> Unit,
+    onPreview: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    val context = LocalContext.current
+    val needsOverlayPermission = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
+        !android.provider.Settings.canDrawOverlays(context)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .heightIn(max = 660.dp)
+                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(24.dp)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                DialogHeader("Layar Kunci D'Music", onDismiss)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(visuals.text.copy(alpha = 0.05f))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Aktifkan Layar Kunci D'Music", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Tampilkan pemutar kustom saat layar terkunci & musik berjalan", color = visuals.textDim, fontSize = 11.sp)
+                    }
+                    DMusicToggle(
+                        checked = settings.lockscreenEnabled,
+                        onCheckedChange = onSetEnabled,
+                    )
+                }
+
+                if (settings.lockscreenEnabled && needsOverlayPermission) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (visuals.isLight) Color(0xFFFFF8E1) else Color(0xFF2B2312))
+                            .border(0.8.dp, Color(0xFFF59E0B).copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "Android 10+ membutuhkan izin 'Tampil di atas aplikasi lain' agar Layar Kunci D'Music dapat terbuka otomatis saat layar HP dimatikan.",
+                            color = if (visuals.isLight) Color(0xFF78350F) else Color(0xFFFDE68A),
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                        )
+                        DMusicSecondaryButton(
+                            text = "Berikan Izin Layar Kunci",
+                            onClick = {
+                                runCatching {
+                                    val i = Intent(
+                                        android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}"),
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(i)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
+                Text("Gaya latar belakang", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    com.dmusic.app.core.vault.LockscreenStyle.entries.forEach { st ->
+                        val picked = settings.lockscreenStyle == st
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (picked) visuals.accent.copy(alpha = 0.14f) else visuals.text.copy(alpha = 0.04f))
+                                .border(0.8.dp, if (picked) visuals.accent.copy(alpha = 0.55f) else visuals.text.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                                .clickable { onSetStyle(st) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(st.label, color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(st.subtitle, color = visuals.textDim, fontSize = 11.sp)
+                            }
+                            if (picked) Icon(Icons.Rounded.Check, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                Text("Gaya jam", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    com.dmusic.app.core.vault.LockscreenClockStyle.entries.forEach { c ->
+                        DMusicOptionChip(
+                            label = c.label,
+                            selected = settings.lockscreenClockStyle == c,
+                            onClick = { onSetClockStyle(c) },
+                        )
+                    }
+                }
+
+                Text("Lirik di layar kunci", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    com.dmusic.app.core.vault.LockscreenLyricMode.entries.forEach { lm ->
+                        DMusicOptionChip(
+                            label = lm.label,
+                            selected = settings.lockscreenLyricMode == lm,
+                            onClick = { onSetLyricMode(lm) },
+                        )
+                    }
+                }
+
+                if (settings.lockscreenLyricMode != com.dmusic.app.core.vault.LockscreenLyricMode.Off) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Tampilkan Romanisasi", color = visuals.text, fontSize = 13.sp)
+                        DMusicToggle(
+                            checked = settings.lockscreenShowRomanization,
+                            onCheckedChange = { onSetLyricExtras(it, settings.lockscreenShowTranslation) },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Tampilkan Terjemahan", color = visuals.text, fontSize = 13.sp)
+                        DMusicToggle(
+                            checked = settings.lockscreenShowTranslation,
+                            onCheckedChange = { onSetLyricExtras(settings.lockscreenShowRomanization, it) },
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    DMusicSecondaryButton(
+                        text = "Pratinjau",
+                        onClick = onPreview,
+                        modifier = Modifier.weight(1f),
+                    )
+                    DMusicPrimaryButton(
+                        text = "Selesai",
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }

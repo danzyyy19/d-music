@@ -178,13 +178,124 @@ class PlayerController(
     private var lastJamTickMs: Long = 0L
     private var jamStateSender: ((List<Track>, Int, String, Long, Boolean) -> Unit)? = null
     private var jamTickSender: ((String, Long, Boolean) -> Unit)? = null
+    private var jamGuestCommandSender: ((kind: String, posMs: Long?, index: Int?) -> Boolean)? = null
+    @Volatile private var isApplyingJamSync: Boolean = false
+    @Volatile private var pendingJamVideoId: String? = null
+    @Volatile private var pendingJamSeekMs: Long? = null
+    @Volatile private var pendingJamPlaying: Boolean? = null
+    @Volatile private var pendingJamAtWallMs: Long = 0L
 
     fun attachJamHostBridge(
         onStateChange: (List<Track>, Int, String, Long, Boolean) -> Unit,
         onTick: (String, Long, Boolean) -> Unit,
+        onGuestCommand: (kind: String, posMs: Long?, index: Int?) -> Boolean = { _, _, _ -> false },
     ) {
         jamStateSender = onStateChange
         jamTickSender = onTick
+        jamGuestCommandSender = onGuestCommand
+    }
+
+    fun forceBroadcastJamState() {
+        val st = _state.value
+        val cur = st.currentTrack ?: return
+        val pos = exoPlayer?.currentPosition?.takeIf { it >= 0L } ?: _positionMs.value
+        jamStateSender?.invoke(st.queue, st.currentIndex, cur.id, pos, st.isPlaying)
+    }
+
+    /**
+     * Authoritative Guest sync handler for Listen Together (Jam):
+     * - Syncs real song title, artists, cover art, and full queue from Host
+     * - Compensates for stream-load latency so Guest lands on the exact same millisecond on STATE_READY
+     * - Matches Host play/pause state directly without toggle races or feedback loops
+     */
+    fun syncFromJam(sync: com.dmusic.app.core.jam.JamRemoteSync) {
+        scope.launch {
+            isApplyingJamSync = true
+            try {
+                val st = _state.value
+                val cur = st.currentTrack
+                val nowWall = System.currentTimeMillis()
+                pendingJamVideoId = sync.videoId
+                pendingJamSeekMs = sync.positionMs
+                pendingJamPlaying = sync.playing
+                pendingJamAtWallMs = nowWall
+
+                // Merge Host's full queue metadata if provided
+                val incomingQueue = sync.queue?.takeIf { it.isNotEmpty() }
+                if (incomingQueue != null && cur?.id == sync.videoId) {
+                    val newIdx = incomingQueue.indexOfFirst { it.id == sync.videoId }
+                        .takeIf { it >= 0 } ?: (sync.index ?: st.currentIndex).coerceIn(0, incomingQueue.lastIndex)
+                    _state.update { it.copy(queue = incomingQueue, currentIndex = newIdx, currentTrack = incomingQueue[newIdx]) }
+                }
+
+                if (cur?.id == sync.videoId) {
+                    if (awaitingFirstResumePlay && st.currentIndex in _state.value.queue.indices) {
+                        awaitingFirstResumePlay = false
+                        playTrackAt(_state.value.currentIndex, startAtMs = sync.positionMs, autoPlay = sync.playing)
+                        return@launch
+                    }
+                    if (isLoadingNewTrack) {
+                        // Pending fields above will apply the instant ExoPlayer enters STATE_READY!
+                        return@launch
+                    }
+                    val p = exoPlayer
+                    if (p != null && p.mediaItemCount > 0) {
+                        val curPos = p.currentPosition.coerceAtLeast(0L)
+                        if (kotlin.math.abs(curPos - sync.positionMs) > 900L) {
+                            val dur = p.duration.takeIf { it > 0L } ?: _state.value.durationMs.coerceAtLeast(sync.positionMs)
+                            val clamped = sync.positionMs.coerceIn(0L, dur.coerceAtLeast(sync.positionMs))
+                            p.seekTo(clamped)
+                            _positionMs.value = clamped
+                        }
+                        if (p.playWhenReady != sync.playing) {
+                            p.playWhenReady = sync.playing
+                        }
+                        pendingJamVideoId = null
+                        pendingJamSeekMs = null
+                        pendingJamPlaying = null
+                    } else if (_state.value.currentIndex in _state.value.queue.indices) {
+                        playTrackAt(_state.value.currentIndex, startAtMs = sync.positionMs, autoPlay = sync.playing)
+                    }
+                } else {
+                    // Host switched tracks -> resolve real track metadata & start at exact synced playhead!
+                    val targetQueue = incomingQueue ?: st.queue
+                    val inIdx = targetQueue.indexOfFirst { it.id == sync.videoId }
+                    if (inIdx >= 0) {
+                        _state.update { it.copy(queue = targetQueue, currentIndex = inIdx) }
+                        playTrackAt(inIdx, startAtMs = sync.positionMs, autoPlay = sync.playing)
+                    } else {
+                        // Fetch real metadata quickly in IO (fallback to valid YouTube thumb immediately)
+                        val placeholder = Track(
+                            id = sync.videoId,
+                            title = "Menyinkronkan lagu...",
+                            thumbs = listOf(com.dmusic.app.core.model.Thumb("https://i.ytimg.com/vi/${sync.videoId}/hqdefault.jpg", 480, 360)),
+                        )
+                        val resolved = withContext(Dispatchers.IO) {
+                            runCatching { ytm.radio(sync.videoId, limit = 1).firstOrNull { it.id == sync.videoId } }.getOrNull()
+                        } ?: placeholder
+                        val newQ = listOf(resolved)
+                        _state.update { it.copy(queue = newQ, currentIndex = 0) }
+                        playTrackAt(0, startAtMs = sync.positionMs, autoPlay = sync.playing)
+                    }
+                }
+            } finally {
+                isApplyingJamSync = false
+            }
+        }
+    }
+
+    /** Executes an authorized Guest request on the Host and immediately broadcasts the new state. */
+    fun handleJamGuestRequest(req: com.dmusic.app.core.jam.JamGuestRequest) {
+        when (req.kind) {
+            "toggle" -> togglePlayPause()
+            "skip" -> skipNext()
+            "prev" -> skipPrevious()
+            "seek" -> req.posMs?.let { seekTo(it) }
+            "jump" -> req.index?.let { idx -> if (idx in _state.value.queue.indices) playQueueIndex(idx) }
+            "add" -> req.track?.let { addToQueue(it) }
+            "next" -> req.track?.let { playNext(it) }
+        }
+        forceBroadcastJamState()
     }
 
     /** Real-time 0ms EQ preview while user drags sliders (before DataStore commits on release). */
@@ -224,7 +335,9 @@ class PlayerController(
                     durationMs = dur,
                 )
             )
-            jamStateSender?.invoke(st.queue, st.currentIndex, cur.id, pos, st.isPlaying)
+            if (!isApplyingJamSync) {
+                jamStateSender?.invoke(st.queue, st.currentIndex, cur.id, pos, st.isPlaying)
+            }
         } else {
             discordRpc.updatePresence(null)
         }
@@ -437,6 +550,31 @@ class PlayerController(
                 trackRetryCount = 0
                 consecutiveAutoSkipFailures = 0
                 releaseTransitionLocks()
+                // Apply drift-compensated pending Jam sync right when Guest's stream becomes ready!
+                val pVid = pendingJamVideoId
+                val pSeek = pendingJamSeekMs
+                val pPlay = pendingJamPlaying
+                if (pVid != null && pVid == _state.value.currentTrack?.id && pSeek != null && pPlay != null) {
+                    val elapsed = if (pPlay) (System.currentTimeMillis() - pendingJamAtWallMs).coerceIn(0L, 15_000L) else 0L
+                    val targetPos = (pSeek + elapsed).coerceIn(0L, dur.takeIf { it > 0L } ?: (pSeek + elapsed))
+                    pendingJamVideoId = null
+                    pendingJamSeekMs = null
+                    pendingJamPlaying = null
+                    isApplyingJamSync = true
+                    try {
+                        exoPlayer?.let { ep ->
+                            if (kotlin.math.abs(ep.currentPosition - targetPos) > 650L) {
+                                ep.seekTo(targetPos)
+                                _positionMs.value = targetPos
+                            }
+                            if (ep.playWhenReady != pPlay) {
+                                ep.playWhenReady = pPlay
+                            }
+                        }
+                    } finally {
+                        isApplyingJamSync = false
+                    }
+                }
                 pushDiscordAndJamState()
             }
             if (playbackState == Player.STATE_ENDED) {
@@ -904,6 +1042,7 @@ class PlayerController(
             return
         }
         if (p.isPlaying) p.pause() else p.play()
+        if (!isApplyingJamSync) jamGuestCommandSender?.invoke("toggle", null, null)
     }
 
     fun seekTo(positionMs: Long) {
@@ -911,10 +1050,14 @@ class PlayerController(
         exoPlayer?.seekTo(clamped)
         _positionMs.value = clamped
         if (awaitingFirstResumePlay) pendingResumeStartMs = clamped
+        if (!isApplyingJamSync) {
+            jamGuestCommandSender?.invoke("seek", clamped, null)
+        }
         pushDiscordAndJamState()
     }
 
     fun skipNext() {
+        if (!isApplyingJamSync && jamGuestCommandSender?.invoke("skip", null, null) == true) return
         skipNextInternal(fromTrackEnd = false)
     }
 
