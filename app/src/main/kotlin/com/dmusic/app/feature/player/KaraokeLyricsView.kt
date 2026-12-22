@@ -1001,6 +1001,171 @@ private fun LyricLineRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun KaraokeFlowingMiniLine(
+    line: LyricLine,
+    sync: LyricSync,
+    effectiveMs: Long,
+    fontSizeSp: Float,
+    showOriginal: Boolean,
+    showRomanization: Boolean,
+    showTranslation: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val visuals = LocalAppVisuals.current
+    val preset = visuals.preset
+    val sungColor = preset.lyricSungColor ?: Color.White
+    val dimColor = sungColor.copy(alpha = 0.36f)
+    val glowColor = preset.lyricGlowColor ?: visuals.accent
+
+    val mainParts = remember(line.parts) { line.parts.filterNot { it.isBackground } }
+    val lineDuration = line.durationMs.takeIf { it > 0 } ?: 3200
+    val effectiveMainParts = remember(line.text, line.startMs, lineDuration, mainParts, sync) {
+        if (sync == LyricSync.Word && mainParts.isNotEmpty()) {
+            mainParts
+        } else if (line.text.isNotBlank()) {
+            LyricsParser.buildTimedPartsForText(line.text, line.startMs, lineDuration)
+        } else emptyList()
+    }
+
+    val hasOrig = showOriginal && line.text.isNotBlank()
+    val romText = line.romanization?.takeIf { showRomanization && it.isNotBlank() && it != line.text }
+    val transText = line.translation?.takeIf { showTranslation && it.isNotBlank() && it != line.text }
+
+    val primaryIsRoman = !hasOrig && romText != null
+    val primaryIsTrans = !hasOrig && romText == null && transText != null
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        when {
+            hasOrig -> {
+                if (effectiveMainParts.isNotEmpty()) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        effectiveMainParts.forEach { part ->
+                            KaraokeWordToken(
+                                part = part,
+                                effectiveMs = effectiveMs,
+                                fontSizeSp = fontSizeSp,
+                                sungColor = sungColor,
+                                dimColor = dimColor,
+                                glowColor = glowColor,
+                                waveEnabled = true,
+                                sweepEnabled = true,
+                                weight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = line.text,
+                        color = sungColor,
+                        fontFamily = visuals.lyricFont,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = fontSizeSp.sp,
+                        lineHeight = (fontSizeSp * 1.28f).sp,
+                        textAlign = TextAlign.Center,
+                        style = TextStyle(shadow = Shadow(color = glowColor.copy(alpha = 0.45f), blurRadius = 14f)),
+                    )
+                }
+            }
+            primaryIsRoman -> {
+                val rParts = remember(romText, line.startMs, lineDuration) {
+                    LyricsParser.buildTimedPartsForText(romText, line.startMs, lineDuration)
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    rParts.forEach { part ->
+                        KaraokeWordToken(
+                            part = part,
+                            effectiveMs = effectiveMs,
+                            fontSizeSp = fontSizeSp,
+                            sungColor = sungColor,
+                            dimColor = dimColor,
+                            glowColor = glowColor,
+                            waveEnabled = true,
+                            sweepEnabled = true,
+                            weight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+            primaryIsTrans -> {
+                val tParts = remember(transText, line.startMs, lineDuration) {
+                    LyricsParser.buildTimedPartsForText(transText, line.startMs, lineDuration)
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    tParts.forEach { part ->
+                        KaraokeWordToken(
+                            part = part,
+                            effectiveMs = effectiveMs,
+                            fontSizeSp = fontSizeSp,
+                            sungColor = sungColor,
+                            dimColor = dimColor,
+                            glowColor = glowColor,
+                            waveEnabled = true,
+                            sweepEnabled = true,
+                            weight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (hasOrig && romText != null) {
+            val rFont = (fontSizeSp * 0.68f).coerceIn(12f, 18f)
+            val rParts = remember(romText, line.startMs, lineDuration) {
+                LyricsParser.buildTimedPartsForText(romText, line.startMs, lineDuration)
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                rParts.forEach { rPart ->
+                    KaraokeWordToken(
+                        part = rPart,
+                        effectiveMs = effectiveMs,
+                        fontSizeSp = rFont,
+                        sungColor = visuals.accentOnDark,
+                        dimColor = Color.White.copy(alpha = 0.34f),
+                        glowColor = visuals.accentOnDark,
+                        waveEnabled = false,
+                        sweepEnabled = true,
+                        weight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
+        if ((hasOrig || primaryIsRoman) && transText != null) {
+            Text(
+                text = transText,
+                color = Color.White.copy(alpha = 0.76f),
+                fontFamily = visuals.lyricFont,
+                fontSize = (fontSizeSp * 0.68f).coerceIn(12f, 18f).sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                style = TextStyle(shadow = Shadow(color = Color.Black.copy(alpha = 0.55f), blurRadius = 8f)),
+            )
+        }
+    }
+}
+
 @Composable
 private fun KaraokeWordToken(
     part: LyricPart,

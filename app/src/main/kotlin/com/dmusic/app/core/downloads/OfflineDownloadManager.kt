@@ -434,74 +434,82 @@ class OfflineDownloadManager(
         onProgress: (Float) -> Unit,
     ) = withContext(Dispatchers.IO) {
         val tmp = File(target.parentFile, "${target.name}.part")
-        if (com.dmusic.app.core.player.ChunkedStreamDataSource.isChunkableGoogleVideo(url)) {
-            // Bounded 512 KB &range= chunks bypass YouTube's open-ended throttle & prevent 12s readTimeout cutoffs!
-            val cleanBase = com.dmusic.app.core.player.ChunkedStreamDataSource.stripRangeParam(url)
-            val total = com.dmusic.app.core.player.ChunkedStreamDataSource.extractContentLength(cleanBase)
-                ?: expectedBytes.takeIf { it > 0L }
-                ?: -1L
-            var activeUrl = cleanBase
-            var pos = 0L
-            FileOutputStream(tmp).use { output ->
-                while (true) {
-                    if (total > 0L && pos >= total) break
-                    val chunkSize = 512L * 1024L
-                    val end = if (total > 0L) minOf(pos + chunkSize - 1L, total - 1L) else pos + chunkSize - 1L
-                    var chunkBytes: ByteArray? = null
-                    for (attempt in 0 until 2) {
-                        val ranged = com.dmusic.app.core.player.ChunkedStreamDataSource.buildRangeUrl(activeUrl, pos, end)
-                        val req = Request.Builder().url(ranged).header("User-Agent", ua).get().build()
-                        val res = runCatching {
-                            http.newCall(req).execute().use { resp ->
-                                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                                resp.body?.bytes() ?: ByteArray(0)
+        try {
+            if (com.dmusic.app.core.player.ChunkedStreamDataSource.isChunkableGoogleVideo(url)) {
+                // Bounded 512 KB &range= chunks bypass YouTube's open-ended throttle & prevent readTimeout cutoffs!
+                val cleanBase = com.dmusic.app.core.player.ChunkedStreamDataSource.stripRangeParam(url)
+                val total = com.dmusic.app.core.player.ChunkedStreamDataSource.extractContentLength(cleanBase)
+                    ?: expectedBytes.takeIf { it > 0L }
+                    ?: -1L
+                var activeUrl = cleanBase
+                var pos = 0L
+                FileOutputStream(tmp).use { output ->
+                    while (true) {
+                        if (total > 0L && pos >= total) break
+                        val chunkSize = 512L * 1024L
+                        val end = if (total > 0L) minOf(pos + chunkSize - 1L, total - 1L) else pos + chunkSize - 1L
+                        var chunkBytes: ByteArray? = null
+                        for (attempt in 0 until 3) {
+                            val ranged = com.dmusic.app.core.player.ChunkedStreamDataSource.buildRangeUrl(activeUrl, pos, end)
+                            val req = Request.Builder().url(ranged).header("User-Agent", ua).get().build()
+                            val res = runCatching {
+                                http.newCall(req).execute().use { resp ->
+                                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                                    resp.body?.bytes() ?: ByteArray(0)
+                                }
+                            }
+                            if (res.isSuccess) {
+                                chunkBytes = res.getOrThrow()
+                                break
+                            }
+                            if (attempt == 0) {
+                                com.dmusic.app.core.player.ChunkedStreamDataSource.secondHost(activeUrl)?.let { activeUrl = it }
+                            }
+                            if (attempt < 2) {
+                                kotlinx.coroutines.delay(if (attempt == 0) 250L else 650L)
+                            } else {
+                                throw res.exceptionOrNull() ?: IllegalStateException("Gagal mengunduh segmen audio")
                             }
                         }
-                        if (res.isSuccess) {
-                            chunkBytes = res.getOrThrow()
-                            break
-                        }
-                        if (attempt == 0) {
-                            com.dmusic.app.core.player.ChunkedStreamDataSource.secondHost(activeUrl)?.let { activeUrl = it }
-                        } else {
-                            throw res.exceptionOrNull() ?: IllegalStateException("Gagal mengunduh segmen audio")
-                        }
+                        val data = chunkBytes ?: ByteArray(0)
+                        if (data.isEmpty()) break
+                        output.write(data)
+                        pos += data.size
+                        if (total > 0L) onProgress((pos.toFloat() / total).coerceIn(0f, 1f))
+                        if (data.size < chunkSize && total <= 0L) break
                     }
-                    val data = chunkBytes ?: ByteArray(0)
-                    if (data.isEmpty()) break
-                    output.write(data)
-                    pos += data.size
-                    if (total > 0L) onProgress((pos.toFloat() / total).coerceIn(0f, 1f))
-                    if (data.size < chunkSize && total <= 0L) break
                 }
-            }
-        } else {
-            val req = Request.Builder().url(url).header("User-Agent", ua).get().build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("HTTP ${resp.code} downloading file")
-                val body = resp.body ?: error("Empty download body")
-                val total = body.contentLength().takeIf { it > 0 } ?: expectedBytes
-                body.byteStream().use { input ->
-                    FileOutputStream(tmp).use { output ->
-                        val buf = ByteArray(16 * 1024)
-                        var readTotal = 0L
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            output.write(buf, 0, n)
-                            readTotal += n
-                            if (total > 0) onProgress((readTotal.toFloat() / total).coerceIn(0f, 1f))
+            } else {
+                val req = Request.Builder().url(url).header("User-Agent", ua).get().build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code} downloading file")
+                    val body = resp.body ?: error("Empty download body")
+                    val total = body.contentLength().takeIf { it > 0 } ?: expectedBytes
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmp).use { output ->
+                            val buf = ByteArray(16 * 1024)
+                            var readTotal = 0L
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                output.write(buf, 0, n)
+                                readTotal += n
+                                if (total > 0) onProgress((readTotal.toFloat() / total).coerceIn(0f, 1f))
+                            }
                         }
                     }
                 }
             }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            onProgress(1f)
+        } catch (e: Throwable) {
+            runCatching { if (tmp.exists()) tmp.delete() }
+            throw e
         }
-        if (target.exists()) target.delete()
-        if (!tmp.renameTo(target)) {
-            tmp.copyTo(target, overwrite = true)
-            tmp.delete()
-        }
-        onProgress(1f)
     }
 
     private fun exportToSafFolder(source: File, treeUriString: String, displayName: String, ext: String): String? {

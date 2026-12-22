@@ -18,12 +18,15 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -93,25 +96,33 @@ class MusicPlaybackService : MediaSessionService() {
             userAgent = StreamResolverClient.VISIONOS_UA,
         )
 
-        // Fast-start LoadControl: starts audio after just 350ms buffered instead of ExoPlayer's 2500ms default!
+        // Full-song resilient buffer: starts in just 350ms, then caches up to 5 minutes ahead (~4 MB Opus)
+        // so driving through tunnels or brief cellular dead zones NEVER interrupts the active song!
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 50_000,
+                /* minBufferMs = */ 60_000,
+                /* maxBufferMs = */ 300_000,
                 /* bufferForPlaybackMs = */ 350,
-                /* bufferForPlaybackAfterRebufferMs = */ 900,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_200,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
+
+        // Fast fail-over policy for expired/IP-bound YouTube 403/410 URLs (0ms wasted -> immediate fresh URL re-resolve)
+        // while keeping bounded retries on transient socket blips!
+        val loadErrorPolicy = createLoadErrorHandlingPolicy()
 
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(loadErrorPolicy)
+
         val exo = ExoPlayer.Builder(this, renderersFactory)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -215,6 +226,18 @@ class MusicPlaybackService : MediaSessionService() {
                 }
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
+
+            override fun onPlaybackResumption(
+                mediaSession: MediaSession,
+                controllerInfo: MediaSession.ControllerInfo,
+            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                controller.resumeFromColdStart()
+                val cur = exo.currentMediaItem
+                val items = if (cur != null) listOf(cur) else emptyList()
+                return Futures.immediateFuture(
+                    MediaSession.MediaItemsWithStartPosition(items, 0, exo.currentPosition.coerceAtLeast(0L))
+                )
+            }
         }
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
@@ -286,16 +309,33 @@ class MusicPlaybackService : MediaSessionService() {
                 }
         }
 
+        // Keep Foreground Service actively promoted while playing, transitioning, or recovering from a signal drop
+        serviceScope.launch {
+            controller.state
+                .map { Triple(it.isPlaying, it.isBuffering, it.isWaitingForNetwork) }
+                .distinctUntilChanged()
+                .collect {
+                    if (controller.shouldStayInForeground()) {
+                        runCatching { onUpdateNotification(session, /* startInForegroundRequired = */ true) }
+                    }
+                }
+        }
+
         // Observe styled notification metadata (album art style + subtitle mode) and refresh Android/One UI notification live!
         serviceScope.launch {
             controller.notificationMetadata.collect { meta ->
                 latestStyledMeta = meta
                 if (meta != null) {
+                    val expectedTrackId = controller.state.value.currentTrack?.id
                     // 1. Update ExoPlayer's live MediaItem metadata in-place (seamless, zero audio interruption)
-                    //    so Media3's MediaSessionLegacyStub & DefaultMediaNotificationProvider redraw artwork immediately!
+                    //    GUARDED by matching mediaId so async artwork renders NEVER corrupt a gaplessly advanced next track!
                     runCatching {
                         val curItem = exo.currentMediaItem
-                        if (curItem != null && exo.mediaItemCount > 0 && !controller.state.value.videoMode) {
+                        if (curItem != null &&
+                            exo.mediaItemCount > 0 &&
+                            !controller.state.value.videoMode &&
+                            (expectedTrackId == null || curItem.mediaId == expectedTrackId)
+                        ) {
                             val idx = exo.currentMediaItemIndex.coerceIn(0, exo.mediaItemCount - 1)
                             exo.replaceMediaItem(idx, curItem.buildUpon().setMediaMetadata(meta).build())
                         }
@@ -314,7 +354,9 @@ class MusicPlaybackService : MediaSessionService() {
                             listener.onEvents(sessionPlayer, events)
                         }
                     }
-                    runCatching { onUpdateNotification(session, /* startInForegroundRequired = */ false) }
+                    runCatching {
+                        onUpdateNotification(session, /* startInForegroundRequired = */ controller.shouldStayInForeground())
+                    }
                 }
             }
         }
@@ -383,12 +425,26 @@ class MusicPlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        return START_STICKY
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        val keepFg = startInForegroundRequired ||
+            ((application as? MusicApplication)?.container?.playerController?.shouldStayInForeground() == true)
+        super.onUpdateNotification(session, keepFg)
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         val app = application as? MusicApplication
-        app?.container?.playerController?.flushHistoryNow()
-        val shouldStop = app?.container?.playerController?.shouldStopOnTaskRemoved() ?: true
+        val pc = app?.container?.playerController
+        pc?.flushHistoryNow()
+        val shouldStop = pc?.shouldStopOnTaskRemoved() ?: false
+        val keepAlive = pc?.shouldStayInForeground() == true
         val p = player
-        if (shouldStop || p == null || !p.playWhenReady || p.mediaItemCount == 0) {
+        if (shouldStop || (!keepAlive && (p == null || !p.playWhenReady || p.mediaItemCount == 0))) {
             p?.run {
                 pause()
                 stop()
@@ -419,5 +475,19 @@ class MusicPlaybackService : MediaSessionService() {
         private const val CMD_REWIND_10 = "com.danzy.music.ACTION_REWIND_10"
         private const val CMD_FORWARD_10 = "com.danzy.music.ACTION_FORWARD_10"
         private const val CMD_STOP_CLOSE = "com.danzy.music.ACTION_STOP_CLOSE"
+
+        @OptIn(UnstableApi::class)
+        internal fun createLoadErrorHandlingPolicy(): LoadErrorHandlingPolicy = object : DefaultLoadErrorHandlingPolicy(3) {
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                val err = loadErrorInfo.exception
+                if (err is StreamExpiredHttpException) return C.TIME_UNSET
+                if (err is HttpDataSource.InvalidResponseCodeException &&
+                    (err.responseCode == 403 || err.responseCode == 410 || err.responseCode == 404)
+                ) {
+                    return C.TIME_UNSET
+                }
+                return super.getRetryDelayMsFor(loadErrorInfo).coerceAtMost(3_000L)
+            }
+        }
     }
 }

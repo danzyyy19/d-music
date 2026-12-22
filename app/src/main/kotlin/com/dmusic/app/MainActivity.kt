@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -147,6 +148,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
 
     val settings by vm.settings.collectAsStateWithLifecycle()
     val playback by vm.playbackState.collectAsStateWithLifecycle()
+    val networkStatus by vm.networkStatus.collectAsStateWithLifecycle()
     val exoPlayer by vm.container.playerController.exoPlayerFlow.collectAsStateWithLifecycle()
     val session by vm.session.collectAsStateWithLifecycle()
     val authMessage by vm.authMessage.collectAsStateWithLifecycle()
@@ -676,6 +678,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                                         onSetNotifSubtitleMode = vm::setNotifSubtitleMode,
                                         onSetShowMiniLyricsOnPlayer = vm::setShowMiniLyricsOnPlayer,
                                         onSetMiniLyricsOptions = vm::setMiniLyricsOptions,
+                                        onSetMiniLyricsFontSp = vm::setMiniLyricsFontSp,
                                         onSetLockscreenEnabled = vm::setLockscreenEnabled,
                                         onSetLockscreenStyle = vm::setLockscreenStyle,
                                         onSetLockscreenClockStyle = vm::setLockscreenClockStyle,
@@ -926,6 +929,7 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                         },
                         onToggleMiniLyrics = vm::setShowMiniLyricsOnPlayer,
                         onSetMiniLyricsOptions = vm::setMiniLyricsOptions,
+                        onSetMiniLyricsFontSp = vm::setMiniLyricsFontSp,
                         jamState = jam,
                         karaokeLaunchToken = karaokeLaunchToken,
                         onKeepScreenActiveChange = { keep -> lyricsOrVideoWakeActive = keep },
@@ -1091,6 +1095,71 @@ private fun MusicAppRoot(vm: MusicAppViewModel) {
                         onUninstallOld = vm::openUninstallCurrentApp,
                         onDismiss = vm::dismissUpdatePrompt,
                     )
+                }
+
+                // Clear top floating notification banner whenever device loses internet connectivity
+                AnimatedVisibility(
+                    visible = !networkStatus.isOnline && splashShown,
+                    enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(tween(200)),
+                    exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(tween(180)),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = 6.dp, start = 16.dp, end = 16.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFF2B1318).copy(alpha = 0.94f),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.border(
+                            0.9.dp,
+                            Color(0xFFFF7B7B).copy(alpha = 0.45f),
+                            RoundedCornerShape(14.dp),
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WifiOff,
+                                contentDescription = "Offline",
+                                tint = Color(0xFFFF8A80),
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = if (playback.isWaitingForNetwork) {
+                                    "Tidak ada internet · Menunggu sambungan ulang..."
+                                } else {
+                                    "Tidak tersambung internet · Lagu offline tetap tersedia"
+                                },
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (!nowPlayingOpen && downloads.isNotEmpty()) {
+                                Text(
+                                    text = "Offline",
+                                    color = Color(0xFFFFB4AB),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.12f))
+                                        .clickable {
+                                            vm.closeDetail()
+                                            selectedTab = RootTab.Library
+                                            vm.openAllOfflinePlaylist()
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Quiet floating feedback pill with optional Undo action (Light & Dark aware)

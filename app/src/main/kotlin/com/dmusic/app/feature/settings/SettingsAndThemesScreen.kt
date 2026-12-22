@@ -305,6 +305,7 @@ fun SettingsAndThemesScreen(
     onSetNotifSubtitleMode: (NotificationSubtitleMode) -> Unit,
     onSetShowMiniLyricsOnPlayer: (Boolean) -> Unit = {},
     onSetMiniLyricsOptions: (Boolean, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onSetMiniLyricsFontSp: (Int) -> Unit = {},
     onSetLockscreenEnabled: (Boolean) -> Unit = {},
     onSetLockscreenStyle: (com.dmusic.app.core.vault.LockscreenStyle) -> Unit = {},
     onSetLockscreenClockStyle: (com.dmusic.app.core.vault.LockscreenClockStyle) -> Unit = {},
@@ -749,10 +750,52 @@ fun SettingsAndThemesScreen(
             }
 
             SettingsPage.Playback -> {
+                val pm = remember(context) { context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager }
+                var isBatteryUnrestricted by remember {
+                    mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true)
+                }
+                val lifeOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                androidx.compose.runtime.DisposableEffect(lifeOwner) {
+                    val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+                        if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            isBatteryUnrestricted = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                        }
+                    }
+                    lifeOwner.lifecycle.addObserver(obs)
+                    onDispose { lifeOwner.lifecycle.removeObserver(obs) }
+                }
                 SettingsSubPageScaffold(
                     title = page.title,
                     onBack = { activePage = SettingsPage.Root },
                 ) {
+                    item(key = "pb_battery") {
+                        FlatNavRow(
+                            title = "Bebas penghemat baterai",
+                            value = if (isBatteryUnrestricted) "Aktif" else "Atur sekarang",
+                            subtitle = if (isBatteryUnrestricted) {
+                                "D'Music bebas dari pembatasan tidur latar belakang (aman saat layar mati & menyetir)"
+                            } else {
+                                "Sangat disarankan di HP Samsung agar musik tidak pernah berhenti atau tertutup saat layar terkunci"
+                            },
+                        ) {
+                            runCatching {
+                                @Suppress("BatteryLife")
+                                val reqIntent = Intent(
+                                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}"),
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(reqIntent)
+                            }.onFailure {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item(key = "pb_div_top") { FlatDivider() }
                     item(key = "pb_stop") {
                         FlatSwitchRow("Berhenti saat aplikasi ditutup", "Hentikan musik & notifikasi saat aplikasi di-swipe tutup", settings.stopOnAppClose, onSetStopOnAppClose)
                     }
@@ -866,13 +909,22 @@ fun SettingsAndThemesScreen(
                     item(key = "lyr_mini_div") { FlatDivider() }
                     item(key = "lyr_mini_toggle") {
                         FlatSwitchRow(
-                            "Lirik 1 baris di bawah sampul",
-                            "Angkat sampul album sedikit & tampilkan lirik aktif di layar Pemutar",
+                            "Lirik karaoke transparan di pemutar",
+                            "Angkat sampul album sedikit & tampilkan lirik mengalir per huruf tanpa kotak",
                             settings.showMiniLyricsOnPlayer,
                             onSetShowMiniLyricsOnPlayer,
                         )
                     }
                     if (settings.showMiniLyricsOnPlayer) {
+                        item(key = "lyr_mini_size") {
+                            FlatSliderRow(
+                                label = "Ukuran teks Lirik Mini",
+                                valueText = "${settings.miniLyricsFontSp} sp",
+                                value = settings.miniLyricsFontSp.toFloat(),
+                                range = 14f..28f,
+                                onValueChange = { onSetMiniLyricsFontSp(kotlin.math.round(it).toInt()) },
+                            )
+                        }
                         item(key = "lyr_mini_orig") {
                             FlatSwitchRow(
                                 "Tampilkan lirik asli (Lirik Mini)",

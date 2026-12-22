@@ -173,6 +173,7 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     )
     val playbackState = container.playerController.state
     val playbackPositionMs = container.playerController.positionMs
+    val networkStatus = container.networkMonitor.status
     val session = container.musicApi.session
     val jamState = container.jamClient.state
     val discordState = container.discordRpc.state
@@ -272,6 +273,34 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         }
         viewModelScope.launch {
             container.playerController.events.collect { (msg, isErr) -> showToast(msg, isErr) }
+        }
+        viewModelScope.launch {
+            var prevOnline = container.networkMonitor.isOnline
+            container.networkMonitor.status.collect { st ->
+                if (prevOnline && !st.isOnline) {
+                    if (!settings.value.offlineMode) {
+                        val pb = playbackState.value
+                        val recovering = pb.isPlaying || pb.isBuffering || pb.isWaitingForNetwork
+                        container.networkMonitor.showOfflineSystemNotification(
+                            isRecoveringPlayback = recovering,
+                            trackTitle = pb.currentTrack?.title,
+                        )
+                        showToast(
+                            if (recovering) "Tidak tersambung internet — menunggu sambungan ulang"
+                            else "Tidak tersambung internet · Lagu offline tetap tersedia",
+                            isError = true,
+                        )
+                    }
+                } else if (!prevOnline && st.isOnline) {
+                    container.networkMonitor.dismissOfflineSystemNotification()
+                    showToast("Kembali tersambung ke internet")
+                    if (!settings.value.offlineMode) {
+                        if (_home.value.error != null || _home.value.page.shelves.isEmpty()) loadHome()
+                        if (_explore.value.error != null) loadExplore()
+                    }
+                }
+                prevOnline = st.isOnline
+            }
         }
         viewModelScope.launch(Dispatchers.IO) {
             _searchHistory.value = container.database.listSearchHistory()
@@ -1671,6 +1700,7 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     fun setMiniLyricsOptions(showOriginal: Boolean, showRoman: Boolean, showTrans: Boolean) = viewModelScope.launch {
         container.preferences.setMiniLyricsOptions(showOriginal, showRoman, showTrans)
     }
+    fun setMiniLyricsFontSp(sp: Int) = viewModelScope.launch { container.preferences.setMiniLyricsFontSp(sp) }
     fun setLockscreenEnabled(on: Boolean) = viewModelScope.launch {
         container.preferences.setLockscreenEnabled(on)
         showToast(if (on) "Layar Kunci D'Music diaktifkan" else "Layar Kunci D'Music dinonaktifkan")

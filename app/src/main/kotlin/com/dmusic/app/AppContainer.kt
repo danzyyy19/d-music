@@ -16,6 +16,7 @@ import com.dmusic.app.core.network.DynamicProxyController
 import com.dmusic.app.core.network.MusicApiClient
 import com.dmusic.app.core.network.MusicRepository
 import com.dmusic.app.core.network.NetworkFactory
+import com.dmusic.app.core.network.NetworkMonitor
 import com.dmusic.app.core.network.StreamResolverClient
 import com.dmusic.app.core.player.PlayerController
 import com.dmusic.app.core.player.TenBandEqAudioProcessor
@@ -33,6 +34,7 @@ class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
 
     val proxyController: DynamicProxyController = DynamicProxyController()
+    val networkMonitor: NetworkMonitor = NetworkMonitor(appContext)
 
     // 3 isolated OkHttp Dispatchers & ConnectionPools sharing one ResilientDns cache:
     // - httpClient: interactive Search, InnerTube API & Audio/Video Streaming
@@ -66,6 +68,7 @@ class AppContainer(context: Context) {
     val playerController: PlayerController = PlayerController(
         context = appContext,
         http = httpClient,
+        networkMonitor = networkMonitor,
         ytm = musicRepository,
         lyricsRepo = lyricsRepository,
         db = database,
@@ -93,6 +96,15 @@ class AppContainer(context: Context) {
             httpClient.connectionPool.evictAll()
             imageHttpClient.connectionPool.evictAll()
             backgroundHttpClient.connectionPool.evictAll()
+        }
+        networkMonitor.registerListener { prev, cur ->
+            // On Wi-Fi <-> 4G/5G handoff or reconnect, immediately drop half-open NAT sockets!
+            if (cur.isOnline && (!prev.isOnline || cur.networkGeneration != prev.networkGeneration)) {
+                httpClient.connectionPool.evictAll()
+                imageHttpClient.connectionPool.evictAll()
+                backgroundHttpClient.connectionPool.evictAll()
+            }
+            playerController.onNetworkStatusChanged(prev, cur)
         }
         playerController.attachJamHostBridge(
             onStateChange = { queue, idx, vid, posMs, playing ->

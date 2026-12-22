@@ -639,6 +639,13 @@ class AppUpdater(
         const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
         val BUNDLED_CHANGELOG: String = """
+            v0.5.2 - Perbaikan Total Pemutaran Mode Sleep / Menyetir, Lirik Mini Karaoke Transparan, Notifikasi Offline & Seret Antrean
+            • Perbaikan total akar bug musik macet, gagal lanjut otomatis, & aplikasi/notifikasi hilang saat HP mode sleep (terutama saat menyetir & pindah menara seluler): pre-queue lagu berikutnya secara native gapless di ExoPlayer, buffer penuh 5 menit per lagu, pemulihan koneksi otomatis persisten via ConnectivityManager (anti-menyerah saat sinyal lemah/terputus), Buffering Stall Watchdog 14 detik, deteksi cepat URL IP-bound 403/410, penghapusan clearMediaItems() yang sebelumnya memutus Foreground Service, pengurangan 97% bangun CPU saat layar mati (anti-Freecess Samsung), dukungan Media Resumption Bluetooth mobil, default stopOnAppClose=false, serta tombol 1 ketuk Bebas Penghemat Baterai di Setelan › Pemutaran
+            • Desain ulang Lirik Mini di bawah sampul album: 100% transparan tanpa kotak/bingkai, animasi sapuan karaoke mengalir per huruf seperti tampilan penuh, ukuran teks lebih besar dan dapat diatur bebas (14–28 sp lewat slider/preset dengan menahan lirik atau chip Ukuran)
+            • Notifikasi & banner status koneksi internet: otomatis menampilkan banner melayang & notifikasi sistem senyap saat HP tidak tersambung internet lalu otomatis hilang & melanjutkan musik begitu sinyal kembali
+            • Fitur urutkan antrean baru tanpa klik panah: tombol "Atur" di tab Antrean + tahan & seret (drag & drop) lagu ke atas/bawah dengan umpan balik haptik & auto-scroll tepi layar
+            • Audit bug krusial tambahan: pemulihan Widget Layar Utama & Bluetooth dari cold-start, pembersihan berkas .part unduhan gagal + 3x retry chunk, guard metadata notifikasi saat transisi gapless, penerusan perintah tamu Jam untuk Previous & Jump, dan retry otomatis Smart Radio saat kembali online
+
             v0.5.1 - Landscape Adaptif Tanpa Reload, Perbaikan Total Jam & Shazam, Lirik Mini, Layar Kunci Kustom & Bahasa Lengkap
             • Memperbaiki bug rotasi Portrait ↔ Landscape yang sebelumnya me-reload aplikasi + menambahkan tata letak Landscape adaptif (Now Playing 2 kolom studio & bilah bawah terpadu Mini-Player + Navbar)
             • Memperbaiki akar bug Dengarkan Bersama (Jam): menyertakan objek "by" wajib protokol ytm-rs agar room tidak putus saat ganti/putar lagu, sinkronisasi penuh antrean/judul/sampul/milidetik, auto-reconnect, izin kontrol tamu, serta tombol Karaoke Bersama

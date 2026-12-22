@@ -1121,5 +1121,20 @@ class MusicAppTest {
             origin = com.dmusic.app.core.model.StreamOrigin.Local,
         )
         assertTrue(localStream.qualityBadge.startsWith("Lokal"))
+
+        // v0.5.2 background playback resilience & defaults
+        val defaultSettings = com.dmusic.app.core.vault.UserSettings()
+        assertFalse("stopOnAppClose should default to false so sleep/car playback never dies on task removal!", defaultSettings.stopOnAppClose)
+        assertEquals(18, defaultSettings.miniLyricsFontSp)
+        assertEquals(1_500L, com.dmusic.app.core.player.PlayerController.computeRecoveryBackoffMs(0))
+        assertEquals(3_000L, com.dmusic.app.core.player.PlayerController.computeRecoveryBackoffMs(1))
+        assertEquals(12_000L, com.dmusic.app.core.player.PlayerController.computeRecoveryBackoffMs(10))
+
+        val expiredEx = com.dmusic.app.core.player.StreamExpiredHttpException(403, "HTTP 403 fetching range 0-65535")
+        assertEquals(403, expiredEx.code)
+        val flowParts = LyricsParser.buildTimedPartsForText("Biarkan nada ini mengalir pelan", 10_000, 3_000)
+        assertEquals(5, flowParts.size)
+        assertEquals(10_000, flowParts.first().startMs)
+        assertTrue(flowParts.last().endMs >= 12_900)
     }
 }

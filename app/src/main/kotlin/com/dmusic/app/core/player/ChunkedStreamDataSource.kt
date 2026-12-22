@@ -35,6 +35,8 @@ import kotlin.math.min
  * 5. Automatic failover to YouTube's embedded backup CDN cluster (`secondHost`) AND clean fallback
  *    to standard `OkHttpDataSource` if a URL rejects `&range=`.
  */
+class StreamExpiredHttpException(val code: Int, message: String) : IOException(message)
+
 @OptIn(UnstableApi::class)
 class ChunkedStreamDataSource(
     private val httpClient: OkHttpClient,
@@ -49,9 +51,9 @@ class ChunkedStreamDataSource(
     }
 
     private val streamHttp: OkHttpClient = httpClient.newBuilder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(7, TimeUnit.SECONDS)
-        .callTimeout(9, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(16, TimeUnit.SECONDS)
         .build()
 
     private var delegate: DataSource? = null
@@ -116,8 +118,9 @@ class ChunkedStreamDataSource(
                 fetchChunkWithFailover(readPosition, firstSize)
             } catch (e: IOException) {
                 if (closed || e is InterruptedIOException) throw e
-                // If chunked &range= returned HTTP 400/403, seamlessly fall back to standard OkHttpDataSource!
-                if (e.message?.contains("HTTP 403") == true || e.message?.contains("HTTP 400") == true) {
+                // On initial open at position 0, if &range= returned HTTP 400/403, try standard OkHttpDataSource once;
+                // if mid-track seek/resume gets 403/410, surface StreamExpiredHttpException immediately so we re-resolve URL!
+                if (readPosition == 0L && (e.message?.contains("HTTP 403") == true || e.message?.contains("HTTP 400") == true)) {
                     runCatching { Log.w(TAG, "Chunked range rejected (${e.message}), falling back to standard OkHttpDataSource") }
                     return openFallbackDelegate(dataSpec)
                 }
@@ -248,7 +251,8 @@ class ChunkedStreamDataSource(
 
     private fun fetchChunkWithFailover(start: Long, size: Long): ByteArray {
         var lastError: IOException? = null
-        for (attempt in 0 until 2) {
+        val maxAttempts = 3
+        for (attempt in 0 until maxAttempts) {
             if (closed || Thread.currentThread().isInterrupted) {
                 throw InterruptedIOException("Stream load cancelled")
             }
@@ -259,15 +263,28 @@ class ChunkedStreamDataSource(
                     throw e
                 }
                 lastError = e
-                // On first failure, immediately switch to YouTube's backup server cluster (`secondHost`)!
+                // If HTTP 403/410 (IP-bound URL changed during cell handoff or expired), try backup cluster once then fail fast
+                // so PlayerController immediately fetches a fresh URL instead of spinning on a dead URL!
+                if (e is StreamExpiredHttpException) {
+                    if (attempt == 0) {
+                        val backup = secondHost(activeUrl)
+                        if (backup != null && backup != activeUrl) {
+                            activeUrl = backup
+                            continue
+                        }
+                    }
+                    throw e
+                }
                 if (attempt == 0) {
                     val backup = secondHost(activeUrl)
                     if (backup != null && backup != activeUrl) {
                         activeUrl = backup
                         continue
                     }
+                }
+                if (attempt < maxAttempts - 1) {
                     try {
-                        Thread.sleep(150L)
+                        Thread.sleep(if (attempt == 0) 250L else 600L)
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                         throw InterruptedIOException("Interrupted during retry backoff")
@@ -297,6 +314,9 @@ class ChunkedStreamDataSource(
             }
             call.execute().use { resp ->
                 if (!resp.isSuccessful) {
+                    if (resp.code == 403 || resp.code == 410) {
+                        throw StreamExpiredHttpException(resp.code, "HTTP ${resp.code} fetching range $a-$b")
+                    }
                     throw IOException("HTTP ${resp.code} fetching range $a-$b")
                 }
                 return resp.body?.bytes() ?: ByteArray(0)

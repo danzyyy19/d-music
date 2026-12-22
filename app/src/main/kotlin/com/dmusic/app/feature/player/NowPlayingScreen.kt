@@ -12,13 +12,20 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -26,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.zIndex
 import androidx.compose.runtime.rememberCoroutineScope
 import coil3.compose.SubcomposeAsyncImage
 import coil3.request.ImageRequest
@@ -72,8 +80,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Check
@@ -508,6 +514,7 @@ fun NowPlayingScreen(
     onOpenAlbum: (Track) -> Unit = {},
     onToggleMiniLyrics: (Boolean) -> Unit = {},
     onSetMiniLyricsOptions: (Boolean, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onSetMiniLyricsFontSp: (Int) -> Unit = {},
     jamState: com.dmusic.app.core.jam.JamUiState = com.dmusic.app.core.jam.JamUiState(),
     karaokeLaunchToken: Int = 0,
     onKeepScreenActiveChange: (Boolean) -> Unit = {},
@@ -879,8 +886,10 @@ fun NowPlayingScreen(
             showOriginal = settings.miniLyricsShowOriginal,
             showRomanization = settings.miniLyricsShowRomanization,
             showTranslation = settings.miniLyricsShowTranslation,
+            fontSizeSp = settings.miniLyricsFontSp,
             onToggleEnabled = onToggleMiniLyrics,
             onSaveOptions = onSetMiniLyricsOptions,
+            onSetFontSp = onSetMiniLyricsFontSp,
             onDismiss = { showMiniLyricsDialog = false },
         )
     }
@@ -892,8 +901,10 @@ private fun MiniLyricsCustomizeDialog(
     showOriginal: Boolean,
     showRomanization: Boolean,
     showTranslation: Boolean,
+    fontSizeSp: Int,
     onToggleEnabled: (Boolean) -> Unit,
     onSaveOptions: (Boolean, Boolean, Boolean) -> Unit,
+    onSetFontSp: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
@@ -901,6 +912,7 @@ private fun MiniLyricsCustomizeDialog(
     var localOrig by remember(showOriginal) { mutableStateOf(showOriginal) }
     var localRoman by remember(showRomanization) { mutableStateOf(showRomanization) }
     var localTrans by remember(showTranslation) { mutableStateOf(showTranslation) }
+    var localFontSp by remember(fontSizeSp) { mutableIntStateOf(fontSizeSp.coerceIn(14, 28)) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -928,11 +940,86 @@ private fun MiniLyricsCustomizeDialog(
                     }
                 }
                 Text(
-                    "Tampilkan 1 baris lirik sinkron tepat di bawah sampul album saat memutar lagu.",
+                    "Lirik karaoke transparan yang mengalir per huruf di bawah sampul album. Tahan teks lirik untuk membuka pengaturan ini.",
                     color = visuals.textDim,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                 )
+                // Live font size preview
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF121218))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Biarkan nada ini mengalir pelan...",
+                        color = Color.White,
+                        fontFamily = visuals.lyricFont,
+                        fontSize = localFontSp.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Ukuran Teks", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            "${localFontSp} sp",
+                            color = visuals.accent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                        )
+                    }
+                    Slider(
+                        value = localFontSp.toFloat(),
+                        onValueChange = { localFontSp = kotlin.math.round(it).toInt().coerceIn(14, 28) },
+                        onValueChangeFinished = { onSetFontSp(localFontSp) },
+                        valueRange = 14f..28f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = visuals.accent,
+                            activeTrackColor = visuals.accent,
+                            inactiveTrackColor = visuals.text.copy(alpha = 0.14f),
+                        ),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(15 to "Kecil", 18 to "Sedang", 22 to "Besar", 26 to "Ekstra").forEach { (sz, lbl) ->
+                            val picked = localFontSp == sz
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (picked) visuals.accent else visuals.text.copy(alpha = 0.08f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        localFontSp = sz
+                                        onSetFontSp(sz)
+                                    },
+                            ) {
+                                Text(
+                                    text = lbl,
+                                    color = if (picked) Color.White else visuals.text,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1005,12 +1092,13 @@ private fun InlineMiniLyricsStrip(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val visuals = LocalAppVisuals.current
+    val haptics = LocalHapticFeedback.current
     val lyricData = state.activeLyrics
     val effectiveOffset = state.songLyricOffsetMs ?: settings.lyricOffsetMs
-    val lyricPosMs = (positionMs + effectiveOffset - if (state.videoMode) state.videoOffsetMs else 0L).coerceAtLeast(0L)
+    val leadMs = if (lyricData?.sync == com.dmusic.app.core.model.LyricSync.Word) 150L else 115L
+    val lyricPosMs = (positionMs + leadMs + effectiveOffset - if (state.videoMode) state.videoOffsetMs else 0L).coerceAtLeast(0L)
     val lines = lyricData?.lines.orEmpty()
-    val activeIdx = remember(lines, lyricPosMs / 100L) {
+    val activeIdx = remember(lines, lyricPosMs / 60L) {
         if (lines.isEmpty()) -1
         else lines.indexOfLast { !it.isInstrumental && it.startMs <= lyricPosMs }.coerceAtLeast(-1)
     }
@@ -1020,93 +1108,86 @@ private fun InlineMiniLyricsStrip(
     val showAny = settings.miniLyricsShowOriginal || settings.miniLyricsShowRomanization || settings.miniLyricsShowTranslation
     if (!showAny) return
 
-    Row(
+    // Completely transparent, frameless karaoke lyrics floating smoothly under the album art!
+    // Tap -> Full Lyrics view | Long-press -> Customize size & display layers
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.09f))
-            .border(0.7.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
-            .clickable(onClick = onOpenFullLyrics)
-            .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .pointerInput(onOpenFullLyrics, onOpenSettings) {
+                detectTapGestures(
+                    onTap = { onOpenFullLyrics() },
+                    onLongPress = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onOpenSettings()
+                    },
+                )
+            }
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.Center,
-        ) {
-            when {
-                state.lyricsBundle.loading -> {
+        when {
+            state.lyricsBundle.loading -> {
+                Text(
+                    text = "Memuat lirik...",
+                    color = Color.White.copy(alpha = 0.48f),
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            activeLine == null -> {
+                val pulseTrans = rememberInfiniteTransition(label = "miniInst")
+                val pulse by pulseTrans.animateFloat(
+                    initialValue = 0.35f,
+                    targetValue = 0.85f,
+                    animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
+                    label = "miniInstDot",
+                )
+                if (lines.isEmpty()) {
                     Text(
-                        "Memuat lirik...",
-                        color = Color.White.copy(alpha = 0.56f),
-                        fontSize = 12.sp,
+                        text = "Lirik tidak tersedia",
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 13.sp,
                         textAlign = TextAlign.Center,
                     )
-                }
-                activeLine == null -> {
-                    Text(
-                        if (lines.isEmpty()) "Lirik tidak tersedia" else "♪  •  •  •  ♪",
-                        color = Color.White.copy(alpha = 0.62f),
-                        fontSize = 12.sp,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-                else -> {
-                    AnimatedContent(
-                        targetState = activeIdx,
-                        transitionSpec = {
-                            (fadeIn(tween(220, easing = ease)) + slideInVertically(tween(240, easing = ease)) { it / 2 }) togetherWith
-                                (fadeOut(tween(140, easing = ease)) + slideOutVertically(tween(160, easing = ease)) { -it / 2 })
-                        },
-                        label = "inline_mini_lyric",
-                    ) { idx ->
-                        val ln = lines.getOrNull(idx) ?: activeLine
-                        val orig = ln.text.takeIf { settings.miniLyricsShowOriginal && it.isNotBlank() }
-                        val rom = ln.romanization?.takeIf { settings.miniLyricsShowRomanization && it.isNotBlank() }
-                        val trans = ln.translation?.takeIf { settings.miniLyricsShowTranslation && it.isNotBlank() }
-                        val primaryText = orig ?: rom ?: trans ?: ln.text
-
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = primaryText,
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+                } else {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    ) {
+                        repeat(3) { i ->
+                            val a = ((pulse + i * 0.16f) % 1f).coerceIn(0.25f, 0.90f)
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = a)),
                             )
-                            if (orig != null && rom != null && rom != orig) {
-                                Text(
-                                    text = rom,
-                                    color = visuals.accent.copy(alpha = 0.92f),
-                                    fontSize = 11.sp,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (trans != null && trans != primaryText) {
-                                Text(
-                                    text = trans,
-                                    color = Color.White.copy(alpha = 0.72f),
-                                    fontSize = 11.sp,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
                         }
                     }
                 }
             }
-        }
-        IconButton(onClick = onOpenSettings, modifier = Modifier.size(30.dp)) {
-            Icon(Icons.Rounded.Tune, "Atur lirik mini", tint = Color.White.copy(alpha = 0.65f), modifier = Modifier.size(16.dp))
+            else -> {
+                AnimatedContent(
+                    targetState = activeIdx,
+                    transitionSpec = {
+                        (fadeIn(tween(240, easing = ease)) + slideInVertically(tween(260, easing = ease)) { it / 3 }) togetherWith
+                            (fadeOut(tween(150, easing = ease)) + slideOutVertically(tween(170, easing = ease)) { -it / 3 })
+                    },
+                    label = "inline_mini_karaoke",
+                ) { idx ->
+                    val ln = lines.getOrNull(idx) ?: activeLine
+                    KaraokeFlowingMiniLine(
+                        line = ln,
+                        sync = lyricData?.sync ?: com.dmusic.app.core.model.LyricSync.Line,
+                        effectiveMs = lyricPosMs,
+                        fontSizeSp = settings.miniLyricsFontSp.coerceIn(14, 28).toFloat(),
+                        showOriginal = settings.miniLyricsShowOriginal,
+                        showRomanization = settings.miniLyricsShowRomanization,
+                        showTranslation = settings.miniLyricsShowTranslation,
+                    )
+                }
+            }
         }
     }
 }
@@ -1170,7 +1251,8 @@ private fun PlayerMainPane(
     val showMiniLyrics = settings.showMiniLyricsOnPlayer && !state.videoMode
     val portraitArtFrac by animateFloatAsState(
         targetValue = when {
-            isLandscape -> if (showMiniLyrics) 0.72f else 0.84f
+            isLandscape -> if (showMiniLyrics) 0.70f else 0.84f
+            showMiniLyrics && settings.miniLyricsFontSp >= 22 -> 0.62f
             showMiniLyrics -> 0.68f
             else -> 0.88f
         },
@@ -1752,6 +1834,14 @@ private fun PlayerMainPane(
                     highlight = settings.showMiniLyricsOnPlayer,
                     onClick = onToggleMiniLyrics,
                 )
+                if (settings.showMiniLyricsOnPlayer) {
+                    QuickActionChip(
+                        icon = Icons.Rounded.Tune,
+                        label = "Ukuran ${settings.miniLyricsFontSp}sp",
+                        highlight = false,
+                        onClick = onOpenMiniLyricsSettings,
+                    )
+                }
                 QuickActionChip(
                     icon = Icons.Rounded.Lyrics,
                     label = strings.tabLyrics,
@@ -2352,15 +2442,81 @@ private fun QueuePane(
     onClearUpcomingQueue: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
+    val haptics = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
     var filterQuery by remember { mutableStateOf("") }
-    val indexedQueue = remember(state.queue, filterQuery) {
-        val q = filterQuery.trim().lowercase()
-        state.queue.mapIndexed { idx, t -> idx to t }.filter { (_, t) ->
-            q.isEmpty() || t.title.lowercase().contains(q) || t.artistLine.lowercase().contains(q)
+    var reorderMode by remember { mutableStateOf(false) }
+    var draggedIndex by remember { mutableStateOf<Int?>(null) }
+    var draggedOffsetY by remember { mutableFloatStateOf(0f) }
+
+    val queueRef = rememberUpdatedState(state.queue)
+    val onMoveRef = rememberUpdatedState(onMoveQueueIndex)
+
+    // Smooth auto-scroll when dragging a song near the top or bottom edge of the Queue list
+    LaunchedEffect(draggedIndex != null) {
+        if (draggedIndex == null) return@LaunchedEffect
+        while (draggedIndex != null) {
+            val dIdx = draggedIndex ?: break
+            val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == dIdx + 1 }
+            if (info != null) {
+                val viewportTop = listState.layoutInfo.viewportStartOffset
+                val viewportBottom = listState.layoutInfo.viewportEndOffset
+                val itemCenter = info.offset + info.size / 2f + draggedOffsetY
+                val scrollStep = when {
+                    itemCenter < viewportTop + 120f -> -18f
+                    itemCenter > viewportBottom - 120f -> 18f
+                    else -> 0f
+                }
+                if (scrollStep != 0f) {
+                    val consumed = listState.scrollBy(scrollStep)
+                    if (consumed != 0f) {
+                        draggedOffsetY += consumed
+                    }
+                }
+            }
+            delay(16L)
+        }
+    }
+
+    fun applyDragDelta(deltaY: Float) {
+        var cur = draggedIndex ?: return
+        draggedOffsetY += deltaY
+        val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == cur + 1 }
+        val stepPx = (info?.size?.toFloat()?.takeIf { it > 40f } ?: 168f)
+        val threshold = stepPx * 0.52f
+        val maxIdx = queueRef.value.lastIndex
+
+        while (draggedOffsetY > threshold && cur < maxIdx) {
+            onMoveRef.value(cur, cur + 1)
+            cur++
+            draggedIndex = cur
+            draggedOffsetY -= stepPx
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        while (draggedOffsetY < -threshold && cur > 0) {
+            onMoveRef.value(cur, cur - 1)
+            cur--
+            draggedIndex = cur
+            draggedOffsetY += stepPx
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    val indexedQueue = remember(state.queue, filterQuery, reorderMode) {
+        val q = if (reorderMode) "" else filterQuery.trim().lowercase()
+        val seen = HashMap<String, Int>()
+        state.queue.mapIndexedNotNull { idx, t ->
+            val occ = seen[t.id] ?: 0
+            seen[t.id] = occ + 1
+            val stableKey = "${t.id}#$occ"
+            if (q.isEmpty() || t.title.lowercase().contains(q) || t.artistLine.lowercase().contains(q)) {
+                Triple(idx, t, stableKey)
+            } else null
         }
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -2374,19 +2530,26 @@ private fun QueuePane(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
                         Text(
                             text = when {
+                                reorderMode -> "Seret lagu ke atas / bawah"
                                 state.radioLoading -> "Menyiapkan radio sesuai selera..."
                                 state.shuffleMode == ShuffleMode.SmartShuffle -> "Smart Shuffle · ${state.queue.size} lagu"
                                 state.isRadioQueue -> "Radio untukmu · ${state.queue.size} lagu"
                                 else -> "Antrean · ${state.queue.size} lagu"
                             },
-                            color = Color.White.copy(alpha = 0.72f),
+                            color = if (reorderMode) visuals.accent else Color.White.copy(alpha = 0.72f),
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = if (reorderMode) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        if (state.radioLoading) {
+                        if (state.radioLoading && !reorderMode) {
                             CircularProgressIndicator(
                                 color = visuals.accent,
                                 strokeWidth = 1.8.dp,
@@ -2395,24 +2558,62 @@ private fun QueuePane(
                         }
                     }
                     if (state.queue.size > 1) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color.White.copy(alpha = 0.10f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onClearUpcomingQueue),
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = "Kosongkan",
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (reorderMode) visuals.accent else Color.White.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        reorderMode = !reorderMode
+                                        if (reorderMode) filterQuery = ""
+                                        draggedIndex = null
+                                        draggedOffsetY = 0f
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (reorderMode) Icons.Rounded.Check else Icons.Rounded.SwapVert,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = if (reorderMode) "Selesai" else "Atur",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                            if (!reorderMode) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color.White.copy(alpha = 0.10f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(onClick = onClearUpcomingQueue),
+                                ) {
+                                    Text(
+                                        text = "Kosongkan",
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-                if (state.queue.size > 4) {
+                if (!reorderMode && state.queue.size > 4) {
                     OutlinedTextField(
                         value = filterQuery,
                         onValueChange = { filterQuery = it },
@@ -2441,20 +2642,112 @@ private fun QueuePane(
         }
         itemsIndexed(
             items = indexedQueue,
-            key = { _, pair -> "${pair.first}_${pair.second.id}" },
+            key = { _, triple -> triple.third },
             contentType = { _, _ -> "queue_track" },
-        ) { _, (index, track) ->
+        ) { _, (index, track, stableKey) ->
             val current = index == state.currentIndex
             val isSmartRec = track.id in state.smartRecommendedIds
+            val canDrag = filterQuery.isBlank() && state.queue.size > 1
+            val isDragging = draggedIndex == index
+            val dragScale by animateFloatAsState(
+                targetValue = if (isDragging) 1.03f else 1f,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                label = "queueDragScale",
+            )
+            val indexState = rememberUpdatedState(index)
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (current) Color.White.copy(alpha = 0.14f) else Color.Transparent)
-                    .clickable { onPlayQueueIndex(index) }
+                    .then(if (!isDragging) Modifier.animateItem() else Modifier)
+                    .zIndex(if (isDragging) 3f else 0f)
+                    .graphicsLayer {
+                        translationY = if (isDragging) draggedOffsetY else 0f
+                        scaleX = dragScale
+                        scaleY = dragScale
+                    }
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        when {
+                            isDragging -> visuals.accent.copy(alpha = 0.26f)
+                            current -> Color.White.copy(alpha = 0.14f)
+                            reorderMode -> Color.White.copy(alpha = 0.06f)
+                            else -> Color.Transparent
+                        }
+                    )
+                    .then(
+                        if (isDragging) {
+                            Modifier.border(1.2.dp, visuals.accent.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
+                        } else Modifier
+                    )
+                    .then(
+                        if (!reorderMode) {
+                            Modifier.clickable { onPlayQueueIndex(index) }
+                        } else Modifier
+                    )
+                    .then(
+                        if (canDrag) {
+                            Modifier.pointerInput(stableKey, reorderMode) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        draggedIndex = indexState.value
+                                        draggedOffsetY = 0f
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        applyDragDelta(dragAmount.y)
+                                    },
+                                    onDragEnd = {
+                                        draggedIndex = null
+                                        draggedOffsetY = 0f
+                                    },
+                                    onDragCancel = {
+                                        draggedIndex = null
+                                        draggedOffsetY = 0f
+                                    },
+                                )
+                            }
+                        } else Modifier
+                    )
                     .padding(horizontal = 8.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (reorderMode && canDrag) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .pointerInput(stableKey, "handle_left") {
+                                detectDragGestures(
+                                    onDragStart = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        draggedIndex = indexState.value
+                                        draggedOffsetY = 0f
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        applyDragDelta(dragAmount.y)
+                                    },
+                                    onDragEnd = {
+                                        draggedIndex = null
+                                        draggedOffsetY = 0f
+                                    },
+                                    onDragCancel = {
+                                        draggedIndex = null
+                                        draggedOffsetY = 0f
+                                    },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.DragHandle,
+                            contentDescription = "Seret untuk mengurutkan",
+                            tint = if (isDragging) Color.White else visuals.accent,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
                 AsyncImage(
                     model = track.bestThumbUrl(120),
                     contentDescription = track.title,
@@ -2482,18 +2775,43 @@ private fun QueuePane(
                 if (current) {
                     Icon(Icons.Rounded.MusicNote, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
                 } else {
-                    if (filterQuery.isBlank() && index > 0 && index - 1 != state.currentIndex) {
-                        IconButton(onClick = { onMoveQueueIndex(index, index - 1) }, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Rounded.ArrowUpward, "Naikkan", tint = Color.White.copy(alpha = 0.55f), modifier = Modifier.size(15.dp))
+                    if (!reorderMode && canDrag) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .pointerInput(stableKey, "handle_right") {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            draggedIndex = indexState.value
+                                            draggedOffsetY = 0f
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            applyDragDelta(dragAmount.y)
+                                        },
+                                        onDragEnd = {
+                                            draggedIndex = null
+                                            draggedOffsetY = 0f
+                                        },
+                                        onDragCancel = {
+                                            draggedIndex = null
+                                            draggedOffsetY = 0f
+                                        },
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.DragHandle,
+                                contentDescription = "Seret antrean",
+                                tint = Color.White.copy(alpha = 0.48f),
+                                modifier = Modifier.size(19.dp),
+                            )
                         }
                     }
-                    if (filterQuery.isBlank() && index + 1 < state.queue.size && index + 1 != state.currentIndex) {
-                        IconButton(onClick = { onMoveQueueIndex(index, index + 1) }, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Rounded.ArrowDownward, "Turunkan", tint = Color.White.copy(alpha = 0.55f), modifier = Modifier.size(15.dp))
-                        }
-                    }
-                    IconButton(onClick = { onRemoveQueueIndex(index) }, modifier = Modifier.size(26.dp)) {
-                        Icon(Icons.Rounded.Close, "Hapus", tint = Color.White.copy(alpha = 0.5f), modifier = Modifier.size(15.dp))
+                    IconButton(onClick = { onRemoveQueueIndex(index) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, "Hapus", tint = Color.White.copy(alpha = 0.52f), modifier = Modifier.size(15.dp))
                     }
                 }
             }

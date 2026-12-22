@@ -46,9 +46,21 @@ class MusicWidgetActionReceiver : BroadcastReceiver() {
         val app = context.applicationContext as? MusicApplication ?: return
         val controller = app.container.playerController
         when (action) {
-            ACTION_PLAY_PAUSE -> controller.togglePlayPause()
-            ACTION_NEXT -> controller.skipNext()
-            ACTION_PREV -> controller.skipPrevious()
+            ACTION_PLAY_PAUSE -> {
+                if (controller.state.value.currentTrack == null) {
+                    controller.resumeFromColdStart()
+                } else {
+                    controller.togglePlayPause()
+                }
+            }
+            ACTION_NEXT -> {
+                if (controller.state.value.currentTrack == null) controller.resumeFromColdStart()
+                else controller.skipNext()
+            }
+            ACTION_PREV -> {
+                if (controller.state.value.currentTrack == null) controller.resumeFromColdStart()
+                else controller.skipPrevious()
+            }
             ACTION_TOGGLE_LIKE -> {
                 controller.toggleLikeCurrent()
             }

@@ -176,7 +176,7 @@ data class UserSettings(
     val offlineMode: Boolean = false,
     val hideExplicit: Boolean = false,
     val autoplayRadio: Boolean = true,
-    val stopOnAppClose: Boolean = true,
+    val stopOnAppClose: Boolean = false,
     val autoCheckUpdates: Boolean = true,
     val hifiEnhancer: Boolean = false,
     // Lyrics
@@ -187,11 +187,12 @@ data class UserSettings(
     val karaokeRomanization: Boolean = true,
     val showTranslation: Boolean = false,
     val translationTargetLang: String = "id",
-    // Inline 1-line mini lyrics directly under album art on Player screen
+    // Inline flowing karaoke mini lyrics directly under album art on Player screen
     val showMiniLyricsOnPlayer: Boolean = false,
     val miniLyricsShowOriginal: Boolean = true,
     val miniLyricsShowRomanization: Boolean = false,
     val miniLyricsShowTranslation: Boolean = true,
+    val miniLyricsFontSp: Int = 18,
     // Customizable Lockscreen Player
     val lockscreenEnabled: Boolean = false,
     val lockscreenStyle: LockscreenStyle = LockscreenStyle.BlurCover,
@@ -280,6 +281,7 @@ class AppPreferences(private val context: Context) {
         val MINI_LYRICS_ORIG = booleanPreferencesKey("mini_lyrics_orig")
         val MINI_LYRICS_ROMAN = booleanPreferencesKey("mini_lyrics_roman")
         val MINI_LYRICS_TRANS = booleanPreferencesKey("mini_lyrics_trans")
+        val MINI_LYRICS_FONT_SP = intPreferencesKey("mini_lyrics_font_sp")
         val LOCKSCREEN_ENABLED = booleanPreferencesKey("lockscreen_enabled")
         val LOCKSCREEN_STYLE = stringPreferencesKey("lockscreen_style")
         val LOCKSCREEN_CLOCK = stringPreferencesKey("lockscreen_clock")
@@ -358,7 +360,7 @@ class AppPreferences(private val context: Context) {
             offlineMode = p[Keys.OFFLINE_MODE] ?: false,
             hideExplicit = p[Keys.HIDE_EXPLICIT] ?: false,
             autoplayRadio = p[Keys.AUTOPLAY_RADIO] ?: true,
-            stopOnAppClose = p[Keys.STOP_ON_APP_CLOSE] ?: true,
+            stopOnAppClose = p[Keys.STOP_ON_APP_CLOSE] ?: false,
             autoCheckUpdates = p[Keys.AUTO_CHECK_UPDATES] ?: true,
             hifiEnhancer = p[Keys.HIFI_ENHANCER] ?: false,
             lyricDisplayMode = LyricDisplayMode.entries.firstOrNull { it.name == p[Keys.LYRIC_MODE] }
@@ -373,6 +375,7 @@ class AppPreferences(private val context: Context) {
             miniLyricsShowOriginal = p[Keys.MINI_LYRICS_ORIG] ?: true,
             miniLyricsShowRomanization = p[Keys.MINI_LYRICS_ROMAN] ?: false,
             miniLyricsShowTranslation = p[Keys.MINI_LYRICS_TRANS] ?: true,
+            miniLyricsFontSp = (p[Keys.MINI_LYRICS_FONT_SP] ?: 18).coerceIn(14, 28),
             lockscreenEnabled = p[Keys.LOCKSCREEN_ENABLED] ?: false,
             lockscreenStyle = LockscreenStyle.entries.firstOrNull { it.name == p[Keys.LOCKSCREEN_STYLE] }
                 ?: LockscreenStyle.BlurCover,
@@ -469,6 +472,9 @@ class AppPreferences(private val context: Context) {
         it[Keys.MINI_LYRICS_ORIG] = showOriginal
         it[Keys.MINI_LYRICS_ROMAN] = showRoman
         it[Keys.MINI_LYRICS_TRANS] = showTrans
+    }
+    suspend fun setMiniLyricsFontSp(sp: Int) = context.danzyDataStore.edit {
+        it[Keys.MINI_LYRICS_FONT_SP] = sp.coerceIn(14, 28)
     }
     suspend fun setLockscreenEnabled(on: Boolean) = context.danzyDataStore.edit { it[Keys.LOCKSCREEN_ENABLED] = on }
     suspend fun setLockscreenStyle(style: LockscreenStyle) = context.danzyDataStore.edit { it[Keys.LOCKSCREEN_STYLE] = style.name }
