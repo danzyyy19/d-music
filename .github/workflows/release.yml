@@ -26,12 +26,16 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Decode optional permanent release keystore
-        if: ${{ secrets.DMUSIC_KEYSTORE_BASE64 != '' }}
         env:
           DMUSIC_KEYSTORE_BASE64: ${{ secrets.DMUSIC_KEYSTORE_BASE64 }}
         run: |
-          echo "$DMUSIC_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/dmusic-release.jks"
-          echo "DMUSIC_KEYSTORE_PATH=$RUNNER_TEMP/dmusic-release.jks" >> "$GITHUB_ENV"
+          if [ -n "$DMUSIC_KEYSTORE_BASE64" ]; then
+            echo "$DMUSIC_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/dmusic-release.jks"
+            echo "DMUSIC_KEYSTORE_PATH=$RUNNER_TEMP/dmusic-release.jks" >> "$GITHUB_ENV"
+            echo "Loaded custom release keystore from GitHub Secrets."
+          else
+            echo "Using consistent fallback release signing config (seamless OTA from v0.6.x)."
+          fi
 
       - name: Run unit tests & build R8-minified Release APK (with Baseline Profile)
         env:
