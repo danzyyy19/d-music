@@ -150,6 +150,44 @@ fun AnimatedBackdrop(
     val c2 = if (useThemePalette) (preset.secondaryGlowColor ?: preset.staticAccentColor!!.copy(alpha = 0.7f)) else albumColors.secondary
     val c3 = if (useThemePalette) (preset.menuColor ?: preset.bgSolid) else albumColors.tertiary
 
+    // Light-mode airy pastel backdrop for browse screens (never black scrim over light ink!)
+    if (visuals.isLight && !isNowPlaying) {
+        val lightBase = visuals.background
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val p1 = Offset(w * 0.14f, h * 0.08f)
+                    val p2 = Offset(w * 0.88f, h * 0.24f)
+                    val p3 = Offset(w * 0.50f, h * 0.88f)
+                    val b1 = Brush.radialGradient(
+                        listOf(c1.copy(alpha = 0.14f), Color.Transparent),
+                        center = p1,
+                        radius = (w * 0.95f).coerceAtLeast(1f),
+                    )
+                    val b2 = Brush.radialGradient(
+                        listOf(c2.copy(alpha = 0.09f), Color.Transparent),
+                        center = p2,
+                        radius = (w * 0.85f).coerceAtLeast(1f),
+                    )
+                    val b3 = Brush.radialGradient(
+                        listOf(c1.copy(alpha = 0.07f), Color.Transparent),
+                        center = p3,
+                        radius = (w * 0.90f).coerceAtLeast(1f),
+                    )
+                    onDrawBehind {
+                        drawRect(lightBase)
+                        drawCircle(brush = b1, radius = w * 0.95f, center = p1)
+                        drawCircle(brush = b2, radius = w * 0.85f, center = p2)
+                        drawCircle(brush = b3, radius = w * 0.90f, center = p3)
+                    }
+                },
+        )
+        return
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         when (mode) {
             BackdropMode.Solid -> {

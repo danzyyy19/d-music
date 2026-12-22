@@ -161,6 +161,10 @@ import com.dmusic.app.core.vault.LyricDisplayMode
 import com.dmusic.app.core.vault.SeekbarWaveStyle
 import com.dmusic.app.core.vault.UserSettings
 import com.dmusic.app.core.vault.VisualizerStyle
+import com.dmusic.app.feature.settings.DMusicOptionChip
+import com.dmusic.app.feature.settings.DMusicPrimaryButton
+import com.dmusic.app.feature.settings.DMusicSecondaryButton
+import com.dmusic.app.feature.settings.DMusicSegmentedBar
 import java.util.Calendar
 
 enum class NowPlayingTab(val label: String) {
@@ -261,7 +265,7 @@ fun FloatingMiniPlayer(
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val dragScope = rememberCoroutineScope()
-    val radius = visuals.preset.panelRadiusDp.coerceIn(12f, 16f).dp
+    val radius = 20.dp
 
     val thresholdPx = with(density) { 64.dp.toPx() }
     val maxOffsetPx = with(density) { 104.dp.toPx() }
@@ -270,7 +274,7 @@ fun FloatingMiniPlayer(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 14.dp, vertical = 2.dp)
             .clip(RoundedCornerShape(radius)),
     ) {
         // Subtle directional swipe hints underneath the floating mini-player card
@@ -307,11 +311,21 @@ fun FloatingMiniPlayer(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer { translationX = offsetX.value }
-                .shadow(10.dp, RoundedCornerShape(radius))
+                .shadow(
+                    elevation = if (visuals.isLight) 12.dp else 16.dp,
+                    shape = RoundedCornerShape(radius),
+                    ambientColor = Color.Black.copy(alpha = if (visuals.isLight) 0.12f else 0.45f),
+                    spotColor = Color.Black.copy(alpha = if (visuals.isLight) 0.16f else 0.55f),
+                )
                 .clip(RoundedCornerShape(radius))
                 .border(
-                    width = 0.8.dp,
-                    color = visuals.text.copy(alpha = 0.10f),
+                    width = 0.9.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            if (visuals.isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.22f),
+                            if (visuals.isLight) Color.Black.copy(alpha = 0.03f) else Color.White.copy(alpha = 0.06f),
+                        )
+                    ),
                     shape = RoundedCornerShape(radius),
                 )
                 .pointerInput(track.id) {
@@ -328,13 +342,13 @@ fun FloatingMiniPlayer(
                             dragScope.launch {
                                 offsetX.animateTo(
                                     0f,
-                                    spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+                                    spring(dampingRatio = 0.84f, stiffness = 380f),
                                 )
                             }
                         },
                         onDragCancel = {
                             dragScope.launch {
-                                offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                                offsetX.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 380f))
                             }
                         },
                         onHorizontalDrag = { change, dragAmount ->
@@ -345,7 +359,7 @@ fun FloatingMiniPlayer(
                     )
                 }
                 .clickable(onClick = onOpenNowPlaying),
-            color = visuals.surface.copy(alpha = 0.96f),
+            color = if (visuals.isLight) Color.White.copy(alpha = 0.96f) else visuals.surface.copy(alpha = 0.94f),
             shape = RoundedCornerShape(radius),
         ) {
             Column {
@@ -480,6 +494,7 @@ fun NowPlayingScreen(
     onAddToPlaylist: (Track) -> Unit = {},
     onOpenArtist: (Track, Link?) -> Unit = { _, _ -> },
     onOpenAlbum: (Track) -> Unit = {},
+    onKeepScreenActiveChange: (Boolean) -> Unit = {},
 ) {
     val visuals = LocalAppVisuals.current
     val track = state.currentTrack ?: return
@@ -492,6 +507,15 @@ fun NowPlayingScreen(
     var showSongInfoDialog by remember { mutableStateOf(false) }
     var showPacePitchDialog by remember { mutableStateOf(false) }
     var showCastDialog by remember { mutableStateOf(false) }
+
+    // Keep screen awake ONLY while viewing Lyrics (normal or fullscreen) or playing Music Video!
+    val needsWake = activeTab == NowPlayingTab.Lyrics || state.videoMode
+    LaunchedEffect(needsWake) {
+        onKeepScreenActiveChange(needsWake)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onKeepScreenActiveChange(false) }
+    }
 
     androidx.activity.compose.BackHandler(enabled = fullscreenKaraoke) {
         fullscreenKaraoke = false
@@ -1319,7 +1343,7 @@ private fun PlayerMainPane(
                     )
                 }
                 Text(
-                    formatMs(state.durationMs),
+                    if (state.durationMs > 0L) formatMs(state.durationMs) else "--:--",
                     color = Color.White.copy(alpha = 0.68f),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
@@ -1671,10 +1695,10 @@ fun EqualizerDialog(
 }
 
 /**
- * Upgraded Custom Sleep Timer Dialog:
- * - Quick presets (15m, 30m, 45m, 1h, End of track)
- * - Custom Duration (Hours + Minutes steppers)
- * - Stop at Exact Clock Time (e.g., 23:30)
+ * Refined Studio Sleep Timer Sheet:
+ * - Clean calm typography, tabular figures, zero generic pill bloat
+ * - Quick presets (15m, 30m, 45m, 1j, Akhir lagu)
+ * - Segmented Custom Duration vs Exact Clock Stop with live calculated stop-time readout
  */
 @Composable
 private fun SleepTimerDialog(
@@ -1693,163 +1717,205 @@ private fun SleepTimerDialog(
     var customMinutes by remember { mutableIntStateOf(30) }
     var clockHour by remember { mutableIntStateOf((cal.get(Calendar.HOUR_OF_DAY) + 1) % 24) }
     var clockMinute by remember { mutableIntStateOf(0) }
-    var tab by remember { mutableIntStateOf(0) } // 0 = Duration, 1 = Stop at Clock Time
+    var modeIdx by remember { mutableIntStateOf(0) } // 0 = Durasi, 1 = Jam berhenti
 
-    Dialog(onDismissRequest = onDismiss) {
+    val computedStopLabel = remember(customHours, customMinutes) {
+        val target = Calendar.getInstance().apply {
+            add(Calendar.HOUR_OF_DAY, customHours)
+            add(Calendar.MINUTE, customMinutes)
+        }
+        String.format(java.util.Locale.US, "%02d:%02d", target.get(Calendar.HOUR_OF_DAY), target.get(Calendar.MINUTE))
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = visuals.surface,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(24.dp)),
         ) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(strings.sleepTimer, color = visuals.text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, "Close", tint = visuals.text)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Bedtime, null, tint = visuals.accent, modifier = Modifier.size(20.dp))
+                        Text(strings.sleepTimer, color = visuals.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim, modifier = Modifier.size(19.dp))
                     }
                 }
 
-                if (activeRemainingSec != null) {
-                    Text(
-                        "Berhenti dalam ${formatClockRemaining(activeRemainingSec)}",
-                        color = visuals.accent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                } else if (endOfTrack) {
-                    Text("Berhenti saat lagu ini selesai", color = visuals.accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
-
-                // Quick presets row
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf(15 to "15m", 30 to "30m", 45 to "45m", 60 to "1j").forEach { (m, label) ->
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = visuals.surfaceElevated,
-                            modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { onPickDuration(m / 60, m % 60) },
-                        ) {
-                            Text(label, color = visuals.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp))
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = visuals.surfaceElevated,
-                        modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable(onClick = onPickEndOfTrack),
+                // Active countdown banner when running
+                if (activeRemainingSec != null || endOfTrack) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(visuals.accent.copy(alpha = 0.12f))
+                            .border(0.8.dp, visuals.accent.copy(alpha = 0.34f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("Akhir lagu", color = visuals.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp))
-                    }
-                }
-
-                // Mode switcher: Custom Duration vs Stop at Clock Time
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(visuals.surfaceElevated)
-                        .padding(3.dp),
-                ) {
-                    listOf(strings.customDuration, strings.stopAtClockTime).forEachIndexed { idx, label ->
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (tab == idx) visuals.accent else Color.Transparent)
-                                .clickable { tab = idx }
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Timer aktif", color = visuals.textDim, fontSize = 11.sp)
                             Text(
-                                label,
-                                color = if (tab == idx) Color.White else visuals.textDim,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
+                                text = if (endOfTrack) "Berhenti di akhir lagu" else "Sisa ${formatClockRemaining(activeRemainingSec!!)}",
+                                color = visuals.accent,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
                             )
                         }
-                    }
-                }
-
-                if (tab == 0) {
-                    // Custom Hours + Minutes stepper
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TimeStepper(
-                            label = "Jam",
-                            valueText = "%02d".format(customHours),
-                            onDec = { customHours = (customHours - 1).coerceAtLeast(0) },
-                            onInc = { customHours = (customHours + 1).coerceAtMost(12) },
-                        )
-                        Text(":", color = visuals.text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                        TimeStepper(
-                            label = "Menit",
-                            valueText = "%02d".format(customMinutes),
-                            onDec = { customMinutes = if (customMinutes >= 5) customMinutes - 5 else 55 },
-                            onInc = { customMinutes = (customMinutes + 5) % 60 },
-                        )
-                    }
-                    Button(
-                        onClick = { onPickDuration(customHours, customMinutes) },
-                        enabled = customHours > 0 || customMinutes > 0,
-                        colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Mulai Timer (${customHours}j ${customMinutes}m)", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                } else {
-                    // Stop at Exact Clock Time (24h)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TimeStepper(
-                            label = "Jam (24h)",
-                            valueText = "%02d".format(clockHour),
-                            onDec = { clockHour = (clockHour + 23) % 24 },
-                            onInc = { clockHour = (clockHour + 1) % 24 },
-                        )
-                        Text(":", color = visuals.text, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                        TimeStepper(
-                            label = "Menit",
-                            valueText = "%02d".format(clockMinute),
-                            onDec = { clockMinute = (clockMinute + 55) % 60 },
-                            onInc = { clockMinute = (clockMinute + 5) % 60 },
-                        )
-                    }
-                    Button(
-                        onClick = { onPickClockTime(clockHour, clockMinute) },
-                        colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Rounded.Schedule, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Berhenti Jam %02d:%02d".format(clockHour, clockMinute), color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                if (activeRemainingSec != null || endOfTrack) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = visuals.accent.copy(alpha = 0.16f),
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onCancelTimer),
-                    ) {
                         Text(
-                            "Matikan Timer",
-                            color = visuals.accent,
+                            text = "Matikan",
+                            color = Color(0xFFFF8A80),
                             fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(11.dp),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onCancelTimer)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                         )
                     }
+                }
+
+                // Quick presets strip
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Pintasan cepat", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(15 to "15 mnt", 30 to "30 mnt", 45 to "45 mnt", 60 to "1 jam").forEach { (m, label) ->
+                            DMusicOptionChip(
+                                label = label,
+                                selected = false,
+                                onClick = { onPickDuration(m / 60, m % 60) },
+                            )
+                        }
+                        DMusicOptionChip(
+                            label = "Akhir lagu",
+                            selected = endOfTrack,
+                            onClick = onPickEndOfTrack,
+                        )
+                    }
+                }
+
+                // Mode switcher (Custom Duration vs Stop at Clock Time)
+                DMusicSegmentedBar(
+                    options = listOf(0, 1),
+                    selected = modeIdx,
+                    labelOf = { if (it == 0) strings.customDuration else strings.stopAtClockTime },
+                    onSelect = { modeIdx = it },
+                )
+
+                // Precision digital readout + tactile steppers
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(visuals.text.copy(alpha = 0.04f))
+                        .border(0.8.dp, visuals.text.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                        .padding(vertical = 18.dp, horizontal = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (modeIdx == 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TimeStepper(
+                                label = "Jam",
+                                valueText = "%02d".format(customHours),
+                                onDec = { customHours = (customHours - 1).coerceAtLeast(0) },
+                                onInc = { customHours = (customHours + 1).coerceAtMost(12) },
+                            )
+                            Text(
+                                ":",
+                                color = visuals.textDim,
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(top = 16.dp),
+                            )
+                            TimeStepper(
+                                label = "Menit",
+                                valueText = "%02d".format(customMinutes),
+                                onDec = { customMinutes = if (customMinutes >= 5) customMinutes - 5 else 55 },
+                                onInc = { customMinutes = (customMinutes + 5) % 60 },
+                            )
+                        }
+                        Text(
+                            text = if (customHours > 0 || customMinutes > 0) {
+                                "Musik meredup halus dan berhenti pukul $computedStopLabel"
+                            } else "Pilih durasi minimal 5 menit",
+                            color = visuals.textDim,
+                            fontSize = 12.sp,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TimeStepper(
+                                label = "Jam (24j)",
+                                valueText = "%02d".format(clockHour),
+                                onDec = { clockHour = (clockHour + 23) % 24 },
+                                onInc = { clockHour = (clockHour + 1) % 24 },
+                            )
+                            Text(
+                                ":",
+                                color = visuals.textDim,
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(top = 16.dp),
+                            )
+                            TimeStepper(
+                                label = "Menit",
+                                valueText = "%02d".format(clockMinute),
+                                onDec = { clockMinute = (clockMinute + 55) % 60 },
+                                onInc = { clockMinute = (clockMinute + 5) % 60 },
+                            )
+                        }
+                        Text(
+                            text = "Volume meredup halus 5 detik sebelum pukul %02d:%02d".format(clockHour, clockMinute),
+                            color = visuals.textDim,
+                            fontSize = 12.sp,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                        )
+                    }
+                }
+
+                if (modeIdx == 0) {
+                    DMusicPrimaryButton(
+                        text = "Aktifkan Timer (${if (customHours > 0) "${customHours}j " else ""}${customMinutes}m)",
+                        enabled = customHours > 0 || customMinutes > 0,
+                        onClick = { onPickDuration(customHours, customMinutes) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    DMusicPrimaryButton(
+                        text = "Berhenti Pukul %02d:%02d".format(clockHour, clockMinute),
+                        icon = Icons.Rounded.Schedule,
+                        onClick = { onPickClockTime(clockHour, clockMinute) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }
@@ -1864,27 +1930,35 @@ private fun TimeStepper(
     onInc: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, color = visuals.textDim, fontSize = 11.sp)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Surface(
-                shape = CircleShape,
-                color = visuals.surfaceElevated,
-                modifier = Modifier.size(34.dp).clip(CircleShape).clickable(onClick = onDec),
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, color = visuals.textDim, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(visuals.text.copy(alpha = 0.08f))
+                    .clickable(onClick = onDec),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Remove, null, tint = visuals.text, modifier = Modifier.size(18.dp))
-                }
+                Icon(Icons.Rounded.Remove, null, tint = visuals.text, modifier = Modifier.size(17.dp))
             }
-            Text(valueText, color = visuals.text, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-            Surface(
-                shape = CircleShape,
-                color = visuals.surfaceElevated,
-                modifier = Modifier.size(34.dp).clip(CircleShape).clickable(onClick = onInc),
+            Text(
+                text = valueText,
+                color = visuals.text,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+            )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(visuals.text.copy(alpha = 0.08f))
+                    .clickable(onClick = onInc),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Add, null, tint = visuals.text, modifier = Modifier.size(18.dp))
-                }
+                Icon(Icons.Rounded.Add, null, tint = visuals.text, modifier = Modifier.size(17.dp))
             }
         }
     }

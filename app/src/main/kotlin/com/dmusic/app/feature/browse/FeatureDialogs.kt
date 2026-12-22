@@ -23,10 +23,12 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import com.dmusic.app.core.local.LocalAudioFolder
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -571,6 +573,172 @@ fun ChannelSwitcherDialog(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LocalMusicFolderDialog(
+    folders: List<LocalAudioFolder>,
+    selectedFolders: Set<String>,
+    onSave: (Set<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val visuals = LocalAppVisuals.current
+    var picked by remember(selectedFolders) { mutableStateOf(selectedFolders) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = visuals.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp)
+                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(20.dp)),
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Folder Musik Eksternal", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Pilih folder yang ingin dipindai agar voice note WhatsApp tidak ikut terbaca",
+                            color = visuals.textDim,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim)
+                    }
+                }
+
+                val autoMode = picked.isEmpty()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (autoMode) visuals.accent.copy(alpha = 0.16f) else visuals.surfaceElevated.copy(alpha = 0.55f))
+                        .border(
+                            0.8.dp,
+                            if (autoMode) visuals.accent.copy(alpha = 0.50f) else visuals.text.copy(alpha = 0.08f),
+                            RoundedCornerShape(12.dp),
+                        )
+                        .clickable { picked = emptySet() }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Filter Otomatis (Direkomendasikan)",
+                            color = if (autoMode) visuals.accent else visuals.text,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "Otomatis abaikan WhatsApp Voice Notes, Rekaman, & Nada Dering",
+                            color = visuals.textDim,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    if (autoMode) {
+                        Icon(Icons.Rounded.Check, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                if (folders.isEmpty()) {
+                    Text(
+                        "Belum ada folder audio terdeteksi di penyimpanan perangkat.",
+                        color = visuals.textDim,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                } else {
+                    Text(
+                        text = if (picked.isEmpty()) "Atau centang folder tertentu:" else "${picked.size} folder dipilih:",
+                        color = visuals.textDim,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    LazyColumn(
+                        modifier = Modifier.weight(1f, fill = false).heightIn(max = 280.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(folders, key = { it.path }) { folder ->
+                            val isSelected = folder.path in picked
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isSelected) visuals.accent.copy(alpha = 0.15f)
+                                        else visuals.text.copy(alpha = 0.04f)
+                                    )
+                                    .clickable {
+                                        picked = if (isSelected) picked - folder.path else picked + folder.path
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Folder,
+                                    null,
+                                    tint = if (isSelected) visuals.accent else if (folder.isVoiceOrSystem) visuals.textFaint else visuals.textDim,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = folder.displayName,
+                                        color = if (isSelected) visuals.accent else visuals.text,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(folder.path)
+                                            append(" · ${folder.trackCount} berkas")
+                                            if (folder.isVoiceOrSystem) append(" · Voice/Sistem")
+                                        },
+                                        color = visuals.textDim,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(Icons.Rounded.Check, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Batal", color = visuals.text)
+                    }
+                    Button(
+                        onClick = {
+                            onSave(picked)
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = visuals.accent),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Terapkan", color = Color.White, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

@@ -207,7 +207,11 @@ data class ResolvedStream(
                 AudioCodec.Mp3 -> "MP3"
                 AudioCodec.Unknown -> "Audio"
             }
-            val tag = if (origin == StreamOrigin.WebMusicPremium) "HQ • " else ""
+            val tag = when (origin) {
+                StreamOrigin.WebMusicPremium -> "HQ • "
+                StreamOrigin.Local -> if (url.startsWith("content://")) "Lokal • " else "Offline • "
+                else -> ""
+            }
             return listOfNotNull(tag + codecName, kbps).joinToString(" ")
         }
 }

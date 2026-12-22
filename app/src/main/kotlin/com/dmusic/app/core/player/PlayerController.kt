@@ -3,6 +3,10 @@ package com.dmusic.app.core.player
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
@@ -86,6 +90,7 @@ private data class ResumeSessionSnapshot(
     val queue: List<Track> = emptyList(),
     val currentIndex: Int = 0,
     val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
     val savedAtMs: Long = 0L,
 )
 
@@ -257,15 +262,89 @@ class PlayerController(
     private var trackStartedWallMs: Long = 0L
     private var trackHeardMs: Long = 0L
     private var lastTickWallMs: Long = 0L
+    private var lastTickElapsedMs: Long = 0L
+    private var lastTickPlayerPosMs: Long = 0L
+    private var isPlayerCurrentlyPlaying: Boolean = false
     private var currentHistoryRowId: Long? = null
     private var lastHistoryCheckpointMs: Long = 0L
     private var scrobbledCurrent: Boolean = false
     private var crossfadeTriggered: Boolean = false
+    private var nextPrefetchRefreshed: Boolean = false
     private var trackRetryCount: Int = 0
+    private var consecutiveAutoSkipFailures: Int = 0
     @Volatile
     private var pendingResumeStartMs: Long = 0L
     @Volatile
     private var awaitingFirstResumePlay: Boolean = false
+
+    // WakeLock + WifiLock held ONLY across track transitions so locked-screen (Doze) auto-next NEVER stalls!
+    private val transitionLockGuard = Any()
+    private val transitionWakeLock: PowerManager.WakeLock? by lazy {
+        runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DMusic:TrackTransition")?.apply {
+                setReferenceCounted(false)
+            }
+        }.getOrNull()
+    }
+    @Suppress("DEPRECATION")
+    private val transitionWifiLock: WifiManager.WifiLock? by lazy {
+        runCatching {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wm?.createWifiLock(mode, "DMusic:TrackTransitionWifi")?.apply {
+                setReferenceCounted(false)
+            }
+        }.getOrNull()
+    }
+
+    private fun acquireTransitionLocks() {
+        synchronized(transitionLockGuard) {
+            runCatching {
+                transitionWakeLock?.acquire(35_000L)
+            }
+            runCatching {
+                if (transitionWifiLock?.isHeld == false) {
+                    transitionWifiLock?.acquire()
+                }
+            }
+        }
+    }
+
+    private fun releaseTransitionLocks() {
+        synchronized(transitionLockGuard) {
+            runCatching {
+                if (transitionWakeLock?.isHeld == true) transitionWakeLock?.release()
+            }
+            runCatching {
+                if (transitionWifiLock?.isHeld == true) transitionWifiLock?.release()
+            }
+        }
+    }
+
+    private fun accumulateHeardTime(player: ExoPlayer?, overrideEndPosMs: Long? = null) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val curPos = overrideEndPosMs ?: player?.currentPosition?.takeIf { it >= 0L } ?: lastTickPlayerPosMs
+        if (isPlayerCurrentlyPlaying && lastTickElapsedMs > 0L) {
+            val wallDt = (nowElapsed - lastTickElapsedMs).coerceAtLeast(0L)
+            val posDt = curPos - lastTickPlayerPosMs
+            val delta = when {
+                posDt in 0L..(wallDt + 3_000L) -> posDt
+                wallDt in 1L..20_000L -> wallDt
+                else -> 0L
+            }
+            if (delta > 0L) {
+                trackHeardMs += delta
+            }
+        }
+        lastTickElapsedMs = nowElapsed
+        lastTickWallMs = System.currentTimeMillis()
+        lastTickPlayerPosMs = curPos.coerceAtLeast(0L)
+    }
 
     // Multi-quality video playback state
     private var videoQualitiesCache: List<StreamResolverClient.VideoQualityOption> = emptyList()
@@ -284,6 +363,7 @@ class PlayerController(
     private val _notificationMetadata = MutableStateFlow<MediaMetadata?>(null)
     val notificationMetadata: StateFlow<MediaMetadata?> = _notificationMetadata.asStateFlow()
     private var notifMetaJob: Job? = null
+    private val notifMetaRevision = java.util.concurrent.atomic.AtomicLong(0L)
 
     private val _events = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 12)
     val events: SharedFlow<Pair<String, Boolean>> = _events.asSharedFlow()
@@ -296,9 +376,28 @@ class PlayerController(
     fun getExoPlayer(): ExoPlayer? = exoPlayer
 
     private val listener = object : Player.Listener {
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (isLoadingNewTrack) return
+            if (isPlayerCurrentlyPlaying) {
+                accumulateHeardTime(exoPlayer, overrideEndPosMs = oldPosition.positionMs.coerceAtLeast(0L))
+            }
+            lastTickPlayerPosMs = newPosition.positionMs.coerceAtLeast(0L)
+            lastTickElapsedMs = SystemClock.elapsedRealtime()
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isLoadingNewTrack) return
+            if (!isPlaying && isPlayerCurrentlyPlaying) {
+                accumulateHeardTime(exoPlayer)
+            }
+            isPlayerCurrentlyPlaying = isPlaying
             lastTickWallMs = System.currentTimeMillis()
+            lastTickElapsedMs = SystemClock.elapsedRealtime()
+            lastTickPlayerPosMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: lastTickPlayerPosMs
             _state.update { st ->
                 st.copy(
                     isPlaying = isPlaying,
@@ -336,6 +435,8 @@ class PlayerController(
             }
             if (playbackState == Player.STATE_READY) {
                 trackRetryCount = 0
+                consecutiveAutoSkipFailures = 0
+                releaseTransitionLocks()
                 pushDiscordAndJamState()
             }
             if (playbackState == Player.STATE_ENDED) {
@@ -400,6 +501,7 @@ class PlayerController(
                 return
             }
 
+            releaseTransitionLocks()
             _state.update {
                 it.copy(
                     isPlaying = false,
@@ -430,6 +532,7 @@ class PlayerController(
             val savedOffset = db.getLyricOffsetMs(track.id)
             val savedOfflineLyrics = downloadManager.loadOfflineLyrics(track.id, (track.durationSec ?: 0) * 1000)
             val resumePos = snap.positionMs.coerceAtLeast(0L)
+            val resumeDur = snap.durationMs.takeIf { it > 0L } ?: ((track.durationSec ?: 0) * 1000L)
             withContext(Dispatchers.Main.immediate) {
                 if (_state.value.currentTrack != null) return@withContext
                 pendingResumeStartMs = resumePos
@@ -442,7 +545,7 @@ class PlayerController(
                         currentIndex = idx,
                         currentTrack = track,
                         positionMs = resumePos,
-                        durationMs = (track.durationSec ?: 0) * 1000L,
+                        durationMs = resumeDur,
                         songLyricOffsetMs = savedOffset,
                         lyricsBundle = if (savedOfflineLyrics != null) {
                             LyricsBundle(sources = listOf(savedOfflineLyrics), loading = false)
@@ -462,12 +565,14 @@ class PlayerController(
         val st = _state.value
         if (st.queue.isEmpty() || st.currentIndex !in st.queue.indices) return
         val pos = exoPlayer?.currentPosition?.takeIf { it >= 0L } ?: _positionMs.value
+        val dur = exoPlayer?.duration?.takeIf { it > 0L } ?: st.durationMs
         val trimmedQueue = st.queue.take(60)
         val safeIdx = st.currentIndex.coerceIn(0, trimmedQueue.lastIndex)
         val snap = ResumeSessionSnapshot(
             queue = trimmedQueue,
             currentIndex = safeIdx,
             positionMs = pos,
+            durationMs = dur,
             savedAtMs = System.currentTimeMillis(),
         )
         val writeBlock = {
@@ -575,8 +680,11 @@ class PlayerController(
     }
 
     internal fun detachPlayer() {
+        accumulateHeardTime(exoPlayer)
+        isPlayerCurrentlyPlaying = false
         flushHistory("quit", synchronous = true)
         saveResumeSnapshot(synchronous = true)
+        releaseTransitionLocks()
         tickerJob?.cancel()
         serviceConnectJob?.cancel()
         serviceConnectJob = null
@@ -594,6 +702,7 @@ class PlayerController(
     fun playTrack(track: Track, queue: List<Track> = listOf(track), startIndex: Int = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)) {
         ensureServiceStarted()
         awaitingFirstResumePlay = false
+        accumulateHeardTime(exoPlayer)
         flushHistory("changed")
         pendingSkipJob?.cancel()
         smartShuffleJob?.cancel()
@@ -702,6 +811,7 @@ class PlayerController(
         val q = _state.value.queue
         if (index in q.indices) {
             awaitingFirstResumePlay = false
+            accumulateHeardTime(exoPlayer)
             flushHistory("changed")
             playTrackAt(index)
         }
@@ -805,46 +915,66 @@ class PlayerController(
     }
 
     fun skipNext() {
+        skipNextInternal(fromTrackEnd = false)
+    }
+
+    private fun skipNextInternal(fromTrackEnd: Boolean) {
         val st = _state.value
         if (st.queue.isEmpty()) return
         awaitingFirstResumePlay = false
+        if (fromTrackEnd) acquireTransitionLocks()
         if (st.currentIndex + 1 < st.queue.size) {
             pendingSkipJob?.cancel()
-            flushHistory("changed")
-            playTrackAt(st.currentIndex + 1)
+            if (!fromTrackEnd) {
+                accumulateHeardTime(exoPlayer)
+                flushHistory("changed")
+            }
+            playTrackAt(st.currentIndex + 1, fromTrackEnd = fromTrackEnd)
             return
         }
         if (st.repeatMode == RepeatMode.All) {
             pendingSkipJob?.cancel()
-            flushHistory("changed")
-            playTrackAt(0)
+            if (!fromTrackEnd) {
+                accumulateHeardTime(exoPlayer)
+                flushHistory("changed")
+            }
+            playTrackAt(0, fromTrackEnd = fromTrackEnd)
             return
         }
         val cur = st.currentTrack ?: return
         if (currentSettings.autoplayRadio && !currentSettings.offlineMode && cur.localUri == null) {
             if (pendingSkipJob?.isActive == true) return
+            acquireTransitionLocks()
             pendingSkipJob = scope.launch {
                 val gen = ++playbackGeneration
                 isLoadingNewTrack = true
-                exoPlayer?.apply {
-                    playWhenReady = false
-                    stop()
-                    clearMediaItems()
+                if (!fromTrackEnd) {
+                    exoPlayer?.apply {
+                        playWhenReady = false
+                        stop()
+                        clearMediaItems()
+                    }
                 }
                 _state.update { it.copy(isPlaying = false, isBuffering = true, error = null) }
                 val job = smartRadioJob?.takeIf { it.isActive } ?: fetchSmartAutoplayFor(cur)
-                withTimeoutOrNull(5_000L) { job.join() }
+                withTimeoutOrNull(8_000L) { job.join() }
                 if (gen != playbackGeneration) return@launch
                 val updated = _state.value
                 if (updated.currentIndex + 1 < updated.queue.size) {
-                    flushHistory("changed")
-                    playTrackAt(updated.currentIndex + 1)
+                    if (!fromTrackEnd) {
+                        accumulateHeardTime(exoPlayer)
+                        flushHistory("changed")
+                    }
+                    playTrackAt(updated.currentIndex + 1, fromTrackEnd = fromTrackEnd)
                 } else {
                     isLoadingNewTrack = false
+                    releaseTransitionLocks()
                     _state.update { it.copy(isBuffering = false) }
                     _events.tryEmit("Rekomendasi lagu berikutnya belum tersedia" to false)
                 }
             }
+        } else if (fromTrackEnd) {
+            releaseTransitionLocks()
         }
     }
 
@@ -857,6 +987,7 @@ class PlayerController(
             return
         }
         if (st.currentIndex > 0) {
+            accumulateHeardTime(exoPlayer)
             flushHistory("changed")
             playTrackAt(st.currentIndex - 1)
         } else {
@@ -1294,9 +1425,13 @@ class PlayerController(
         forceReload: Boolean = false,
         startAtMs: Long = 0L,
         autoPlay: Boolean = true,
+        fromTrackEnd: Boolean = false,
     ) {
         val queue = _state.value.queue
         val track = queue.getOrNull(index) ?: return
+
+        // Hold PARTIAL_WAKE_LOCK + WifiLock across track resolution so locked-screen Doze NEVER stalls auto-next!
+        acquireTransitionLocks()
 
         // Preload current AND upcoming track's 544px album art immediately into Coil RAM+Disk cache
         // so auto-next NEVER shows a blank/slow cover!
@@ -1310,14 +1445,16 @@ class PlayerController(
         lyricsExtrasJob?.cancel()
         heatmapJob?.cancel()
 
-        // Increment generation & IMMEDIATELY stop the previous track so old audio NEVER keeps playing
-        // while the next song resolves or buffers!
+        // Increment generation. On manual track switches stop old audio immediately; on natural end-of-track
+        // keep ExoPlayer & foreground service warm while the next stream resolves so OS never demotes the service!
         val gen = ++playbackGeneration
         isLoadingNewTrack = true
-        exoPlayer?.apply {
-            playWhenReady = false
-            stop()
-            clearMediaItems()
+        if (!fromTrackEnd) {
+            exoPlayer?.apply {
+                playWhenReady = false
+                stop()
+                clearMediaItems()
+            }
         }
 
         if (currentSettings.autoplayRadio && !currentSettings.offlineMode && track.localUri == null && queue.size - 1 - index <= 2) {
@@ -1327,10 +1464,14 @@ class PlayerController(
         trackStartedWallMs = System.currentTimeMillis()
         trackHeardMs = 0L
         lastTickWallMs = trackStartedWallMs
+        lastTickElapsedMs = SystemClock.elapsedRealtime()
+        lastTickPlayerPosMs = startAtMs.coerceAtLeast(0L)
+        isPlayerCurrentlyPlaying = false
         currentHistoryRowId = null
         lastHistoryCheckpointMs = 0L
         scrobbledCurrent = false
         crossfadeTriggered = false
+        nextPrefetchRefreshed = false
         if (!forceReload) trackRetryCount = 0
 
         _positionMs.value = startAtMs
@@ -1423,9 +1564,9 @@ class PlayerController(
                     return@launch
                 }
 
-                // 1. Check offline downloaded file first (in parallel with service wait)
+                // 1. Check offline downloaded file first (automatically plays offline file even when online!)
                 val offlineDef = async(Dispatchers.IO) {
-                    if (!forceReload) downloadManager.getDownloadedFile(track.id) else null
+                    downloadManager.getDownloadedFile(track.id)
                 }
                 val offline = offlineDef.await()
                 if (gen != playbackGeneration) return@launch
@@ -1493,7 +1634,7 @@ class PlayerController(
                     return@launch
                 }
 
-                // 2. Resolve audio stream IN PARALLEL with service wait (strictly bounded timeout!)
+                // 2. Resolve audio stream IN PARALLEL with service wait (with Doze socket recovery retries!)
                 val streamDef = async(Dispatchers.IO) {
                     val cachedDirectly = if (!forceReload) {
                         prefetchedStreams.remove(track.id)
@@ -1512,12 +1653,30 @@ class PlayerController(
                         prefetchedStreams.remove(effectiveTrackId)
                             ?.takeIf { System.currentTimeMillis() - it.second < 18 * 60_000L }?.first
                     } else null
+                    if (prefetchedStudio != null) return@async prefetchedStudio
 
-                    prefetchedStudio ?: ytm.resolveStream(
-                        videoId = effectiveTrackId,
-                        highQualityPremium = currentSettings.highQualityPremium,
-                        backupStreamHls = currentSettings.backupStreamHls,
-                    )
+                    var lastErr: Throwable? = null
+                    val maxAttempts = if (fromTrackEnd) 3 else 2
+                    for (attempt in 1..maxAttempts) {
+                        val attemptRes = runCatching {
+                            ytm.resolveStream(
+                                videoId = effectiveTrackId,
+                                highQualityPremium = currentSettings.highQualityPremium,
+                                backupStreamHls = currentSettings.backupStreamHls,
+                            )
+                        }
+                        if (attemptRes.isSuccess) return@async attemptRes.getOrThrow()
+                        val err = attemptRes.exceptionOrNull()!!
+                        if (err is CancellationException) throw err
+                        lastErr = err
+                        if (err is PlayerRefusedException) break
+                        // Evict stale Doze/NAT sockets before retrying stream resolution
+                        runCatching { http.connectionPool.evictAll() }
+                        if (attempt < maxAttempts) {
+                            delay(550L * attempt)
+                        }
+                    }
+                    throw (lastErr ?: IllegalStateException("Gagal memuat stream"))
                 }
 
                 // Launch non-critical metadata (SponsorBlock + Heatmap) in background
@@ -1546,7 +1705,7 @@ class PlayerController(
                     return@launch
                 }
 
-                val resolvedResult = withTimeoutOrNull(14_000L) {
+                val resolvedResult = withTimeoutOrNull(if (fromTrackEnd) 22_000L else 15_000L) {
                     runCatching { streamDef.await() }
                 }
                 if (gen != playbackGeneration) return@launch
@@ -1554,8 +1713,14 @@ class PlayerController(
                 val resolved = when {
                     resolvedResult == null -> {
                         isLoadingNewTrack = false
-                        runCatching { Log.w(TAG, "Stream resolution timed out (14s) for ${track.id}") }
-                        _state.update { it.copy(isBuffering = false, error = "Koneksi server melambat. Ketuk Coba Lagi.") }
+                        runCatching { Log.w(TAG, "Stream resolution timed out for ${track.id}") }
+                        if (fromTrackEnd && consecutiveAutoSkipFailures < 2 && index + 1 < queue.size) {
+                            consecutiveAutoSkipFailures++
+                            playTrackAt(index + 1, fromTrackEnd = true)
+                        } else {
+                            releaseTransitionLocks()
+                            _state.update { it.copy(isBuffering = false, error = "Koneksi server melambat. Ketuk Coba Lagi.") }
+                        }
                         return@launch
                     }
                     resolvedResult.isFailure -> {
@@ -1563,7 +1728,13 @@ class PlayerController(
                         if (err is CancellationException) throw err
                         isLoadingNewTrack = false
                         runCatching { Log.w(TAG, "Stream resolution failed for ${track.id}: ${err.message}") }
-                        _state.update { it.copy(isBuffering = false, error = humanizeError(err)) }
+                        if (fromTrackEnd && consecutiveAutoSkipFailures < 2 && index + 1 < queue.size) {
+                            consecutiveAutoSkipFailures++
+                            playTrackAt(index + 1, fromTrackEnd = true)
+                        } else {
+                            releaseTransitionLocks()
+                            _state.update { it.copy(isBuffering = false, error = humanizeError(err)) }
+                        }
                         return@launch
                     }
                     else -> resolvedResult.getOrThrow()
@@ -1609,6 +1780,7 @@ class PlayerController(
             } catch (e: Throwable) {
                 if (gen == playbackGeneration) {
                     isLoadingNewTrack = false
+                    releaseTransitionLocks()
                     runCatching { Log.w(TAG, "Unexpected playTrackAt error for ${track.id}: ${e.message}") }
                     _state.update { it.copy(isPlaying = false, isBuffering = false, error = humanizeError(e)) }
                 }
@@ -1616,17 +1788,17 @@ class PlayerController(
         }
     }
 
-    private fun scheduleNextTrackPrefetch() {
+    private fun scheduleNextTrackPrefetch(immediate: Boolean = false) {
         if (currentSettings.offlineMode) return
         prefetchJob?.cancel()
         prefetchJob = scope.launch(Dispatchers.IO) {
-            delay(1_800L)
+            if (!immediate) delay(1_800L)
             val st = _state.value
             val next = st.queue.getOrNull(st.currentIndex + 1) ?: return@launch
             preloadTrackArtwork(next)
             if (next.localUri != null || downloadManager.isDownloaded(next.id)) return@launch
             val existing = prefetchedStreams[next.id]
-            if (existing != null && System.currentTimeMillis() - existing.second < 15 * 60_000L) return@launch
+            if (existing != null && System.currentTimeMillis() - existing.second < 12 * 60_000L) return@launch
             runCatching {
                 ytm.resolveStream(
                     videoId = next.id,
@@ -1642,12 +1814,16 @@ class PlayerController(
 
     private fun buildMeta(track: Track): MediaMetadata {
         val artistText = formatNotificationSubtitle(track)
-        return MediaMetadata.Builder()
+        val builder = MediaMetadata.Builder()
             .setTitle(track.title)
             .setArtist(artistText)
             .setAlbumTitle(track.album?.name)
-            .setArtworkUri(track.bestThumbUrl(544)?.let(Uri::parse))
-            .build()
+        // Avoid setting raw artworkUri on initial placeholder when a custom notification style is active,
+        // so Samsung One UI never caches an unstyled 1:1/letterboxed cover before our styled bitmap arrives!
+        if (currentSettings.notifArtStyle == NotificationArtStyle.Original) {
+            builder.setArtworkUri(track.bestThumbUrl(544)?.let(Uri::parse))
+        }
+        return builder.build()
     }
 
     private fun formatNotificationSubtitle(track: Track): String = when (currentSettings.notifSubtitleMode) {
@@ -1666,12 +1842,18 @@ class PlayerController(
         val track = _state.value.currentTrack ?: return
         val style = currentSettings.notifArtStyle
         val subtitle = formatNotificationSubtitle(track)
+        val rev = notifMetaRevision.incrementAndGet()
         notifMetaJob?.cancel()
         notifMetaJob = scope.launch {
+            val extras = android.os.Bundle().apply {
+                putLong("dmusic_notif_rev", rev)
+                putString("dmusic_notif_style", style.name)
+            }
             val builder = MediaMetadata.Builder()
                 .setTitle(track.title)
                 .setArtist(subtitle)
                 .setAlbumTitle(track.album?.name)
+                .setExtras(extras)
             val jpeg = NotificationArtworkStyler.renderStyledArtworkPng(
                 context = context,
                 artworkUrl = track.bestThumbUrl(544),
@@ -1817,17 +1999,32 @@ class PlayerController(
 
     private fun onTrackEnded() {
         if (crossfadeTriggered) return
+        acquireTransitionLocks()
+        val endDur = exoPlayer?.duration?.takeIf { it > 0L } ?: _state.value.durationMs
+        accumulateHeardTime(exoPlayer, overrideEndPosMs = endDur.takeIf { it > 0L })
+        isPlayerCurrentlyPlaying = false
         flushHistory("done")
         if (_state.value.sleepEndOfTrack) {
             cancelSleepTimer()
             exoPlayer?.pause()
+            releaseTransitionLocks()
             return
         }
         if (_state.value.repeatMode == RepeatMode.One) {
+            // Reset fresh play session metadata so EVERY single repeat loop counts accurately in stats!
+            trackStartedWallMs = System.currentTimeMillis()
+            trackHeardMs = 0L
+            currentHistoryRowId = null
+            lastHistoryCheckpointMs = 0L
+            scrobbledCurrent = false
+            lastTickWallMs = trackStartedWallMs
+            lastTickElapsedMs = SystemClock.elapsedRealtime()
+            lastTickPlayerPosMs = 0L
             seekTo(0L)
             exoPlayer?.play()
+            releaseTransitionLocks()
         } else {
-            skipNext()
+            skipNextInternal(fromTrackEnd = true)
         }
     }
 
@@ -1853,8 +2050,13 @@ class PlayerController(
                     }
 
                     if (p.isPlaying) {
-                        val dt = (now - lastTickWallMs).coerceIn(0L, 500L)
-                        trackHeardMs += dt
+                        if (!isPlayerCurrentlyPlaying) {
+                            isPlayerCurrentlyPlaying = true
+                            lastTickElapsedMs = SystemClock.elapsedRealtime()
+                            lastTickPlayerPosMs = pos
+                        } else {
+                            accumulateHeardTime(p)
+                        }
                         if (trackHeardMs >= 10_000L && now - lastHistoryCheckpointMs >= 15_000L) {
                             checkpointHistory("playing")
                         }
@@ -1866,6 +2068,11 @@ class PlayerController(
                             lastJamTickMs = now
                             jamTickSender?.invoke(st.currentTrack.id, pos, true)
                         }
+                        // Refresh next track's stream URL ~35s before current song ends while CPU & Wi-Fi are active!
+                        if (!nextPrefetchRefreshed && dur > 45_000L && (dur - pos) in 5_000L..38_000L) {
+                            nextPrefetchRefreshed = true
+                            scheduleNextTrackPrefetch(immediate = true)
+                        }
                         val curTrack = st.currentTrack
                         if (!scrobbledCurrent && curTrack != null && MusicDatabase.countsAsPlay(trackHeardMs, dur)) {
                             scrobbledCurrent = true
@@ -1875,8 +2082,11 @@ class PlayerController(
                                 launch { scrobbler.scrobble(curTrack, startedSec, currentSettings) }
                             }
                         }
+                    } else {
+                        lastTickWallMs = now
+                        lastTickElapsedMs = SystemClock.elapsedRealtime()
+                        lastTickPlayerPosMs = pos
                     }
-                    lastTickWallMs = now
 
                     // A-B Repeat Loop
                     if (st.loopAMs != null && st.loopBMs != null && p.isPlaying && pos >= st.loopBMs) {
@@ -1904,7 +2114,7 @@ class PlayerController(
                             volumeMul = (remaining.toFloat() / cfMs).coerceIn(0.05f, 1.0f)
                             if (remaining <= 450L && !crossfadeTriggered) {
                                 crossfadeTriggered = true
-                                skipNext()
+                                skipNextInternal(fromTrackEnd = true)
                             }
                         } else if (pos < min(cfMs / 2L, 2000L)) {
                             volumeMul = (pos.toFloat() / min(cfMs / 2L, 2000L).coerceAtLeast(1L)).coerceIn(0.15f, 1.0f)

@@ -957,4 +957,142 @@ class MusicAppTest {
             }
         }
     }
+
+    @Test
+    fun updaterWebFallbackParsersHandle401FreeGitHubFeedsAndAssets() {
+        // 1. Tag extraction from GitHub /releases/latest 302 Location header
+        assertEquals(
+            "v0.5.0-beta",
+            AppUpdater.extractTagFromRedirectUrl("https://github.com/danzyyy19/d-music/releases/tag/v0.5.0-beta"),
+        )
+        assertNull(AppUpdater.extractTagFromRedirectUrl("https://github.com/danzyyy19/d-music/releases"))
+
+        // 2. APK asset extraction from expanded_assets HTML fragment
+        val html = """
+            <ul>
+              <li><a href="/danzyyy19/d-music/releases/download/v0.5.0-beta/DMusic-v0.5.0-beta-universal.apk">APK</a></li>
+            </ul>
+        """.trimIndent()
+        val parsedApk = AppUpdater.parseApkFromExpandedAssetsHtml(html)
+        assertNotNull(parsedApk)
+        assertEquals(
+            "https://github.com/danzyyy19/d-music/releases/download/v0.5.0-beta/DMusic-v0.5.0-beta-universal.apk",
+            parsedApk!!.first,
+        )
+        assertEquals("DMusic-v0.5.0-beta-universal.apk", parsedApk.second)
+
+        // 3. Atom feed parser chooses highest semantic version cleanly
+        val atom = """
+            <feed>
+              <entry>
+                <title>D'Music v0.4.5</title>
+                <link rel="alternate" href="https://github.com/danzyyy19/d-music/releases/tag/v0.4.5"/>
+                <updated>2026-11-01T10:00:00Z</updated>
+                <content type="html">&lt;ul&gt;&lt;li&gt;Old release&lt;/li&gt;&lt;/ul&gt;</content>
+              </entry>
+              <entry>
+                <title>D'Music v0.5.0</title>
+                <link rel="alternate" href="https://github.com/danzyyy19/d-music/releases/tag/v0.5.0"/>
+                <updated>2026-12-20T10:00:00Z</updated>
+                <content type="html">&lt;ul&gt;&lt;li&gt;Fix 401 updater&lt;/li&gt;&lt;/ul&gt;</content>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val latest = AppUpdater.parseLatestFromAtomFeed(atom)
+        assertNotNull(latest)
+        assertEquals("v0.5.0", latest!!.tag)
+        assertTrue(latest.notes.contains("Fix 401 updater"))
+    }
+
+    @Test
+    fun jamWebSocketUrlMatchesYtmRsRelayAndFormatsRoomCodes() {
+        assertEquals(
+            "wss://jam.aerimusic.app/jam/ABC234?create=1&name=D%27Music%20Host&v=1",
+            JamClient.buildJamWebSocketUrl("https://jam.aerimusic.app/", "ABC234", create = true, name = "D'Music Host"),
+        )
+        assertEquals(
+            "wss://jam.aerimusic.app/jam/ABC234?create=0&name=Tamu&v=1",
+            JamClient.buildJamWebSocketUrl("wss://jam.aerimusic.app/room", "ABC234", create = false, name = "Tamu"),
+        )
+        assertEquals(
+            "wss://custom.workers.dev/jam/XYZ789?create=1&name=Alex&v=1",
+            JamClient.buildJamWebSocketUrl("custom.workers.dev/jam", "XYZ789", create = true, name = "Alex"),
+        )
+        assertEquals("ABC-234", JamClient.formatCodeForDisplay("abc234"))
+        assertEquals("https://aerimusic.app/jam/?c=ABC234", JamClient.shareLink("abc234"))
+    }
+
+    @Test
+    fun localMusicScannerFiltersVoiceNotesAndNormalizesFolderPaths() {
+        assertEquals("Music/Indie", com.dmusic.app.core.local.LocalMusicScanner.normalizeFolderPath("/storage/emulated/0/Music/Indie/"))
+        assertEquals("Download", com.dmusic.app.core.local.LocalMusicScanner.normalizeFolderPath("sdcard/Download"))
+
+        // WhatsApp voice notes, call recordings, system sounds, and D'Music exports must be excluded by default
+        assertTrue(com.dmusic.app.core.local.LocalMusicScanner.isVoiceOrSystemFolder("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Voice Notes/202648"))
+        assertTrue(com.dmusic.app.core.local.LocalMusicScanner.isVoiceOrSystemFolder("MIUI/sound_recorder/call_rec"))
+        assertTrue(com.dmusic.app.core.local.LocalMusicScanner.isVoiceOrSystemFolder("Notifications"))
+        assertTrue(com.dmusic.app.core.local.LocalMusicScanner.isVoiceOrSystemFolder("Music/D'Music"))
+
+        // Real user music folders must stay eligible
+        assertFalse(com.dmusic.app.core.local.LocalMusicScanner.isVoiceOrSystemFolder("Music/Indie"))
+        assertFalse(com.dmusic.app.core.local.LocalMusicScanner.isVoiceOrSystemFolder("Download/FLAC"))
+    }
+
+    @Test
+    fun monthlyCapsulesGroupPlaysCalculateTopChartsAndGreetingsMatchHours() {
+        val cal = java.util.Calendar.getInstance()
+        cal.set(2026, java.util.Calendar.NOVEMBER, 12, 22, 15, 0) // Night listener in Nov 2026
+        val novTs1 = cal.timeInMillis
+        cal.set(2026, java.util.Calendar.NOVEMBER, 14, 23, 0, 0)
+        val novTs2 = cal.timeInMillis
+        cal.set(2026, java.util.Calendar.OCTOBER, 5, 8, 30, 0) // Morning listener in Oct 2026
+        val octTs = cal.timeInMillis
+
+        val t1 = Track(id = "UmBNAt4xMSE", title = "Sesi Potret", artists = listOf(Link("eńau")), durationSec = 240)
+        val t2 = Track(id = "4VQk6yAc_Uc", title = "Ku Tak Bisa", artists = listOf(Link("Slank")), durationSec = 260)
+
+        val entries = listOf(
+            com.dmusic.app.core.database.HistoryEntry(1, t1, novTs1, 200_000L, 240_000L, "ended"),
+            com.dmusic.app.core.database.HistoryEntry(2, t1, novTs2, 210_000L, 240_000L, "ended"),
+            com.dmusic.app.core.database.HistoryEntry(3, t2, octTs, 220_000L, 240_000L, "ended"),
+        )
+        val capsules = MusicDatabase.buildMonthlyCapsulesFromEntries(entries)
+        assertEquals(2, capsules.size)
+        // Newest month first (2026-11 before 2026-10)
+        assertEquals("2026-11", capsules[0].yearMonthKey)
+        assertEquals("November 2026", capsules[0].monthLabel)
+        assertEquals(2, capsules[0].totalPlays)
+        assertEquals(2, capsules[0].listeningDays)
+        assertEquals("Pendengar Malam", capsules[0].peakVibeLabel)
+        assertEquals("Sesi Potret", capsules[0].topSongs.first().name)
+        assertNotNull(capsules[0].topSongs.first().thumbUrl)
+
+        assertEquals("2026-10", capsules[1].yearMonthKey)
+        assertEquals("Pagi Produktif", capsules[1].peakVibeLabel)
+
+        // Time-of-day greetings
+        assertEquals("Selamat pagi", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(7, com.dmusic.app.core.vault.AppLanguage.Indonesia))
+        assertEquals("Selamat siang", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(12, com.dmusic.app.core.vault.AppLanguage.Indonesia))
+        assertEquals("Selamat sore", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(16, com.dmusic.app.core.vault.AppLanguage.Indonesia))
+        assertEquals("Selamat malam", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(21, com.dmusic.app.core.vault.AppLanguage.Indonesia))
+        assertEquals("Good morning", com.dmusic.app.core.designsystem.AppLocalization.timeGreeting(8, com.dmusic.app.core.vault.AppLanguage.English))
+
+        // Offline vs Device-local quality badge
+        val offlineStream = com.dmusic.app.core.model.ResolvedStream(
+            url = "file:///data/user/0/com.dmusic.app/files/downloads/abc/audio.m4a",
+            userAgent = "DMusic",
+            codec = com.dmusic.app.core.model.AudioCodec.Aac,
+            bitrateBps = 256_000,
+            origin = com.dmusic.app.core.model.StreamOrigin.Local,
+        )
+        assertTrue(offlineStream.qualityBadge.startsWith("Offline"))
+        val localStream = com.dmusic.app.core.model.ResolvedStream(
+            url = "content://media/external/audio/media/42",
+            userAgent = "DMusic",
+            codec = com.dmusic.app.core.model.AudioCodec.Mp3,
+            bitrateBps = 320_000,
+            origin = com.dmusic.app.core.model.StreamOrigin.Local,
+        )
+        assertTrue(localStream.qualityBadge.startsWith("Lokal"))
+    }
 }

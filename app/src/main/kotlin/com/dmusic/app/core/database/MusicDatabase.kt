@@ -8,7 +8,9 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.dmusic.app.core.model.Card
 import com.dmusic.app.core.model.Link
+import com.dmusic.app.core.model.Target
 import com.dmusic.app.core.model.Thumb
 import com.dmusic.app.core.model.Track
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +20,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.Calendar
+import java.util.Locale
 import kotlin.math.min
 
 data class DownloadedTrack(
@@ -30,6 +34,45 @@ data class DownloadedTrack(
     val bitrateKbps: Int,
     val sizeBytes: Long,
     val downloadedAtMs: Long,
+)
+
+data class OfflinePlaylistRecord(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val thumbUrl: String? = null,
+    val isAlbum: Boolean = false,
+    val tracks: List<DownloadedTrack> = emptyList(),
+    val updatedAtMs: Long = 0L,
+)
+
+enum class SearchHistoryKind { Query, Song, Album, Artist, Playlist }
+
+data class SearchHistoryEntry(
+    val key: String,
+    val kind: SearchHistoryKind,
+    val title: String,
+    val subtitle: String = "",
+    val thumbUrl: String? = null,
+    val targetId: String? = null,
+    val track: Track? = null,
+    val searchedAtMs: Long = 0L,
+)
+
+data class MonthlyCapsuleData(
+    val yearMonthKey: String,
+    val year: Int,
+    val month: Int,
+    val monthLabel: String,
+    val totalPlays: Int,
+    val totalHeardMs: Long,
+    val uniqueSongs: Int,
+    val uniqueArtists: Int,
+    val listeningDays: Int,
+    val peakVibeLabel: String,
+    val peakVibeSubtitle: String,
+    val topSongs: List<RankedStat>,
+    val topArtists: List<RankedStat>,
 )
 
 @Serializable
@@ -165,12 +208,60 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
             )
             """.trimIndent()
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS offline_playlists (
+                playlist_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                subtitle TEXT,
+                thumb_url TEXT,
+                is_album INTEGER NOT NULL DEFAULT 0,
+                updated_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS offline_playlist_tracks (
+                playlist_id TEXT NOT NULL,
+                video_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                PRIMARY KEY (playlist_id, video_id)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS search_history_items (
+                entry_key TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                subtitle TEXT,
+                thumb_url TEXT,
+                target_id TEXT,
+                payload_json TEXT,
+                searched_at_ms INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_search_items_time ON search_history_items(searched_at_ms DESC)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
         if (oldVersion < 3) {
             runCatching { db.execSQL("ALTER TABLE downloads ADD COLUMN exported_uri TEXT") }
+        }
+        if (oldVersion < 5) {
+            runCatching {
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO search_history_items (entry_key, kind, title, subtitle, thumb_url, target_id, payload_json, searched_at_ms)
+                    SELECT 'query:' || lower(query), 'Query', query, '', NULL, NULL, NULL, searched_at_ms
+                    FROM search_history
+                    """.trimIndent()
+                )
+            }
         }
     }
 
@@ -486,20 +577,240 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
         }
     }
 
+    // ------------------------------------------------------------------ Offline Playlists
+
+    @Synchronized
+    fun saveOfflinePlaylist(
+        playlistId: String,
+        title: String,
+        subtitle: String = "",
+        thumbUrl: String? = null,
+        isAlbum: Boolean = false,
+        videoIds: List<String>,
+    ) {
+        if (playlistId.isBlank() || videoIds.isEmpty()) return
+        val now = System.currentTimeMillis()
+        writableDatabase.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put("playlist_id", playlistId)
+                put("title", title.ifBlank { "Playlist Offline" })
+                put("subtitle", subtitle)
+                put("thumb_url", thumbUrl)
+                put("is_album", if (isAlbum) 1 else 0)
+                put("updated_at_ms", now)
+            }
+            writableDatabase.insertWithOnConflict("offline_playlists", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            writableDatabase.delete("offline_playlist_tracks", "playlist_id = ?", arrayOf(playlistId))
+            videoIds.distinct().forEachIndexed { idx, vid ->
+                val row = ContentValues().apply {
+                    put("playlist_id", playlistId)
+                    put("video_id", vid)
+                    put("position", idx)
+                }
+                writableDatabase.insertWithOnConflict("offline_playlist_tracks", null, row, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+    }
+
+    @Synchronized
+    fun deleteOfflinePlaylist(playlistId: String) {
+        writableDatabase.delete("offline_playlist_tracks", "playlist_id = ?", arrayOf(playlistId))
+        writableDatabase.delete("offline_playlists", "playlist_id = ?", arrayOf(playlistId))
+    }
+
+    @Synchronized
+    fun listOfflinePlaylists(): List<OfflinePlaylistRecord> {
+        val downloadsById = listDownloads().associateBy { it.track.id }
+        val result = mutableListOf<OfflinePlaylistRecord>()
+        readableDatabase.rawQuery(
+            "SELECT playlist_id, title, subtitle, thumb_url, is_album, updated_at_ms FROM offline_playlists ORDER BY updated_at_ms DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val pid = c.getString(0)
+                val title = c.getString(1)
+                val subtitle = c.getString(2).orEmpty()
+                val thumbUrl = c.getString(3)
+                val isAlbum = c.getInt(4) == 1
+                val updatedAt = c.getLong(5)
+                val tracks = mutableListOf<DownloadedTrack>()
+                readableDatabase.rawQuery(
+                    "SELECT video_id FROM offline_playlist_tracks WHERE playlist_id = ? ORDER BY position ASC",
+                    arrayOf(pid),
+                ).use { tc ->
+                    while (tc.moveToNext()) {
+                        val vid = tc.getString(0)
+                        downloadsById[vid]?.let { dl ->
+                            if (File(dl.audioPath).exists()) tracks.add(dl)
+                        }
+                    }
+                }
+                if (tracks.isNotEmpty()) {
+                    val cover = thumbUrl?.takeIf { it.isNotBlank() }
+                        ?: tracks.firstOrNull()?.thumbPath?.takeIf { File(it).exists() }?.let { "file://$it" }
+                        ?: tracks.firstOrNull()?.track?.bestThumbUrl(360)
+                    result.add(
+                        OfflinePlaylistRecord(
+                            id = pid,
+                            title = title,
+                            subtitle = subtitle.ifBlank { "${tracks.size} lagu offline" },
+                            thumbUrl = cover,
+                            isAlbum = isAlbum,
+                            tracks = tracks,
+                            updatedAtMs = updatedAt,
+                        )
+                    )
+                }
+            }
+        }
+        return result
+    }
+
     // ------------------------------------------------------------------ Search History
 
     @Synchronized
     fun addSearchHistory(query: String) {
         val clean = query.trim()
         if (clean.isEmpty()) return
-        val cv = ContentValues().apply {
+        val now = System.currentTimeMillis()
+        val cvLegacy = ContentValues().apply {
             put("query", clean)
-            put("searched_at_ms", System.currentTimeMillis())
+            put("searched_at_ms", now)
         }
-        writableDatabase.insertWithOnConflict("search_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        writableDatabase.insertWithOnConflict("search_history", null, cvLegacy, SQLiteDatabase.CONFLICT_REPLACE)
         writableDatabase.execSQL(
             "DELETE FROM search_history WHERE query NOT IN (SELECT query FROM search_history ORDER BY searched_at_ms DESC LIMIT 25)"
         )
+        upsertSearchItemLocked(
+            entryKey = "query:${clean.lowercase()}",
+            kind = SearchHistoryKind.Query,
+            title = clean,
+            subtitle = "",
+            thumbUrl = null,
+            targetId = null,
+            payloadJson = null,
+            now = now,
+        )
+    }
+
+    @Synchronized
+    fun addSearchHistoryTrack(track: Track) {
+        if (track.id.isBlank() || track.title.isBlank()) return
+        val now = System.currentTimeMillis()
+        val payload = runCatching { backupJson.encodeToString(Track.serializer(), track) }.getOrNull()
+        val thumb = track.bestThumbUrl(240)
+            ?: if (track.localUri == null && track.id.length == 11) "https://i.ytimg.com/vi/${track.id}/hqdefault.jpg" else null
+        upsertSearchItemLocked(
+            entryKey = "song:${track.id}",
+            kind = SearchHistoryKind.Song,
+            title = track.title,
+            subtitle = track.artistLine,
+            thumbUrl = thumb,
+            targetId = track.id,
+            payloadJson = payload,
+            now = now,
+        )
+    }
+
+    @Synchronized
+    fun addSearchHistoryCard(card: Card) {
+        when (val t = card.target) {
+            is Target.Song -> addSearchHistoryTrack(t.track)
+            is Target.Artist -> upsertSearchItemLocked(
+                entryKey = "artist:${t.id}",
+                kind = SearchHistoryKind.Artist,
+                title = card.title,
+                subtitle = card.subtitle.ifBlank { "Artis" },
+                thumbUrl = card.bestThumbUrl(240),
+                targetId = t.id,
+                payloadJson = null,
+                now = System.currentTimeMillis(),
+            )
+            is Target.Album -> upsertSearchItemLocked(
+                entryKey = "album:${t.id}",
+                kind = SearchHistoryKind.Album,
+                title = card.title,
+                subtitle = card.subtitle.ifBlank { "Album" },
+                thumbUrl = card.bestThumbUrl(240),
+                targetId = t.id,
+                payloadJson = null,
+                now = System.currentTimeMillis(),
+            )
+            is Target.Playlist -> upsertSearchItemLocked(
+                entryKey = "playlist:${t.id}",
+                kind = SearchHistoryKind.Playlist,
+                title = card.title,
+                subtitle = card.subtitle.ifBlank { "Playlist" },
+                thumbUrl = card.bestThumbUrl(240),
+                targetId = t.id,
+                payloadJson = null,
+                now = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    private fun upsertSearchItemLocked(
+        entryKey: String,
+        kind: SearchHistoryKind,
+        title: String,
+        subtitle: String,
+        thumbUrl: String?,
+        targetId: String?,
+        payloadJson: String?,
+        now: Long,
+    ) {
+        val cv = ContentValues().apply {
+            put("entry_key", entryKey)
+            put("kind", kind.name)
+            put("title", title)
+            put("subtitle", subtitle)
+            put("thumb_url", thumbUrl)
+            put("target_id", targetId)
+            put("payload_json", payloadJson)
+            put("searched_at_ms", now)
+        }
+        writableDatabase.insertWithOnConflict("search_history_items", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        writableDatabase.execSQL(
+            "DELETE FROM search_history_items WHERE entry_key NOT IN (SELECT entry_key FROM search_history_items ORDER BY searched_at_ms DESC LIMIT 30)"
+        )
+    }
+
+    @Synchronized
+    fun listSearchHistoryEntries(limit: Int = 25): List<SearchHistoryEntry> {
+        val out = mutableListOf<SearchHistoryEntry>()
+        readableDatabase.rawQuery(
+            "SELECT entry_key, kind, title, subtitle, thumb_url, target_id, payload_json, searched_at_ms FROM search_history_items ORDER BY searched_at_ms DESC LIMIT ?",
+            arrayOf(limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val key = c.getString(0)
+                val kind = SearchHistoryKind.entries.firstOrNull { it.name == c.getString(1) } ?: SearchHistoryKind.Query
+                val title = c.getString(2)
+                val subtitle = c.getString(3).orEmpty()
+                val thumbUrl = c.getString(4)
+                val targetId = c.getString(5)
+                val payload = c.getString(6)
+                val track = payload?.let { runCatching { backupJson.decodeFromString(Track.serializer(), it) }.getOrNull() }
+                val ts = c.getLong(7)
+                out.add(
+                    SearchHistoryEntry(
+                        key = key,
+                        kind = kind,
+                        title = title,
+                        subtitle = subtitle,
+                        thumbUrl = thumbUrl,
+                        targetId = targetId,
+                        track = track,
+                        searchedAtMs = ts,
+                    )
+                )
+            }
+        }
+        return out
     }
 
     @Synchronized
@@ -517,23 +828,90 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
     @Synchronized
     fun deleteSearchHistoryItem(query: String) {
         writableDatabase.delete("search_history", "query = ?", arrayOf(query))
+        writableDatabase.delete("search_history_items", "entry_key = ? OR entry_key = ?", arrayOf(query, "query:${query.trim().lowercase()}"))
+    }
+
+    @Synchronized
+    fun deleteSearchHistoryEntry(entryKey: String) {
+        writableDatabase.delete("search_history_items", "entry_key = ?", arrayOf(entryKey))
+        if (entryKey.startsWith("query:")) {
+            val q = entryKey.removePrefix("query:")
+            writableDatabase.delete("search_history", "lower(query) = ?", arrayOf(q))
+        }
     }
 
     @Synchronized
     fun clearSearchHistory() {
         writableDatabase.delete("search_history", null, null)
+        writableDatabase.delete("search_history_items", null, null)
     }
 
     @Synchronized
     fun getListeningStats(): ListeningStats {
+        val entries = readAllHistoryEntriesLocked()
+        val counted = entries.filter { countsAsPlay(it.heardMs, it.durationMs) }
+        val totalHeard = entries.sumOf { it.heardMs }
+
+        val topSongs = counted.groupBy { it.track.id }.values
+            .map { group ->
+                val sample = group.first().track
+                val bestThumb = group.firstNotNullOfOrNull { it.track.bestThumbUrl(240) }
+                    ?: fallbackThumbFor(sample)
+                RankedStat(
+                    name = sample.title,
+                    subtitle = sample.artistLine,
+                    playCount = group.size,
+                    totalHeardMs = group.sumOf { it.heardMs },
+                    thumbUrl = bestThumb,
+                    track = if (sample.thumbs.isEmpty() && bestThumb != null) sample.copy(thumbs = listOf(Thumb(bestThumb, 240, 240))) else sample,
+                )
+            }
+            .sortedWith(compareByDescending<RankedStat> { it.playCount }.thenByDescending { it.totalHeardMs })
+            .take(12)
+
+        val topArtists = counted.groupBy { it.track.artists.firstOrNull()?.name ?: "Unknown Artist" }.values
+            .map { group ->
+                val sample = group.first().track
+                val bestThumb = group.firstNotNullOfOrNull { it.track.bestThumbUrl(240) }
+                    ?: fallbackThumbFor(sample)
+                RankedStat(
+                    name = sample.artists.firstOrNull()?.name ?: "Unknown Artist",
+                    subtitle = "${group.size}× diputar",
+                    playCount = group.size,
+                    totalHeardMs = group.sumOf { it.heardMs },
+                    thumbUrl = bestThumb,
+                )
+            }
+            .sortedWith(compareByDescending<RankedStat> { it.playCount }.thenByDescending { it.totalHeardMs })
+            .take(8)
+
+        return ListeningStats(
+            totalPlays = counted.size,
+            totalHeardMs = totalHeard,
+            topSongs = topSongs,
+            topArtists = topArtists,
+            recent = entries.take(40),
+        )
+    }
+
+    @Synchronized
+    fun getMonthlyCapsules(): List<MonthlyCapsuleData> {
+        val entries = readAllHistoryEntriesLocked()
+        if (entries.isEmpty()) return emptyList()
+        return buildMonthlyCapsulesFromEntries(entries)
+    }
+
+    private fun readAllHistoryEntriesLocked(): List<HistoryEntry> {
         val entries = mutableListOf<HistoryEntry>()
-        readableDatabase.rawQuery("SELECT * FROM listening_history ORDER BY started_at_ms DESC LIMIT 1000", null).use { c ->
+        readableDatabase.rawQuery("SELECT * FROM listening_history ORDER BY started_at_ms DESC", null).use { c ->
             while (c.moveToNext()) {
                 val vid = c.getString(c.getColumnIndexOrThrow("video_id"))
                 val title = c.getString(c.getColumnIndexOrThrow("title"))
                 val artistsStr = c.getString(c.getColumnIndexOrThrow("artists"))
                 val albumStr = c.getString(c.getColumnIndexOrThrow("album"))
-                val thumbUrl = c.getString(c.getColumnIndexOrThrow("thumb_url"))
+                val rawThumb = c.getString(c.getColumnIndexOrThrow("thumb_url"))
+                val thumbUrl = rawThumb?.takeIf { it.isNotBlank() }
+                    ?: if (!vid.startsWith("local_") && vid.length == 11) "https://i.ytimg.com/vi/$vid/hqdefault.jpg" else null
                 val durMs = c.getLong(c.getColumnIndexOrThrow("duration_ms"))
                 val track = Track(
                     id = vid,
@@ -555,47 +933,13 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
                 )
             }
         }
-
-        val counted = entries.filter { countsAsPlay(it.heardMs, it.durationMs) }
-        val totalHeard = entries.sumOf { it.heardMs }
-
-        val topSongs = counted.groupBy { it.track.id }.values
-            .map { group ->
-                val sample = group.first().track
-                RankedStat(
-                    name = sample.title,
-                    subtitle = sample.artistLine,
-                    playCount = group.size,
-                    totalHeardMs = group.sumOf { it.heardMs },
-                    thumbUrl = sample.bestThumbUrl(240),
-                    track = sample,
-                )
-            }
-            .sortedByDescending { it.playCount }
-            .take(10)
-
-        val topArtists = counted.groupBy { it.track.artists.firstOrNull()?.name ?: "Unknown Artist" }.values
-            .map { group ->
-                val sample = group.first().track
-                RankedStat(
-                    name = sample.artists.firstOrNull()?.name ?: "Unknown Artist",
-                    subtitle = "${group.size} plays",
-                    playCount = group.size,
-                    totalHeardMs = group.sumOf { it.heardMs },
-                    thumbUrl = sample.bestThumbUrl(240),
-                )
-            }
-            .sortedByDescending { it.playCount }
-            .take(8)
-
-        return ListeningStats(
-            totalPlays = counted.size,
-            totalHeardMs = totalHeard,
-            topSongs = topSongs,
-            topArtists = topArtists,
-            recent = entries.take(30),
-        )
+        return entries
     }
+
+    private fun fallbackThumbFor(track: Track): String? =
+        if (track.localUri == null && !track.id.startsWith("local_") && track.id.length == 11) {
+            "https://i.ytimg.com/vi/${track.id}/hqdefault.jpg"
+        } else null
 
     @Synchronized
     fun getTasteProfile(): TasteProfile {
@@ -677,8 +1021,115 @@ class MusicDatabase(private val appContext: Context) : SQLiteOpenHelper(appConte
 
     companion object {
         private const val DB_NAME = "danzy_music.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
         private const val BACKUP_FILE_NAME = "dmusic_history_backup.json"
+
+        private val MONTH_NAMES_ID = arrayOf(
+            "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+            "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+        )
+
+        /**
+         * Groups listening history entries into Monthly Recap Capsules (like Spotify Sound Capsule),
+         * newest month first.
+         */
+        internal fun buildMonthlyCapsulesFromEntries(entries: List<HistoryEntry>): List<MonthlyCapsuleData> {
+            val cal = Calendar.getInstance()
+            val byMonth = entries.groupBy { e ->
+                cal.timeInMillis = e.startedAtMs
+                val y = cal.get(Calendar.YEAR)
+                val m = cal.get(Calendar.MONTH) + 1
+                String.format(Locale.US, "%04d-%02d", y, m)
+            }
+            return byMonth.entries
+                .sortedByDescending { it.key }
+                .mapNotNull { (key, list) ->
+                    val totalHeard = list.sumOf { it.heardMs }
+                    if (totalHeard < 10_000L) return@mapNotNull null
+                    val counted = list.filter { countsAsPlay(it.heardMs, it.durationMs) }
+                    val sourceForRanks = if (counted.isNotEmpty()) counted else list
+                    val parts = key.split('-')
+                    val year = parts.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
+                    val month = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(1, 12) ?: return@mapNotNull null
+                    val monthLabel = "${MONTH_NAMES_ID[month - 1]} $year"
+
+                    val days = HashSet<Int>()
+                    var morningMs = 0L
+                    var afternoonMs = 0L
+                    var eveningMs = 0L
+                    var nightMs = 0L
+                    list.forEach { e ->
+                        cal.timeInMillis = e.startedAtMs
+                        days.add(cal.get(Calendar.DAY_OF_MONTH))
+                        val h = cal.get(Calendar.HOUR_OF_DAY)
+                        when (h) {
+                            in 5..10 -> morningMs += e.heardMs
+                            in 11..15 -> afternoonMs += e.heardMs
+                            in 16..20 -> eveningMs += e.heardMs
+                            else -> nightMs += e.heardMs
+                        }
+                    }
+                    val (vibeLabel, vibeSub) = when (maxOf(morningMs, afternoonMs, eveningMs, nightMs)) {
+                        morningMs -> "Pagi Produktif" to "Kamu paling sering memutar musik di pagi hari"
+                        afternoonMs -> "Siang Berenergi" to "Musik menemani aktivitas siangmu sepanjang bulan"
+                        eveningMs -> "Senja Syahdu" to "Sore hingga petang jadi waktu dengar favoritmu"
+                        else -> "Pendengar Malam" to "Malam hari jadi momen terbaikmu menikmati musik"
+                    }
+
+                    val topSongs = sourceForRanks.groupBy { it.track.id }.values
+                        .map { grp ->
+                            val sample = grp.first().track
+                            val thumb = grp.firstNotNullOfOrNull { it.track.bestThumbUrl(240) }
+                                ?: if (!sample.id.startsWith("local_") && sample.id.length == 11) {
+                                    "https://i.ytimg.com/vi/${sample.id}/hqdefault.jpg"
+                                } else null
+                            RankedStat(
+                                name = sample.title,
+                                subtitle = sample.artistLine,
+                                playCount = grp.size,
+                                totalHeardMs = grp.sumOf { it.heardMs },
+                                thumbUrl = thumb,
+                                track = if (sample.thumbs.isEmpty() && thumb != null) sample.copy(thumbs = listOf(Thumb(thumb, 240, 240))) else sample,
+                            )
+                        }
+                        .sortedWith(compareByDescending<RankedStat> { it.playCount }.thenByDescending { it.totalHeardMs })
+                        .take(5)
+
+                    val topArtists = sourceForRanks.groupBy { it.track.artists.firstOrNull()?.name ?: "Unknown Artist" }.values
+                        .map { grp ->
+                            val sample = grp.first().track
+                            val thumb = grp.firstNotNullOfOrNull { it.track.bestThumbUrl(240) }
+                                ?: if (!sample.id.startsWith("local_") && sample.id.length == 11) {
+                                    "https://i.ytimg.com/vi/${sample.id}/hqdefault.jpg"
+                                } else null
+                            RankedStat(
+                                name = sample.artists.firstOrNull()?.name ?: "Unknown Artist",
+                                subtitle = "${grp.size}× diputar",
+                                playCount = grp.size,
+                                totalHeardMs = grp.sumOf { it.heardMs },
+                                thumbUrl = thumb,
+                            )
+                        }
+                        .sortedWith(compareByDescending<RankedStat> { it.playCount }.thenByDescending { it.totalHeardMs })
+                        .take(5)
+
+                    MonthlyCapsuleData(
+                        yearMonthKey = key,
+                        year = year,
+                        month = month,
+                        monthLabel = monthLabel,
+                        totalPlays = counted.size.coerceAtLeast(if (totalHeard >= 30_000L) 1 else 0),
+                        totalHeardMs = totalHeard,
+                        uniqueSongs = list.map { it.track.id }.distinct().size,
+                        uniqueArtists = list.map { it.track.artists.firstOrNull()?.name ?: "Unknown" }.distinct().size,
+                        listeningDays = days.size,
+                        peakVibeLabel = vibeLabel,
+                        peakVibeSubtitle = vibeSub,
+                        topSongs = topSongs,
+                        topArtists = topArtists,
+                    )
+                }
+        }
 
         /**
          * Exact ytm-rs `src/history.rs::counts` rule:

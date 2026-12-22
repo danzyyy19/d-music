@@ -24,6 +24,8 @@ data class AppVisuals(
     val isSongDynamic: Boolean,
     val accent: Color,
     val accentOnDark: Color,
+    val onAccent: Color,
+    val danger: Color,
     val background: Color,
     val surface: Color,
     val surfaceElevated: Color,
@@ -42,6 +44,8 @@ val LocalAppVisuals = staticCompositionLocalOf {
         isSongDynamic = false,
         accent = Color(0xFFFF3048),
         accentOnDark = Color(0xFFFF6B7A),
+        onAccent = Color.White,
+        danger = Color(0xFFFF8A80),
         background = Color(0xFF0C0A0E),
         surface = Color(0xFF17141B),
         surfaceElevated = Color(0xFF231E29),
@@ -80,10 +84,16 @@ fun AppTheme(
         else -> Color(0xFFFF3048)
     }
 
-    // Ensure high legibility on dark surfaces (fixes dark-red-on-dark-red QA bug!)
+    // Ensure high legibility on both dark and light surfaces
     val accentOnDark = if (luminance(rawAccent) < 0.36f) {
         blendColor(rawAccent, Color.White, 0.38f)
     } else rawAccent
+    val accentOnLight = if (luminance(rawAccent) > 0.50f) {
+        blendColor(rawAccent, Color(0xFF14121A), 0.36f)
+    } else rawAccent
+    val activeAccent = if (lightMode) accentOnLight else accentOnDark
+    val onAccent = if (luminance(activeAccent) > 0.56f) Color(0xFF121016) else Color.White
+    val danger = if (lightMode) Color(0xFFC62828) else Color(0xFFFF8A80)
 
     val bg = when {
         lightMode -> preset.bgSolidLight
@@ -91,18 +101,18 @@ fun AppTheme(
         else -> preset.bgSolid
     }
     val surface = when {
-        lightMode -> blendColor(Color.White, rawAccent, 0.04f)
+        lightMode -> blendColor(Color.White, rawAccent, 0.03f)
         songDynamic -> blendColor(bg, albumColors.secondary, 0.24f)
         else -> preset.menuColor ?: blendColor(bg, rawAccent, 0.10f)
     }
     val surfaceElevated = when {
-        lightMode -> blendColor(Color(0xFFF1EFF5), rawAccent, 0.08f)
+        lightMode -> blendColor(Color(0xFFEFEDF3), rawAccent, 0.06f)
         songDynamic -> blendColor(surface, albumColors.primary, 0.16f)
         else -> blendColor(surface, rawAccent, 0.14f)
     }
-    val text = if (lightMode) Color(0xFF16141A) else (preset.textColor ?: Color(0xFFF4F2F8))
-    val textDim = if (lightMode) Color(0xFF56525E) else (preset.textDimColor ?: Color(0xFFB8B2C2))
-    val textFaint = if (lightMode) Color(0xFF7C7684) else Color(0xFF8A8396)
+    val text = if (lightMode) Color(0xFF141218) else (preset.textColor ?: Color(0xFFF4F2F8))
+    val textDim = if (lightMode) Color(0xFF524E5B) else (preset.textDimColor ?: Color(0xFFB8B2C2))
+    val textFaint = if (lightMode) Color(0xFF767080) else Color(0xFF8A8396)
 
     val appFont = if (appFontChoice == AppFontChoice.FollowTheme) {
         AppFonts.resolve(preset.appFontName)
@@ -119,8 +129,10 @@ fun AppTheme(
         preset = preset,
         isLight = lightMode,
         isSongDynamic = songDynamic,
-        accent = if (lightMode) rawAccent else accentOnDark,
+        accent = activeAccent,
         accentOnDark = accentOnDark,
+        onAccent = onAccent,
+        danger = danger,
         background = bg,
         surface = surface,
         surfaceElevated = surfaceElevated,
@@ -134,9 +146,9 @@ fun AppTheme(
 
     val colorScheme = if (lightMode) {
         lightColorScheme(
-            primary = rawAccent,
-            onPrimary = if (luminance(rawAccent) > 0.55f) Color(0xFF121016) else Color.White,
-            secondary = rawAccent.copy(alpha = 0.85f),
+            primary = activeAccent,
+            onPrimary = onAccent,
+            secondary = activeAccent.copy(alpha = 0.85f),
             background = bg,
             onBackground = text,
             surface = surface,
@@ -147,7 +159,7 @@ fun AppTheme(
     } else {
         darkColorScheme(
             primary = accentOnDark,
-            onPrimary = if (luminance(accentOnDark) > 0.55f) Color(0xFF121016) else Color.White,
+            onPrimary = onAccent,
             secondary = accentOnDark.copy(alpha = 0.85f),
             background = bg,
             onBackground = text,

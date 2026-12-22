@@ -89,6 +89,12 @@ import com.dmusic.app.core.model.Target
 import com.dmusic.app.core.model.Track
 import com.dmusic.app.core.model.TrackComment
 import com.dmusic.app.core.player.PlaybackUiState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.window.DialogProperties
+import com.dmusic.app.feature.settings.DMusicOptionChip
+import com.dmusic.app.feature.settings.DMusicPrimaryButton
+import com.dmusic.app.feature.settings.DMusicSlider
+import com.dmusic.app.feature.settings.DMusicToggle
 import com.dmusic.app.feature.components.ShelfSection
 
 @Composable
@@ -675,6 +681,10 @@ private fun InfoMetaRow(label: String, value: String) {
     }
 }
 
+/**
+ * Refined Studio Audio Deck for Playback Speed, Pitch/Transpose, and Sing (Vocal Remover) —
+ * built on strict 4dp rhythm, studio faders, tactile 13-step pitch scale, and clean hierarchy.
+ */
 @Composable
 fun PacePitchSingDialog(
     speed: Float,
@@ -691,134 +701,271 @@ fun PacePitchSingDialog(
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
-    Dialog(onDismissRequest = onDismiss) {
+    val isModified = speed != 1.0f || pitchSemitones != 0 || linkPitchToSpeed
+    val speedPresets = remember { listOf(0.75f, 0.85f, 1.0f, 1.25f, 1.5f, 2.0f) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(24.dp),
             color = visuals.surface,
             modifier = Modifier
-                .fillMaxWidth()
-                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+                .fillMaxWidth(0.92f)
+                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(24.dp)),
         ) {
             Column(
                 modifier = Modifier
-                    .padding(18.dp)
+                    .padding(horizontal = 20.dp, vertical = 18.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
+                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Kecepatan, Pitch & Sing", color = visuals.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim)
-                    }
-                }
-
-                // Speed
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Kecepatan Putar", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text("${"%.2fx".format(speed)}", color = visuals.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"))
-                    }
-                    Slider(
-                        value = speed,
-                        onValueChange = { onSetSpeed((it * 20f).toInt() / 20f) },
-                        valueRange = 0.5f..2.0f,
-                        colors = SliderDefaults.colors(thumbColor = visuals.accent, activeTrackColor = visuals.accent),
-                    )
-                }
-
-                // Pitch / Transpose
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column {
-                            Text("Pitch / Transpose", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text("Ubah nada lagu (-6 sampai +6 semitone)", color = visuals.textDim, fontSize = 11.sp)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Surface(
-                                shape = CircleShape,
-                                color = visuals.surfaceElevated,
-                                modifier = Modifier.size(30.dp).clip(CircleShape).clickable { onSetPitch(pitchSemitones - 1) },
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.Remove, null, tint = visuals.text, modifier = Modifier.size(16.dp))
-                                }
-                            }
+                    Text("Kecepatan, Pitch & Sing", color = visuals.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (isModified) {
                             Text(
-                                text = if (pitchSemitones > 0) "+$pitchSemitones" else "$pitchSemitones",
-                                color = if (pitchSemitones != 0) visuals.accent else visuals.text,
-                                fontSize = 15.sp,
+                                text = "Reset",
+                                color = visuals.accent,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onResetPacePitch)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
                             )
-                            Surface(
-                                shape = CircleShape,
-                                color = visuals.surfaceElevated,
-                                modifier = Modifier.size(30.dp).clip(CircleShape).clickable { onSetPitch(pitchSemitones + 1) },
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Rounded.Add, null, tint = visuals.text, modifier = Modifier.size(16.dp))
-                                }
-                            }
+                        }
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.Close, "Tutup", tint = visuals.textDim, modifier = Modifier.size(19.dp))
                         }
                     }
+                }
+
+                // 1. Tempo / Speed block
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Bottom,
                     ) {
-                        Text("Tautkan pitch ke kecepatan (Vinyl)", color = visuals.textDim, fontSize = 12.sp)
-                        Switch(
-                            checked = linkPitchToSpeed,
-                            onCheckedChange = onSetLinkPitch,
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = visuals.accent),
+                        Text("Kecepatan putar", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = String.format(java.util.Locale.US, "%.2f×", speed),
+                            color = if (speed != 1.0f) visuals.accent else visuals.text,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
                         )
                     }
-                    if (speed != 1.0f || pitchSemitones != 0 || linkPitchToSpeed) {
-                        TextButton(onClick = onResetPacePitch, modifier = Modifier.align(Alignment.End)) {
-                            Text("Reset ke 1.0x / 0 st", color = visuals.accent, fontSize = 12.sp)
+                    DMusicSlider(
+                        value = speed,
+                        range = 0.5f..2.0f,
+                        onValueChange = { onSetSpeed((kotlin.math.round(it * 20f) / 20f).coerceIn(0.5f, 2.0f)) },
+                        onValueChangeFinished = {},
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        speedPresets.forEach { preset ->
+                            val active = kotlin.math.abs(speed - preset) < 0.02f
+                            DMusicOptionChip(
+                                label = if (preset == 1.0f) "1.0×" else "${preset}×",
+                                selected = active,
+                                onClick = { onSetSpeed(preset) },
+                            )
                         }
                     }
                 }
 
                 HorizontalDivider(color = visuals.text.copy(alpha = 0.08f))
 
-                // Sing / Vocal Remover DSP
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // 2. Pitch / Transpose block with 13-step musical scale indicator
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Rounded.MicOff, null, tint = if (singEnabled) visuals.accent else visuals.textDim, modifier = Modifier.size(19.dp))
-                            Column {
-                                Text("Mode Sing (Vocal Remover)", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Text("Kecilkan vokal utama secara real-time sambil menjaga bass", color = visuals.textDim, fontSize = 11.sp)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Pitch / Transpose", color = visuals.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text("Geser kunci nada dalam semitone", color = visuals.textDim, fontSize = 12.sp)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(visuals.text.copy(alpha = 0.07f))
+                                    .clickable(enabled = !linkPitchToSpeed && pitchSemitones > -6) { onSetPitch(pitchSemitones - 1) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Remove, "Turunkan", tint = visuals.text, modifier = Modifier.size(17.dp))
+                            }
+                            Text(
+                                text = when {
+                                    linkPitchToSpeed -> "Vinyl"
+                                    pitchSemitones > 0 -> "+$pitchSemitones st"
+                                    pitchSemitones < 0 -> "$pitchSemitones st"
+                                    else -> "0 st"
+                                },
+                                color = if (pitchSemitones != 0 || linkPitchToSpeed) visuals.accent else visuals.text,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                modifier = Modifier.width(52.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(visuals.text.copy(alpha = 0.07f))
+                                    .clickable(enabled = !linkPitchToSpeed && pitchSemitones < 6) { onSetPitch(pitchSemitones + 1) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.Add, "Naikkan", tint = visuals.text, modifier = Modifier.size(17.dp))
                             }
                         }
-                        Switch(
-                            checked = singEnabled,
-                            onCheckedChange = { onToggleSing() },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = visuals.accent),
-                        )
                     }
-                    if (singEnabled) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Level Vokal", color = visuals.textDim, fontSize = 12.sp)
-                            Text("${(singVocalLevel * 100).toInt()}%", color = visuals.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"))
+
+                    // Interactive 13-step semitone bar (-6 .. 0 .. +6)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        (-6..6).forEach { st ->
+                            val isSelected = !linkPitchToSpeed && pitchSemitones == st
+                            val isOrigin = st == 0
+                            val inRange = !linkPitchToSpeed && (
+                                (pitchSemitones > 0 && st in 1..pitchSemitones) ||
+                                    (pitchSemitones < 0 && st in pitchSemitones..-1)
+                                )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(if (isSelected) 24.dp else if (isOrigin) 18.dp else 12.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(
+                                        when {
+                                            isSelected -> visuals.accent
+                                            inRange -> visuals.accent.copy(alpha = 0.42f)
+                                            isOrigin -> visuals.text.copy(alpha = 0.28f)
+                                            else -> visuals.text.copy(alpha = 0.10f)
+                                        }
+                                    )
+                                    .clickable { onSetPitch(st) },
+                            )
                         }
-                        Slider(
-                            value = singVocalLevel,
-                            onValueChange = onSetSingVocalLevel,
-                            valueRange = 0f..1f,
-                            colors = SliderDefaults.colors(thumbColor = visuals.accent, activeTrackColor = visuals.accent),
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSetLinkPitch(!linkPitchToSpeed) }
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Tautkan pitch ke kecepatan", color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("Efek piringan vinyl / slowed + reverb natural", color = visuals.textDim, fontSize = 11.sp)
+                        }
+                        DMusicToggle(
+                            checked = linkPitchToSpeed,
+                            onCheckedChange = onSetLinkPitch,
                         )
                     }
                 }
+
+                HorizontalDivider(color = visuals.text.copy(alpha = 0.08f))
+
+                // 3. Mode Sing (Vocal Remover DSP)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (singEnabled) visuals.accent.copy(alpha = 0.10f) else visuals.text.copy(alpha = 0.04f)
+                        )
+                        .border(
+                            0.8.dp,
+                            if (singEnabled) visuals.accent.copy(alpha = 0.34f) else visuals.text.copy(alpha = 0.08f),
+                            RoundedCornerShape(16.dp),
+                        )
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleSing() },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                Icons.Rounded.MicOff,
+                                null,
+                                tint = if (singEnabled) visuals.accent else visuals.textDim,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column {
+                                Text("Mode Sing (Karaoke)", color = visuals.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Redam vokal utama sambil menjaga bass & instrumen", color = visuals.textDim, fontSize = 11.sp)
+                            }
+                        }
+                        DMusicToggle(
+                            checked = singEnabled,
+                            onCheckedChange = { onToggleSing() },
+                        )
+                    }
+
+                    if (singEnabled) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("Instrumental", color = visuals.textDim, fontSize = 11.sp)
+                                Text(
+                                    "Vokal ${(singVocalLevel * 100).toInt()}%",
+                                    color = visuals.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                )
+                                Text("Vokal Penuh", color = visuals.textDim, fontSize = 11.sp)
+                            }
+                            DMusicSlider(
+                                value = singVocalLevel,
+                                range = 0f..1f,
+                                onValueChange = onSetSingVocalLevel,
+                                onValueChangeFinished = {},
+                            )
+                        }
+                    }
+                }
+
+                DMusicPrimaryButton(
+                    text = "Selesai",
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }

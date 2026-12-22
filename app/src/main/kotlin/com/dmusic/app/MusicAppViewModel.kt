@@ -8,8 +8,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.dmusic.app.core.database.ListeningStats
+import com.dmusic.app.core.database.MonthlyCapsuleData
+import com.dmusic.app.core.database.OfflinePlaylistRecord
+import com.dmusic.app.core.database.SearchHistoryEntry
 import com.dmusic.app.core.designsystem.CommunityThemeCard
 import com.dmusic.app.core.designsystem.ThemePreset
+import com.dmusic.app.core.local.LocalAudioFolder
 import com.dmusic.app.core.local.LocalMusicScanner
 import com.dmusic.app.core.model.AccountChannel
 import com.dmusic.app.core.model.ArtistDetail
@@ -173,6 +177,7 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
     val jamState = container.jamClient.state
     val discordState = container.discordRpc.state
     val downloads = container.downloadManager.downloads
+    val offlinePlaylists = container.downloadManager.offlinePlaylists
     val activeDownloads = container.downloadManager.activeTasks
     val syncingOfflineLyrics = container.downloadManager.syncingLyrics
     val updateState = container.updater.state
@@ -187,6 +192,12 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
 
     private val _stats = MutableStateFlow(ListeningStats())
     val stats: StateFlow<ListeningStats> = _stats.asStateFlow()
+
+    private val _monthlyCapsules = MutableStateFlow<List<MonthlyCapsuleData>>(emptyList())
+    val monthlyCapsules: StateFlow<List<MonthlyCapsuleData>> = _monthlyCapsules.asStateFlow()
+
+    private val _localAudioFolders = MutableStateFlow<List<LocalAudioFolder>>(emptyList())
+    val localAudioFolders: StateFlow<List<LocalAudioFolder>> = _localAudioFolders.asStateFlow()
 
     private val _home = MutableStateFlow(HomeUiState())
     val home: StateFlow<HomeUiState> = _home.asStateFlow()
@@ -217,6 +228,9 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
 
     private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
     val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
+
+    private val _searchHistoryEntries = MutableStateFlow<List<SearchHistoryEntry>>(emptyList())
+    val searchHistoryEntries: StateFlow<List<SearchHistoryEntry>> = _searchHistoryEntries.asStateFlow()
 
     private val _toast = MutableStateFlow<ActionToast?>(null)
     val toast: StateFlow<ActionToast?> = _toast.asStateFlow()
@@ -258,9 +272,11 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         }
         viewModelScope.launch(Dispatchers.IO) {
             _searchHistory.value = container.database.listSearchHistory()
+            _searchHistoryEntries.value = container.database.listSearchHistoryEntries()
             _library.update { it.copy(syncedPlaylistIds = container.database.listSyncedPlaylistIds()) }
             container.database.restoreBackupIfEmpty()
             _stats.value = container.database.getListeningStats()
+            _monthlyCapsules.value = container.database.getMonthlyCapsules()
             lastStatsFetchMs = System.currentTimeMillis()
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -269,11 +285,15 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
                 if (now - lastStatsFetchMs > 8_000L) {
                     lastStatsFetchMs = now
                     _stats.value = container.database.getListeningStats()
+                    _monthlyCapsules.value = container.database.getMonthlyCapsules()
                 }
             }
         }
         viewModelScope.launch {
             runCatching { container.musicApi.rotateCookiesIfNeeded() }
+            if (session.value != null) {
+                runCatching { container.musicRepository.refreshAccountProfile() }
+            }
             container.musicRepository.warmPremiumSolver()
         }
         viewModelScope.launch {
@@ -362,14 +382,107 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun scanLocalMusic() {
+    fun scanLocalMusic(showFeedback: Boolean = true) {
+        val s = settings.value
+        if (!s.localMusicEnabled) {
+            _library.update { it.copy(localTracks = emptyList()) }
+            return
+        }
         viewModelScope.launch {
-            val found = LocalMusicScanner.scanDeviceMusic(container.appContext)
+            val found = LocalMusicScanner.scanDeviceMusic(container.appContext, s.localMusicFolders)
             _library.update { it.copy(localTracks = found) }
-            if (found.isNotEmpty()) {
+            if (showFeedback && found.isNotEmpty()) {
                 showToast("Ditemukan ${found.size} lagu lokal di perangkat")
             }
         }
+    }
+
+    fun discoverLocalAudioFolders() {
+        viewModelScope.launch {
+            _localAudioFolders.value = LocalMusicScanner.discoverAudioFolders(container.appContext)
+        }
+    }
+
+    fun setLocalMusicEnabled(on: Boolean) {
+        viewModelScope.launch {
+            container.preferences.setLocalMusicEnabled(on)
+            if (!on) {
+                _library.update { it.copy(localTracks = emptyList()) }
+                showToast("Pemindaian musik lokal eksternal dimatikan")
+            } else {
+                val found = LocalMusicScanner.scanDeviceMusic(container.appContext, settings.value.localMusicFolders)
+                _library.update { it.copy(localTracks = found) }
+                showToast("Musik lokal eksternal diaktifkan (${found.size} lagu)")
+            }
+        }
+    }
+
+    fun setLocalMusicFolders(folders: Set<String>) {
+        viewModelScope.launch {
+            container.preferences.setLocalMusicFolders(folders)
+            if (settings.value.localMusicEnabled) {
+                val found = LocalMusicScanner.scanDeviceMusic(container.appContext, folders)
+                _library.update { it.copy(localTracks = found) }
+                showToast(
+                    if (folders.isEmpty()) "Filter otomatis aktif (${found.size} lagu)"
+                    else "${folders.size} folder dipilih (${found.size} lagu)"
+                )
+            }
+        }
+    }
+
+    fun dismissCapsuleForMonth(monthKey: String) {
+        viewModelScope.launch {
+            container.preferences.setDismissedCapsuleMonth(monthKey)
+        }
+    }
+
+    fun openOfflinePlaylistDetail(record: OfflinePlaylistRecord) {
+        val tracks = record.tracks.map { it.track }
+        val col = CollectionDetail(
+            id = "offline:${record.id}",
+            title = record.title,
+            subtitle = "${tracks.size} lagu tersimpan offline",
+            thumbs = record.thumbUrl?.let { listOf(com.dmusic.app.core.model.Thumb(it, 544, 544)) }.orEmpty(),
+            tracks = tracks,
+            isAlbum = record.isAlbum,
+            isEditable = false,
+        )
+        detailJob?.cancel()
+        _detail.value = DetailUiState(
+            target = Target.Playlist(col.id),
+            collection = col,
+            isAutoSynced = false,
+            loading = false,
+        )
+    }
+
+    fun openAllOfflinePlaylist() {
+        val dls = downloads.value
+        val tracks = dls.map { it.track }
+        val firstThumb = dls.firstOrNull()?.let { dl ->
+            dl.thumbPath?.takeIf { File(it).exists() }?.let { "file://$it" } ?: dl.track.bestThumbUrl(544)
+        }
+        val col = CollectionDetail(
+            id = "offline:all",
+            title = "Offline",
+            subtitle = "${tracks.size} lagu unduhan",
+            thumbs = firstThumb?.let { listOf(com.dmusic.app.core.model.Thumb(it, 544, 544)) }.orEmpty(),
+            tracks = tracks,
+            isAlbum = false,
+            isEditable = false,
+        )
+        detailJob?.cancel()
+        _detail.value = DetailUiState(
+            target = Target.Playlist(col.id),
+            collection = col,
+            isAutoSynced = false,
+            loading = false,
+        )
+    }
+
+    fun deleteOfflinePlaylist(playlistId: String) {
+        container.downloadManager.deleteOfflinePlaylist(playlistId)
     }
 
     fun refreshStats(force: Boolean = false) {
@@ -378,6 +491,7 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             lastStatsFetchMs = System.currentTimeMillis()
             _stats.value = container.database.getListeningStats()
+            _monthlyCapsules.value = container.database.getMonthlyCapsules()
         }
     }
 
@@ -729,6 +843,7 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
             _library.update { it.copy(syncedPlaylistIds = updatedIds) }
             _detail.update { cur -> if (cur?.collection?.id == col.id) cur.copy(isAutoSynced = next) else cur }
             if (next) {
+                container.downloadManager.registerOfflinePlaylist(col)
                 val missing = col.tracks.filterNot { container.downloadManager.isDownloaded(it.id) }
                 showToast(
                     if (missing.isEmpty()) "Sinkronisasi offline aktif (semua lagu sudah tersimpan)"
@@ -1012,7 +1127,22 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             container.database.clearHistory()
             _stats.value = container.database.getListeningStats()
+            _monthlyCapsules.value = emptyList()
             showToast("Riwayat & statistik putar dihapus")
+        }
+    }
+
+    fun recordSearchHistoryTrack(track: Track) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.database.addSearchHistoryTrack(track)
+            _searchHistoryEntries.value = container.database.listSearchHistoryEntries()
+        }
+    }
+
+    fun recordSearchHistoryCard(card: Card) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.database.addSearchHistoryCard(card)
+            _searchHistoryEntries.value = container.database.listSearchHistoryEntries()
         }
     }
 
@@ -1020,6 +1150,15 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             container.database.deleteSearchHistoryItem(query)
             _searchHistory.value = container.database.listSearchHistory()
+            _searchHistoryEntries.value = container.database.listSearchHistoryEntries()
+        }
+    }
+
+    fun deleteSearchHistoryEntry(key: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.database.deleteSearchHistoryEntry(key)
+            _searchHistory.value = container.database.listSearchHistory()
+            _searchHistoryEntries.value = container.database.listSearchHistoryEntries()
         }
     }
 
@@ -1027,6 +1166,7 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             container.database.clearSearchHistory()
             _searchHistory.value = emptyList()
+            _searchHistoryEntries.value = emptyList()
             showToast("Riwayat pencarian dihapus")
         }
     }
@@ -1070,7 +1210,10 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun downloadAll(tracks: List<Track>) {
+    fun downloadAll(tracks: List<Track>, collection: CollectionDetail? = null) {
+        if (collection != null) {
+            container.downloadManager.registerOfflinePlaylist(collection)
+        }
         tracks.forEach { downloadTrack(it) }
     }
 
@@ -1158,6 +1301,7 @@ class MusicAppViewModel(val container: AppContainer) : ViewModel() {
             launch(Dispatchers.IO) {
                 container.database.addSearchHistory(trimmed)
                 _searchHistory.value = container.database.listSearchHistory()
+                _searchHistoryEntries.value = container.database.listSearchHistoryEntries()
             }
 
             // Clear stale results from previous query right away so loading state is crisp & accurate

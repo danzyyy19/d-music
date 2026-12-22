@@ -90,6 +90,35 @@ data class AppStrings(
 )
 
 object AppLocalization {
+    fun timeGreeting(hour24: Int, lang: AppLanguage): String = when (lang) {
+        AppLanguage.Indonesia -> when (hour24) {
+            in 4..10 -> "Selamat pagi"
+            in 11..14 -> "Selamat siang"
+            in 15..17 -> "Selamat sore"
+            else -> "Selamat malam"
+        }
+        AppLanguage.Japanese -> when (hour24) {
+            in 4..10 -> "おはようございます"
+            in 11..17 -> "こんにちは"
+            else -> "こんばんは"
+        }
+        AppLanguage.Korean -> when (hour24) {
+            in 4..11 -> "좋은 아침이에요"
+            in 12..17 -> "좋은 오후예요"
+            else -> "좋은 저녁이에요"
+        }
+        AppLanguage.Spanish -> when (hour24) {
+            in 5..11 -> "Buenos días"
+            in 12..18 -> "Buenas tardes"
+            else -> "Buenas noches"
+        }
+        AppLanguage.English -> when (hour24) {
+            in 4..11 -> "Good morning"
+            in 12..17 -> "Good afternoon"
+            else -> "Good evening"
+        }
+    }
+
     fun forLanguage(lang: AppLanguage): AppStrings = when (lang) {
         AppLanguage.Indonesia -> AppStrings(
             home = "Beranda",

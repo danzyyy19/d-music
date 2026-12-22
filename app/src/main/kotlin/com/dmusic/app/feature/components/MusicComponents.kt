@@ -1,16 +1,30 @@
 package com.dmusic.app.feature.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +34,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowCircleDown
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -32,18 +47,29 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -54,6 +80,215 @@ import com.dmusic.app.core.model.Shelf
 import com.dmusic.app.core.model.ShelfKind
 import com.dmusic.app.core.model.Target
 import com.dmusic.app.core.model.Track
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+/** Live set of videoIds currently downloaded offline — drives Spotify-style downloaded badges everywhere. */
+val LocalDownloadedIds = staticCompositionLocalOf<Set<String>> { emptySet() }
+
+data class NavBarTabItem(
+    val id: String,
+    val label: String,
+    val icon: ImageVector,
+)
+
+private val NavSmoothEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+/**
+ * Thick frosted translucent floating bottom navigation dock with liquid-stretch capsule indicator:
+ * - Leading & trailing pill edges animate with subtly offset critically-damped springs so the
+ *   glass capsule stretches organically as it glides across tabs and settles smoothly without stiffness
+ * - Tactile press compression (0.93f) on each tab item + gentle active icon lift & scale
+ * - Crisp, luminous glass surface tuned for both Light Mode and Dark Mode
+ */
+@Composable
+fun DMusicGlassBottomNavBar(
+    items: List<NavBarTabItem>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (items.isEmpty()) return
+    val visuals = LocalAppVisuals.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val shape = RoundedCornerShape(28.dp)
+
+    val safeIndex = selectedIndex.coerceIn(0, items.lastIndex)
+    var prevIndex by remember { mutableIntStateOf(safeIndex) }
+    val leftEdge = remember { Animatable(safeIndex.toFloat()) }
+    val rightEdge = remember { Animatable((safeIndex + 1).toFloat()) }
+
+    LaunchedEffect(safeIndex) {
+        val movingRight = safeIndex >= prevIndex
+        prevIndex = safeIndex
+        val leadSpec = spring<Float>(dampingRatio = 0.84f, stiffness = 420f)
+        val trailSpec = spring<Float>(dampingRatio = 0.86f, stiffness = 210f)
+        launch {
+            leftEdge.animateTo(
+                targetValue = safeIndex.toFloat(),
+                animationSpec = if (movingRight) trailSpec else leadSpec,
+            )
+        }
+        launch {
+            rightEdge.animateTo(
+                targetValue = (safeIndex + 1).toFloat(),
+                animationSpec = if (movingRight) leadSpec else trailSpec,
+            )
+        }
+    }
+
+    val dockBaseColor = if (visuals.isLight) {
+        Color.White.copy(alpha = 0.95f)
+    } else {
+        visuals.surface.copy(alpha = 0.92f)
+    }
+    val topSheenColor = if (visuals.isLight) {
+        Color.White.copy(alpha = 0.65f)
+    } else {
+        Color.White.copy(alpha = 0.13f)
+    }
+    val bottomTintColor = if (visuals.isLight) {
+        visuals.accent.copy(alpha = 0.04f)
+    } else {
+        Color.Black.copy(alpha = 0.22f)
+    }
+    val borderBrush = Brush.verticalGradient(
+        listOf(
+            if (visuals.isLight) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.22f),
+            if (visuals.isLight) Color.Black.copy(alpha = 0.03f) else Color.White.copy(alpha = 0.06f),
+        )
+    )
+    val pillTopColor = visuals.accent.copy(alpha = if (visuals.isLight) 0.16f else 0.24f)
+    val pillBottomColor = visuals.accent.copy(alpha = if (visuals.isLight) 0.08f else 0.12f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .height(64.dp)
+            .shadow(
+                elevation = if (visuals.isLight) 14.dp else 20.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (visuals.isLight) 0.14f else 0.50f),
+                spotColor = Color.Black.copy(alpha = if (visuals.isLight) 0.18f else 0.60f),
+            )
+            .clip(shape)
+            .background(dockBaseColor)
+            .background(Brush.verticalGradient(listOf(topSheenColor, Color.Transparent, bottomTintColor)))
+            .border(width = 0.9.dp, brush = borderBrush, shape = shape)
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val slotPx = with(density) { (maxWidth / items.size).toPx() }
+            val startPx = (leftEdge.value * slotPx).coerceAtLeast(0f)
+            val endPx = (rightEdge.value * slotPx).coerceAtLeast(startPx + slotPx * 0.4f)
+            val pillWidthDp = with(density) { (endPx - startPx).toDp() }
+
+            // Liquid-glass stretching active capsule (soft specular sheen, zero stiff border)
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(startPx.roundToInt(), 0) }
+                    .width(pillWidthDp)
+                    .fillMaxHeight()
+                    .padding(horizontal = 2.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Brush.verticalGradient(listOf(pillTopColor, pillBottomColor)))
+                    .border(
+                        width = 0.6.dp,
+                        brush = Brush.verticalGradient(
+                            listOf(
+                                if (visuals.isLight) visuals.accent.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.22f),
+                                Color.Transparent,
+                            )
+                        ),
+                        shape = RoundedCornerShape(22.dp),
+                    ),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items.forEachIndexed { idx, item ->
+                    val isSelected = idx == safeIndex
+                    val interaction = remember { MutableInteractionSource() }
+                    val isPressed by interaction.collectIsPressedAsState()
+
+                    val pressScale by animateFloatAsState(
+                        targetValue = if (isPressed) 0.93f else 1.0f,
+                        animationSpec = tween(durationMillis = 110, easing = NavSmoothEase),
+                        label = "nav_press_$idx",
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (isSelected) 1.09f else 1.0f,
+                        animationSpec = spring(dampingRatio = 0.76f, stiffness = 360f),
+                        label = "nav_scale_$idx",
+                    )
+                    val iconLiftPx by animateFloatAsState(
+                        targetValue = if (isSelected) with(density) { -1.5.dp.toPx() } else 0f,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 340f),
+                        label = "nav_lift_$idx",
+                    )
+                    val tint by animateColorAsState(
+                        targetValue = if (isSelected) visuals.accent else visuals.textDim,
+                        animationSpec = tween(durationMillis = 200, easing = NavSmoothEase),
+                        label = "nav_tint_$idx",
+                    )
+                    val labelAlpha by animateFloatAsState(
+                        targetValue = if (isSelected) 1f else 0.78f,
+                        animationSpec = tween(durationMillis = 180, easing = NavSmoothEase),
+                        label = "nav_alpha_$idx",
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                scaleX = pressScale
+                                scaleY = pressScale
+                            }
+                            .clip(RoundedCornerShape(22.dp))
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                            ) {
+                                if (!isSelected) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                onSelect(idx)
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = item.label,
+                            tint = tint,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                    translationY = iconLiftPx
+                                },
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = item.label,
+                            color = tint.copy(alpha = labelAlpha),
+                            fontSize = 10.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun ShelfSection(
@@ -216,6 +451,7 @@ fun TrackRowItem(
 ) {
     val visuals = LocalAppVisuals.current
     val strings = LocalAppStrings.current
+    val isDownloaded = track.id in LocalDownloadedIds.current
     var menuOpen by remember { mutableStateOf(false) }
 
     Row(
@@ -275,18 +511,31 @@ fun TrackRowItem(
                 }
             }
             Spacer(Modifier.height(2.dp))
-            Text(
-                text = listOfNotNull(
-                    track.artistLine,
-                    track.durationLabel.takeIf { it.isNotEmpty() },
-                    extraNote?.takeIf { it.isNotBlank() },
-                ).joinToString(" · "),
-                color = visuals.textDim,
-                fontSize = 12.sp,
-                style = TextStyle(fontFeatureSettings = "tnum"),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (isDownloaded) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowCircleDown,
+                        contentDescription = "Tersimpan offline",
+                        tint = if (visuals.isLight) Color(0xFF15803D) else Color(0xFF1ED760),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Text(
+                    text = listOfNotNull(
+                        track.artistLine,
+                        track.durationLabel.takeIf { it.isNotEmpty() },
+                        extraNote?.takeIf { it.isNotBlank() },
+                    ).joinToString(" · "),
+                    color = visuals.textDim,
+                    fontSize = 12.sp,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Box {
             IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(34.dp)) {
@@ -327,7 +576,8 @@ fun TrackRowItem(
                 }
                 if (onDownload != null) {
                     DropdownMenuItem(
-                        text = { Text(strings.downloadOffline) },
+                        text = { Text(if (isDownloaded) "Tersimpan offline ✓" else strings.downloadOffline) },
+                        enabled = !isDownloaded,
                         onClick = {
                             menuOpen = false
                             onDownload()

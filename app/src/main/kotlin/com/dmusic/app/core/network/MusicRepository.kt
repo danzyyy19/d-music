@@ -590,10 +590,32 @@ class MusicRepository(
         runCatching {
             val menu = api.callSignedIn("account/account_menu", buildJsonObject { put("deviceTheme", "DEVICE_THEME_SUPPORTED") })
             val (name, handle, avatar) = MusicResponseParser.parseAccountInfo(menu)
-            session = session.copy(accountName = name, accountHandle = handle, avatarUrl = avatar)
+            session = session.copy(
+                accountName = name ?: session.accountName,
+                accountHandle = handle ?: session.accountHandle,
+                avatarUrl = avatar ?: session.avatarUrl,
+            )
             api.signIn(session)
         }
         return session
+    }
+
+    /** Refreshes account name, handle, and Google profile photo for an existing signed-in session. */
+    suspend fun refreshAccountProfile(): GoogleSession? {
+        val cur = api.currentSession() ?: return null
+        return runCatching {
+            val menu = api.callSignedIn("account/account_menu", buildJsonObject { put("deviceTheme", "DEVICE_THEME_SUPPORTED") })
+            val (name, handle, avatar) = MusicResponseParser.parseAccountInfo(menu)
+            val updated = cur.copy(
+                accountName = name?.takeIf { it.isNotBlank() } ?: cur.accountName,
+                accountHandle = handle?.takeIf { it.isNotBlank() } ?: cur.accountHandle,
+                avatarUrl = avatar?.takeIf { it.isNotBlank() } ?: cur.avatarUrl,
+            )
+            if (updated != cur) {
+                api.signIn(updated)
+            }
+            updated
+        }.getOrNull()
     }
 
     suspend fun warmPremiumSolver() {

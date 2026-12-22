@@ -85,9 +85,10 @@ enum class VisualizerStyle(val label: String) {
 
 enum class BannerStyle(val label: String) {
     AlbumDynamic("Sampul Lagu"),
-    AuroraViolet("Studio Gelap"),
+    ThemeMatch("Ikuti Tema"),
+    AuroraViolet("Studio Violet"),
     MidnightCrimson("Crimson Redup"),
-    CyberTeal("Biru Malam"),
+    CyberTeal("Biru Samudra"),
     SunsetGold("Hangat Amber"),
     CustomImage("Foto Galeri"),
     Hidden("Sembunyikan"),
@@ -183,10 +184,13 @@ data class UserSettings(
     val proxyMode: ProxyMode = ProxyMode.System,
     val proxyCustomUrl: String = "",
     val backupStreamHls: Boolean = false,
-    // Downloads
+    // Downloads & External Local Music
     val downloadOpus: Boolean = false,
     val downloadFolderUri: String = "",
     val downloadFolderLabel: String = "Music/D'Music",
+    val localMusicEnabled: Boolean = true,
+    val localMusicFolders: Set<String> = emptySet(),
+    val dismissedCapsuleMonthKey: String = "",
     // Notification customization
     val notifArtStyle: NotificationArtStyle = NotificationArtStyle.Original,
     val notifActionLeft: NotificationActionChoice = NotificationActionChoice.Like,
@@ -258,6 +262,9 @@ class AppPreferences(private val context: Context) {
         val DOWNLOAD_OPUS = booleanPreferencesKey("download_opus")
         val DOWNLOAD_FOLDER_URI = stringPreferencesKey("download_folder_uri")
         val DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("download_folder_label")
+        val LOCAL_MUSIC_ENABLED = booleanPreferencesKey("local_music_enabled")
+        val LOCAL_MUSIC_FOLDERS = stringPreferencesKey("local_music_folders")
+        val DISMISSED_CAPSULE_MONTH = stringPreferencesKey("dismissed_capsule_month")
         val NOTIF_ART_STYLE = stringPreferencesKey("notif_art_style")
         val NOTIF_ACTION_LEFT = stringPreferencesKey("notif_action_left")
         val NOTIF_ACTION_RIGHT = stringPreferencesKey("notif_action_right")
@@ -338,6 +345,14 @@ class AppPreferences(private val context: Context) {
             downloadOpus = p[Keys.DOWNLOAD_OPUS] ?: false,
             downloadFolderUri = p[Keys.DOWNLOAD_FOLDER_URI] ?: "",
             downloadFolderLabel = p[Keys.DOWNLOAD_FOLDER_LABEL]?.takeIf { it.isNotBlank() } ?: "Music/D'Music",
+            localMusicEnabled = p[Keys.LOCAL_MUSIC_ENABLED] ?: true,
+            localMusicFolders = p[Keys.LOCAL_MUSIC_FOLDERS]
+                ?.split('\n')
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
+                ?.toSet()
+                .orEmpty(),
+            dismissedCapsuleMonthKey = p[Keys.DISMISSED_CAPSULE_MONTH] ?: "",
             notifArtStyle = NotificationArtStyle.entries.firstOrNull { it.name == p[Keys.NOTIF_ART_STYLE] }
                 ?: NotificationArtStyle.Original,
             notifActionLeft = NotificationActionChoice.entries.firstOrNull { it.name == p[Keys.NOTIF_ACTION_LEFT] }
@@ -428,6 +443,13 @@ class AppPreferences(private val context: Context) {
     suspend fun setDownloadFolder(uri: String, label: String) = context.danzyDataStore.edit {
         it[Keys.DOWNLOAD_FOLDER_URI] = uri.trim()
         it[Keys.DOWNLOAD_FOLDER_LABEL] = label.trim().ifBlank { "Music/D'Music" }
+    }
+    suspend fun setLocalMusicEnabled(on: Boolean) = context.danzyDataStore.edit { it[Keys.LOCAL_MUSIC_ENABLED] = on }
+    suspend fun setLocalMusicFolders(folders: Set<String>) = context.danzyDataStore.edit {
+        it[Keys.LOCAL_MUSIC_FOLDERS] = folders.map { f -> f.trim() }.filter { f -> f.isNotBlank() }.sorted().joinToString("\n")
+    }
+    suspend fun setDismissedCapsuleMonth(monthKey: String) = context.danzyDataStore.edit {
+        it[Keys.DISMISSED_CAPSULE_MONTH] = monthKey.trim()
     }
     suspend fun setNotifArtStyle(style: NotificationArtStyle) = context.danzyDataStore.edit { it[Keys.NOTIF_ART_STYLE] = style.name }
     suspend fun setNotifActionLeft(action: NotificationActionChoice) = context.danzyDataStore.edit { it[Keys.NOTIF_ACTION_LEFT] = action.name }

@@ -1,6 +1,9 @@
 package com.dmusic.app.feature.settings
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.webkit.CookieManager
@@ -40,6 +43,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -59,9 +63,12 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -86,6 +93,7 @@ import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -96,6 +104,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.Widgets
+import coil3.compose.SubcomposeAsyncImage
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -287,6 +296,8 @@ fun SettingsAndThemesScreen(
     onSetDownloadOpus: (Boolean) -> Unit,
     onPickDownloadFolder: () -> Unit,
     onResetDownloadFolder: () -> Unit,
+    onSetLocalMusicEnabled: (Boolean) -> Unit = {},
+    onOpenLocalFolderPicker: () -> Unit = {},
     onSetNotifArtStyle: (NotificationArtStyle) -> Unit,
     onSetNotifActionLeft: (NotificationActionChoice) -> Unit,
     onSetNotifActionRight: (NotificationActionChoice) -> Unit,
@@ -305,6 +316,8 @@ fun SettingsAndThemesScreen(
     onCreateJam: (String) -> Unit,
     onJoinJam: (String, String) -> Unit,
     onLeaveJam: () -> Unit,
+    onEndJam: () -> Unit = onLeaveJam,
+    onSetJamPermissions: (Boolean, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val visuals = LocalAppVisuals.current
@@ -350,7 +363,7 @@ fun SettingsAndThemesScreen(
             SettingsPage.Root -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = 108.dp),
                 ) {
                     // Quiet native title header matching Home / Explore / Library
                     item(key = "root_header") {
@@ -363,7 +376,7 @@ fun SettingsAndThemesScreen(
                         )
                     }
 
-                    // Clean borderless Account row (no shouting CTA box)
+                    // Clean borderless Account row displaying real Google profile photo
                     item(key = "root_account") {
                         Row(
                             modifier = Modifier
@@ -376,13 +389,31 @@ fun SettingsAndThemesScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(46.dp)
                                     .clip(CircleShape)
-                                    .background(visuals.text.copy(alpha = 0.08f)),
+                                    .background(visuals.text.copy(alpha = 0.08f))
+                                    .border(0.8.dp, visuals.text.copy(alpha = 0.14f), CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
+                                val avatar = session?.avatarUrl?.takeIf { it.isNotBlank() }
                                 val initial = session?.accountName?.firstOrNull()?.uppercaseChar()?.toString()
-                                if (initial != null) {
+                                if (avatar != null) {
+                                    SubcomposeAsyncImage(
+                                        model = avatar,
+                                        contentDescription = session.accountName ?: "Foto akun Google",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                        error = {
+                                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                if (initial != null) {
+                                                    Text(initial, color = visuals.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                                                } else {
+                                                    Icon(Icons.Rounded.AccountCircle, null, tint = visuals.textDim, modifier = Modifier.size(24.dp))
+                                                }
+                                            }
+                                        },
+                                    )
+                                } else if (initial != null) {
                                     Text(initial, color = visuals.text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                                 } else {
                                     Icon(Icons.Rounded.AccountCircle, null, tint = visuals.textDim, modifier = Modifier.size(24.dp))
@@ -414,7 +445,7 @@ fun SettingsAndThemesScreen(
                             if (session != null) {
                                 Text(
                                     text = strings.signOut,
-                                    color = Color(0xFFFF8A80),
+                                    color = visuals.danger,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier
@@ -719,7 +750,12 @@ fun SettingsAndThemesScreen(
                         FlatSwitchRow("Sembunyikan lagu eksplisit", "Filter lagu bertanda Explicit di Beranda", settings.hideExplicit, onSetHideExplicit)
                     }
                     item(key = "pb_screen") {
-                        FlatSwitchRow("Layar tetap menyala", "Jangan matikan layar saat karaoke aktif", settings.keepScreenOn, onSetKeepScreenOn)
+                        FlatSwitchRow(
+                            "Layar tetap menyala saat lirik",
+                            "Layar tetap menyala hanya saat membuka lirik atau video; halaman lain mengikuti waktu tidur sistem",
+                            settings.keepScreenOn,
+                            onSetKeepScreenOn,
+                        )
                     }
                 }
             }
@@ -834,6 +870,26 @@ fun SettingsAndThemesScreen(
                             )
                         }
                     }
+                    item(key = "off_div_local") { FlatDivider() }
+                    item(key = "off_local_toggle") {
+                        FlatSwitchRow(
+                            "Musik lokal di luar D'Music",
+                            "Aktifkan untuk memutar berkas audio dari penyimpanan HP di luar unduhan D'Music",
+                            settings.localMusicEnabled,
+                            onSetLocalMusicEnabled,
+                        )
+                    }
+                    if (settings.localMusicEnabled) {
+                        item(key = "off_local_folders") {
+                            FlatNavRow(
+                                title = "Folder musik eksternal",
+                                value = if (settings.localMusicFolders.isEmpty()) "Otomatis" else "${settings.localMusicFolders.size} folder",
+                                subtitle = "Pilih folder khusus agar voice note WhatsApp tidak ikut terbaca",
+                            ) {
+                                onOpenLocalFolderPicker()
+                            }
+                        }
+                    }
                     item(key = "off_div") { FlatDivider() }
                     item(key = "off_usage") {
                         Column(
@@ -858,7 +914,7 @@ fun SettingsAndThemesScreen(
                                 .padding(horizontal = 20.dp, vertical = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Hapus riwayat & statistik putar", color = Color(0xFFFF8A80), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Text("Hapus riwayat & statistik putar", color = visuals.danger, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -1167,6 +1223,8 @@ fun SettingsAndThemesScreen(
             onCreateJam = onCreateJam,
             onJoinJam = onJoinJam,
             onLeaveJam = onLeaveJam,
+            onEndJam = onEndJam,
+            onSetPermissions = onSetJamPermissions,
             onSaveServerUrl = onSaveJamServerUrl,
             onDismiss = { activePicker = null },
         )
@@ -1227,7 +1285,7 @@ private fun SettingsSubPageScaffold(
         FlatDivider()
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 108.dp),
             content = content,
         )
     }
@@ -1459,11 +1517,11 @@ private fun DiscordRpcSettingsDialog(
             ) {
                 DialogHeader("Discord Rich Presence", onDismiss)
 
-                // Calm neutral status card with semantic dot (zero murky accent wash)
+                // Calm semantic status card (adapts cleanly to Light and Dark mode)
                 val statusDotColor = when {
-                    state.connected -> Color(0xFF34D399)
-                    state.connecting -> Color(0xFFFBBF24)
-                    state.authInvalid -> Color(0xFFF87171)
+                    state.connected -> if (visuals.isLight) Color(0xFF15803D) else Color(0xFF34D399)
+                    state.connecting -> if (visuals.isLight) Color(0xFFD97706) else Color(0xFFFBBF24)
+                    state.authInvalid -> visuals.danger
                     else -> visuals.textFaint
                 }
                 Row(
@@ -1471,15 +1529,17 @@ private fun DiscordRpcSettingsDialog(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(
-                            if (state.connected) Color(0xFF132A20)
-                            else if (state.authInvalid) Color(0xFF2E171B)
-                            else visuals.text.copy(alpha = 0.05f),
+                            when {
+                                state.connected -> if (visuals.isLight) Color(0xFFE7F6EE) else Color(0xFF132A20)
+                                state.authInvalid -> if (visuals.isLight) Color(0xFFFDECEE) else Color(0xFF2E171B)
+                                else -> visuals.text.copy(alpha = 0.05f)
+                            },
                         )
                         .border(
                             0.8.dp,
                             when {
-                                state.connected -> Color(0xFF34D399).copy(alpha = 0.28f)
-                                state.authInvalid -> Color(0xFFF87171).copy(alpha = 0.30f)
+                                state.connected -> (if (visuals.isLight) Color(0xFF15803D) else Color(0xFF34D399)).copy(alpha = 0.28f)
+                                state.authInvalid -> visuals.danger.copy(alpha = 0.30f)
                                 else -> visuals.text.copy(alpha = 0.08f)
                             },
                             RoundedCornerShape(14.dp),
@@ -1498,8 +1558,8 @@ private fun DiscordRpcSettingsDialog(
                         Text(
                             text = state.statusMessage,
                             color = when {
-                                state.connected -> Color(0xFFA7F3D0)
-                                state.authInvalid -> Color(0xFFFECACA)
+                                state.connected -> if (visuals.isLight) Color(0xFF14532D) else Color(0xFFA7F3D0)
+                                state.authInvalid -> if (visuals.isLight) Color(0xFF991B1B) else Color(0xFFFECACA)
                                 else -> visuals.text
                             },
                             fontSize = 13.sp,
@@ -1617,7 +1677,7 @@ private fun DiscordRpcSettingsDialog(
                     )
                     DMusicSecondaryButton(
                         text = "Putuskan Akun",
-                        textColor = Color(0xFFFF8A80),
+                        textColor = visuals.danger,
                         onClick = onClearToken,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1630,7 +1690,7 @@ private fun DiscordRpcSettingsDialog(
                         )
                         DMusicSecondaryButton(
                             text = "Putuskan Akun",
-                            textColor = Color(0xFFFF8A80),
+                            textColor = visuals.danger,
                             onClick = onClearToken,
                             modifier = Modifier.weight(1f),
                         )
@@ -2226,37 +2286,43 @@ private fun LogoPickerDialog(
 }
 
 @Composable
-private fun BannerPickerDialog(
+fun BannerPickerDialog(
     selected: BannerStyle,
     hasCustomPhoto: Boolean,
     onSelect: (BannerStyle) -> Unit,
     onPickPhoto: () -> Unit,
+    onOpenThemeGallery: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(22.dp),
             color = visuals.surface,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(22.dp)),
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                DialogHeader("Banner beranda", onDismiss)
-                BannerStyle.entries.forEach { style ->
-                    val picked = style == selected
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (picked) visuals.accent.copy(alpha = 0.14f) else Color.Transparent)
-                            .clickable { onSelect(style) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(style.label, color = if (picked) visuals.accent else visuals.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        if (picked) Icon(Icons.Rounded.Check, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DialogHeader("Pengaturan Banner Beranda", onDismiss)
+                Column(
+                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    BannerStyle.entries.forEach { style ->
+                        val picked = style == selected
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (picked) visuals.accent.copy(alpha = 0.14f) else Color.Transparent)
+                                .clickable { onSelect(style) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(style.label, color = if (picked) visuals.accent else visuals.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                            if (picked) Icon(Icons.Rounded.Check, null, tint = visuals.accent, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
                 Spacer(Modifier.height(4.dp))
@@ -2266,6 +2332,14 @@ private fun BannerPickerDialog(
                     onClick = onPickPhoto,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (onOpenThemeGallery != null) {
+                    DMusicPrimaryButton(
+                        text = "Ubah Tema Aplikasi",
+                        icon = Icons.Rounded.Palette,
+                        onClick = onOpenThemeGallery,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
     }
@@ -2279,51 +2353,324 @@ private fun JamSettingsDialog(
     onCreateJam: (String) -> Unit,
     onJoinJam: (String, String) -> Unit,
     onLeaveJam: () -> Unit,
+    onEndJam: () -> Unit,
+    onSetPermissions: (Boolean, Boolean) -> Unit,
     onSaveServerUrl: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val visuals = LocalAppVisuals.current
+    val context = LocalContext.current
     var name by remember { mutableStateOf(defaultName) }
     var code by remember { mutableStateOf("") }
+    var modeTab by remember { mutableIntStateOf(0) } // 0 = Buat Room, 1 = Gabung Room
+    var relayExpanded by remember { mutableStateOf(false) }
     var relay by remember(serverUrl) { mutableStateOf(serverUrl) }
+    var copiedNotice by remember { mutableStateOf(false) }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(24.dp),
             color = visuals.surface,
             modifier = Modifier
-                .fillMaxWidth()
-                .border(0.8.dp, visuals.text.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+                .fillMaxWidth(0.92f)
+                .heightIn(max = 660.dp)
+                .border(0.8.dp, visuals.text.copy(alpha = 0.10f), RoundedCornerShape(24.dp)),
         ) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                DialogHeader("Listen Together (Jam)", onDismiss)
-                if (jamState.connected) {
-                    Text("Kode room: ${jamState.roomCode} (${if (jamState.isHost) "Host" else "Tamu"})", color = visuals.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Pendengar (${jamState.members.size}): ${jamState.members.joinToString(", ") { it.name }}", color = visuals.textDim, fontSize = 12.sp)
-                    DMusicSecondaryButton(text = "Keluar room", textColor = Color(0xFFFF8A80), onClick = onLeaveJam, modifier = Modifier.fillMaxWidth())
-                } else {
-                    Text("Dengarkan musik bareng teman secara real-time lewat kode room.", color = visuals.textDim, fontSize = 12.sp)
-                    DMusicInputField(label = "Nama tampilan", value = name, onValueChange = { name = it }, placeholder = "Nama Anda")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-                        DMusicInputField(
-                            label = "Kode room",
-                            value = code,
-                            onValueChange = { code = it.uppercase().take(8) },
-                            placeholder = "6-8 karakter",
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 20.dp, vertical = 18.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                DialogHeader("Dengarkan Bersama", onDismiss)
+
+                if (jamState.connected && !jamState.roomCode.isNullOrBlank()) {
+                    val displayCode = com.dmusic.app.core.jam.JamClient.formatCodeForDisplay(jamState.roomCode)
+                    val link = com.dmusic.app.core.jam.JamClient.shareLink(jamState.roomCode)
+
+                    // Live room card with big tabular room code (Light & Dark aware)
+                    val jamGreenDot = if (visuals.isLight) Color(0xFF15803D) else Color(0xFF34D399)
+                    val jamCardBg = if (visuals.isLight) Color(0xFFE7F6EE) else Color(0xFF132A20)
+                    val jamCardSub = if (visuals.isLight) Color(0xFF14532D) else Color(0xFFA7F3D0)
+                    val jamCodeInk = if (visuals.isLight) Color(0xFF0F291A) else Color.White
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(jamCardBg)
+                            .border(0.8.dp, jamGreenDot.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(jamGreenDot))
+                                Text(
+                                    text = if (jamState.isHost) "Sesi aktif · Host" else "Sesi aktif · Tamu",
+                                    color = jamCardSub,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            Text(
+                                text = "${jamState.members.size} pendengar",
+                                color = jamCardSub.copy(alpha = 0.85f),
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Text(
+                            text = displayCode,
+                            color = jamCodeInk,
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 3.sp,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            DMusicSecondaryButton(
+                                text = if (copiedNotice) "Kode disalin" else "Salin kode",
+                                icon = Icons.Rounded.ContentCopy,
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("Kode Room D'Music", jamState.roomCode))
+                                    copiedNotice = true
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            DMusicSecondaryButton(
+                                text = "Bagikan",
+                                icon = Icons.Rounded.Share,
+                                onClick = {
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, "Gabung sesi Dengarkan Bersama di D'Music!\nKode room: $displayCode\n$link")
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    runCatching { context.startActivity(Intent.createChooser(send, "Bagikan Room").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    // Members roster
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Pendengar di room", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        jamState.members.forEach { member ->
+                            val isMemberHost = member.id == jamState.hostId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(visuals.text.copy(alpha = 0.05f))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isMemberHost) visuals.accent.copy(alpha = 0.22f) else visuals.text.copy(alpha = 0.10f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            member.name.firstOrNull()?.uppercaseChar()?.toString() ?: "P",
+                                            color = if (isMemberHost) visuals.accent else visuals.text,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    Text(
+                                        text = if (member.id == jamState.myId) "${member.name} (Anda)" else member.name,
+                                        color = visuals.text,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                                if (isMemberHost) {
+                                    Text("Host", color = visuals.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+
+                    if (jamState.isHost) {
+                        HorizontalDivider(color = visuals.text.copy(alpha = 0.08f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Izinkan tamu kontrol lagu", color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text("Tamu dapat jeda, lewati, atau geser lagu", color = visuals.textDim, fontSize = 11.sp)
+                            }
+                            DMusicToggle(
+                                checked = jamState.allowGuestControl,
+                                onCheckedChange = { onSetPermissions(it, jamState.allowGuestQueue) },
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        DMusicSecondaryButton(
+                            text = if (jamState.isHost) "Akhiri Room" else "Keluar Room",
+                            textColor = visuals.danger,
+                            onClick = { if (jamState.isHost) onEndJam() else onLeaveJam() },
                             modifier = Modifier.weight(1f),
                         )
+                    }
+                } else {
+                    Text(
+                        text = "Putar lagu bersamaan secara sinkron dengan teman. Kompatibel penuh dengan D'Music & ytm-rs (Aeri).",
+                        color = visuals.textDim,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                    )
+
+                    DMusicSegmentedBar(
+                        options = listOf(0, 1),
+                        selected = modeTab,
+                        labelOf = { if (it == 0) "Buat Room" else "Gabung Room" },
+                        onSelect = { modeTab = it },
+                    )
+
+                    DMusicInputField(
+                        label = "Nama tampilan Anda",
+                        value = name,
+                        onValueChange = { name = it },
+                        placeholder = "Nama yang dilihat teman",
+                    )
+
+                    if (modeTab == 0) {
                         DMusicPrimaryButton(
-                            text = "Gabung",
+                            text = if (jamState.connecting) "Membuat room..." else "Buat Room Baru",
+                            icon = Icons.Rounded.Groups,
+                            enabled = !jamState.connecting,
+                            onClick = { onCreateJam(name) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        DMusicInputField(
+                            label = "Kode room (6 huruf)",
+                            value = code,
+                            onValueChange = { code = it.uppercase().take(9) },
+                            placeholder = "Contoh: ABC-234",
+                        )
+                        DMusicPrimaryButton(
+                            text = if (jamState.connecting) "Menghubungkan..." else "Gabung Room",
+                            enabled = !jamState.connecting && code.filter { it.isLetterOrDigit() }.length >= 6,
                             onClick = { onJoinJam(code, name) },
-                            enabled = code.length >= 6,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    DMusicSecondaryButton(text = "Buat room baru", onClick = { onCreateJam(name) }, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-                        DMusicInputField(label = "Server relay", value = relay, onValueChange = { relay = it }, modifier = Modifier.weight(1f))
-                        DMusicSecondaryButton(text = "Simpan", onClick = { onSaveServerUrl(relay) })
+
+                    if (!jamState.statusMessage.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (jamState.isError) {
+                                        if (visuals.isLight) Color(0xFFFDECEE) else Color(0xFF33181D)
+                                    } else visuals.text.copy(alpha = 0.06f)
+                                )
+                                .border(
+                                    0.8.dp,
+                                    if (jamState.isError) visuals.danger.copy(alpha = 0.34f) else visuals.text.copy(alpha = 0.08f),
+                                    RoundedCornerShape(12.dp),
+                                )
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (jamState.connecting) {
+                                CircularProgressIndicator(color = visuals.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                            }
+                            Text(
+                                text = jamState.statusMessage,
+                                color = if (jamState.isError) {
+                                    if (visuals.isLight) Color(0xFF991B1B) else Color(0xFFFECACA)
+                                } else visuals.textDim,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                        }
                     }
-                    jamState.statusMessage?.let { Text(it, color = visuals.textDim, fontSize = 12.sp) }
+
+                    HorizontalDivider(color = visuals.text.copy(alpha = 0.08f))
+
+                    // Collapsible Relay Server explanation & configuration
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { relayExpanded = !relayExpanded }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Server Relay (Lanjutan)", color = visuals.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text("Apa fungsi server relay & pengaturan URL", color = visuals.textDim, fontSize = 11.sp)
+                            }
+                            Icon(
+                                if (relayExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                null,
+                                tint = visuals.textDim,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+
+                        AnimatedVisibility(visible = relayExpanded) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(visuals.text.copy(alpha = 0.04f))
+                                        .padding(12.dp),
+                                ) {
+                                    Text(
+                                        text = "Server relay hanyalah perantara ringan yang mengirim kode room, ID lagu, dan posisi detik pemutaran agar semua perangkat tetap sinkron. Audio tidak melewati server — tiap HP tetap streaming langsung dari YouTube Music. Biarkan bawaan (wss://jam.aerimusic.app) kecuali Anda memakai server sendiri.",
+                                        color = visuals.textDim,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp,
+                                    )
+                                }
+                                DMusicInputField(
+                                    label = "Alamat server relay",
+                                    value = relay,
+                                    onValueChange = { relay = it },
+                                    placeholder = com.dmusic.app.core.jam.JamClient.DEFAULT_RELAY_URL,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    DMusicSecondaryButton(
+                                        text = "Reset bawaan",
+                                        onClick = {
+                                            relay = com.dmusic.app.core.jam.JamClient.DEFAULT_RELAY_URL
+                                            onSaveServerUrl(com.dmusic.app.core.jam.JamClient.DEFAULT_RELAY_URL)
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    DMusicPrimaryButton(
+                                        text = "Simpan URL",
+                                        onClick = { onSaveServerUrl(relay) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2517,13 +2864,13 @@ fun UpdateAvailableDialog(
                 } else if (!statusMessage.isNullOrBlank() && signatureMismatch) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = Color(0xFF44161D).copy(alpha = 0.85f),
+                        color = if (visuals.isLight) Color(0xFFFDECEE) else Color(0xFF44161D).copy(alpha = 0.85f),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = statusMessage,
-                                color = Color(0xFFFFDAD6),
+                                color = if (visuals.isLight) Color(0xFF991B1B) else Color(0xFFFFDAD6),
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,
                             )
@@ -2532,7 +2879,7 @@ fun UpdateAvailableDialog(
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text("Hapus versi lama (sekali saja)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Hapus versi lama (sekali saja)", color = if (visuals.isLight) Color(0xFF991B1B) else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -2727,45 +3074,77 @@ private fun NotificationCustomizerDialog(
             ) {
                 DialogHeader("Notifikasi media", onDismiss)
 
-                // Live Android notification card preview using the real currently playing track
-                Column(
+                // Live wide 2:1 notification card preview (mirrors Samsung One UI & Android 14+ Media Control)
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .height(148.dp)
+                        .clip(RoundedCornerShape(18.dp))
                         .background(Color(0xFF14151A))
-                        .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .border(0.8.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(18.dp)),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Wide 2:1 artwork backdrop matching NotificationArtworkStyler
+                    if (!previewThumb.isNullOrBlank()) {
+                        AsyncImage(
+                            model = previewThumb,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(
+                                    when (settings.notifArtStyle) {
+                                        NotificationArtStyle.MinimalBadge -> 0.18f
+                                        NotificationArtStyle.Original -> 0.55f
+                                        NotificationArtStyle.BlurredGlow -> 0.45f
+                                        else -> 0.28f
+                                    }
+                                ),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        Color(0xD6101116),
+                                        Color(0x99101116),
+                                        Color(0xC2101116),
+                                    )
+                                )
+                            ),
+                    )
+                    // Center-framed artwork motif preview matching One UI 2:1 safe zone
+                    if (settings.notifArtStyle != NotificationArtStyle.Original) {
                         Box(
                             modifier = Modifier
-                                .size(54.dp)
+                                .align(Alignment.CenterEnd)
+                                .padding(end = 16.dp)
+                                .size(76.dp)
                                 .clip(
                                     when (settings.notifArtStyle) {
                                         NotificationArtStyle.VinylDisc -> CircleShape
-                                        NotificationArtStyle.Original -> RoundedCornerShape(8.dp)
-                                        else -> RoundedCornerShape(12.dp)
+                                        else -> RoundedCornerShape(14.dp)
                                     }
                                 )
                                 .background(
                                     if (settings.notifArtStyle == NotificationArtStyle.VinylDisc) Color(0xFF0E0F13)
-                                    else Color(0xFF22242C)
+                                    else Color(0x33FFFFFF)
                                 )
                                 .border(
-                                    width = if (settings.notifArtStyle == NotificationArtStyle.Original) 0.dp else 1.5.dp,
-                                    color = Color.White.copy(alpha = if (settings.notifArtStyle == NotificationArtStyle.RoundedCard) 0.7f else 0.28f),
-                                    shape = if (settings.notifArtStyle == NotificationArtStyle.VinylDisc) CircleShape else RoundedCornerShape(12.dp),
+                                    width = if (settings.notifArtStyle == NotificationArtStyle.RoundedCard) 1.5.dp else 1.dp,
+                                    color = Color.White.copy(alpha = if (settings.notifArtStyle == NotificationArtStyle.RoundedCard) 0.72f else 0.28f),
+                                    shape = if (settings.notifArtStyle == NotificationArtStyle.VinylDisc) CircleShape else RoundedCornerShape(14.dp),
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
                             when {
                                 settings.notifArtStyle == NotificationArtStyle.MinimalBadge -> {
-                                    Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(24.dp))
+                                    Icon(Icons.Rounded.GraphicEq, null, tint = Color.White, modifier = Modifier.size(28.dp))
                                 }
                                 settings.notifArtStyle == NotificationArtStyle.VinylDisc -> {
                                     Box(
-                                        modifier = Modifier.size(30.dp).clip(CircleShape),
+                                        modifier = Modifier.size(40.dp).clip(CircleShape),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         if (!previewThumb.isNullOrBlank()) {
@@ -2773,7 +3152,7 @@ private fun NotificationCustomizerDialog(
                                         } else {
                                             Box(Modifier.fillMaxSize().background(visuals.accent.copy(alpha = 0.6f)))
                                         }
-                                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF0E0F13)).border(1.dp, Color.White.copy(alpha = 0.6f), CircleShape))
+                                        Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(0xFF0E0F13)).border(1.dp, Color.White.copy(alpha = 0.6f), CircleShape))
                                     }
                                 }
                                 !previewThumb.isNullOrBlank() -> {
@@ -2784,14 +3163,25 @@ private fun NotificationCustomizerDialog(
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .padding(if (settings.notifArtStyle == NotificationArtStyle.RoundedCard) 4.dp else 0.dp)
-                                            .clip(RoundedCornerShape(if (settings.notifArtStyle == NotificationArtStyle.RoundedCard) 8.dp else 0.dp)),
+                                            .clip(RoundedCornerShape(if (settings.notifArtStyle == NotificationArtStyle.RoundedCard) 10.dp else 14.dp)),
                                     )
                                 }
-                                else -> Icon(Icons.Rounded.MusicNote, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(22.dp))
+                                else -> Icon(Icons.Rounded.MusicNote, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(24.dp))
                             }
                         }
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("D'Music", color = Color(0x88FFFFFF), fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(0.72f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text("D'Music", color = Color(0x99FFFFFF), fontSize = 10.sp, fontWeight = FontWeight.Medium)
                             Text(previewTitle, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
                                 text = when (settings.notifSubtitleMode) {
@@ -2799,35 +3189,41 @@ private fun NotificationCustomizerDialog(
                                     NotificationSubtitleMode.ArtistAndAlbum -> if (previewAlbum != null) "$previewArtist · $previewAlbum" else previewArtist
                                     NotificationSubtitleMode.ArtistAndQuality -> "$previewArtist · Opus"
                                 },
-                                color = Color(0xB8FFFFFF),
+                                color = Color(0xCCFFFFFF),
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        iconFor(settings.notifActionLeft)?.let { ic ->
-                            Icon(ic, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(19.dp))
-                        }
-                        Icon(Icons.Rounded.SkipPrevious, null, tint = Color.White, modifier = Modifier.size(23.dp))
-                        Box(
-                            modifier = Modifier.size(34.dp).clip(CircleShape).background(Color(0xFFF2F3F7)),
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, null, tint = Color(0xFF121318), modifier = Modifier.size(20.dp))
-                        }
-                        Icon(Icons.Rounded.SkipNext, null, tint = Color.White, modifier = Modifier.size(23.dp))
-                        iconFor(settings.notifActionRight)?.let { ic ->
-                            Icon(ic, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(19.dp))
+                            iconFor(settings.notifActionLeft)?.let { ic ->
+                                Icon(ic, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(19.dp))
+                            }
+                            Icon(Icons.Rounded.SkipPrevious, null, tint = Color.White, modifier = Modifier.size(23.dp))
+                            Box(
+                                modifier = Modifier.size(34.dp).clip(CircleShape).background(Color(0xFFF2F3F7)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, null, tint = Color(0xFF121318), modifier = Modifier.size(20.dp))
+                            }
+                            Icon(Icons.Rounded.SkipNext, null, tint = Color.White, modifier = Modifier.size(23.dp))
+                            iconFor(settings.notifActionRight)?.let { ic ->
+                                Icon(ic, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(19.dp))
+                            }
                         }
                     }
                 }
+                Text(
+                    "Kanvas sampul otomatis memakai rasio lebar 2:1 agar tidak terpotong di panel notifikasi Samsung One UI & Android 14+.",
+                    color = visuals.textFaint,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                )
 
                 Text("Gaya sampul album di notifikasi", color = visuals.textDim, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -3446,7 +3842,7 @@ fun FullThemeGalleryDialog(
                                     onClick = { onDeleteCustomTheme(preset.id) },
                                     modifier = Modifier.align(Alignment.TopStart).padding(2.dp).size(26.dp),
                                 ) {
-                                    Icon(Icons.Rounded.DeleteOutline, "Hapus tema kustom", tint = Color(0xFFFF8A80), modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.DeleteOutline, "Hapus tema kustom", tint = visuals.danger, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }

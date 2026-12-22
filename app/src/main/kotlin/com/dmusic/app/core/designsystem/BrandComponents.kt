@@ -9,6 +9,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
@@ -157,7 +159,8 @@ fun AppBrandLogo(
 }
 
 /**
- * Customizable hero banner for Home screen (Dynamic Album Art, 4 curated gradients, or Custom Photo).
+ * Customizable hero banner for Home screen that genuinely honors BOTH the active 30+ App Themes
+ * (accent, surface, border frame, corner radius, light/dark mode) AND the chosen [BannerStyle].
  */
 @Composable
 fun HomeHeroBanner(
@@ -166,74 +169,153 @@ fun HomeHeroBanner(
     artworkUrl: String?,
     title: String,
     subtitle: String,
+    isPlaying: Boolean = false,
+    onBannerClick: () -> Unit = {},
     onCustomizeClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (style == BannerStyle.Hidden) return
     val visuals = LocalAppVisuals.current
-    val radius = visuals.preset.panelRadiusDp.coerceIn(14f, 24f).dp
+    val preset = visuals.preset
+    val radius = preset.panelRadiusDp.coerceIn(14f, 26f).dp
+    val shape = RoundedCornerShape(radius)
+
+    val themePrimary = preset.staticAccentColor ?: visuals.accent
+    val themeSecondary = preset.secondaryGlowColor ?: visuals.surfaceElevated
 
     val gradientColors = when (style) {
-        BannerStyle.AuroraViolet -> listOf(Color(0xFF1D1B24), Color(0xFF131218))
-        BannerStyle.MidnightCrimson -> listOf(Color(0xFF3A131C), Color(0xFF160E12))
-        BannerStyle.CyberTeal -> listOf(Color(0xFF12232B), Color(0xFF0E1419))
-        BannerStyle.SunsetGold -> listOf(Color(0xFF2D2014), Color(0xFF161310))
-        BannerStyle.AlbumDynamic -> listOf(
-            visuals.surfaceElevated,
-            visuals.surface,
-        )
-        BannerStyle.CustomImage, BannerStyle.Hidden -> listOf(Color(0xFF1A1820), Color(0xFF121016))
+        BannerStyle.ThemeMatch -> if (visuals.isLight) {
+            listOf(
+                themePrimary.copy(alpha = 0.22f),
+                visuals.surface,
+            )
+        } else {
+            listOf(
+                themePrimary.copy(alpha = 0.42f),
+                themeSecondary.copy(alpha = 0.55f),
+                preset.bgSolid,
+            )
+        }
+        BannerStyle.AuroraViolet -> listOf(Color(0xFF4C2889), Color(0xFF28174E), Color(0xFF151026))
+        BannerStyle.MidnightCrimson -> listOf(Color(0xFF7A1C33), Color(0xFF421220), Color(0xFF190C11))
+        BannerStyle.CyberTeal -> listOf(Color(0xFF0E5A6D), Color(0xFF103244), Color(0xFF0B1822))
+        BannerStyle.SunsetGold -> listOf(Color(0xFF7D4917), Color(0xFF472811), Color(0xFF1C130C))
+        BannerStyle.AlbumDynamic -> if (visuals.isLight) {
+            listOf(visuals.surfaceElevated, visuals.surface)
+        } else {
+            listOf(themePrimary.copy(alpha = 0.34f), visuals.surfaceElevated, visuals.surface)
+        }
+        BannerStyle.CustomImage, BannerStyle.Hidden -> listOf(visuals.surfaceElevated, visuals.surface)
     }
+
+    val borderColor = when (preset.coverFrameStyle) {
+        CoverFrameStyle.NeonGlow -> visuals.accent.copy(alpha = 0.65f)
+        CoverFrameStyle.GlassFrame -> Color.White.copy(alpha = if (visuals.isLight) 0.35f else 0.24f)
+        CoverFrameStyle.MaterialExpressive -> visuals.accent.copy(alpha = 0.40f)
+        else -> visuals.text.copy(alpha = preset.borderAlpha.coerceIn(0.08f, 0.24f))
+    }
+
+    val fullBleedPhoto: Any? = when {
+        style == BannerStyle.CustomImage && customImagePath.isNotBlank() && File(customImagePath).exists() -> File(customImagePath)
+        style == BannerStyle.AlbumDynamic && !artworkUrl.isNullOrBlank() -> artworkUrl
+        else -> null
+    }
+    val showInsetCover = fullBleedPhoto == null && !artworkUrl.isNullOrBlank()
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .height(116.dp)
-            .clip(RoundedCornerShape(radius))
-            .background(Brush.linearGradient(gradientColors)),
+            .height(118.dp)
+            .clip(shape)
+            .background(Brush.linearGradient(gradientColors))
+            .border(width = if (preset.coverFrameStyle == CoverFrameStyle.NeonGlow) 1.3.dp else 0.9.dp, color = borderColor, shape = shape)
+            .clickable(onClick = onBannerClick),
     ) {
-        val imgModel: Any? = when {
-            style == BannerStyle.CustomImage && customImagePath.isNotBlank() && File(customImagePath).exists() -> File(customImagePath)
-            style == BannerStyle.AlbumDynamic && !artworkUrl.isNullOrBlank() -> artworkUrl
-            else -> null
-        }
-        if (imgModel != null) {
+        if (fullBleedPhoto != null) {
             AsyncImage(
-                model = imgModel,
+                model = fullBleedPhoto,
                 contentDescription = "Banner",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
+            // Theme-tinted overlay scrim so changing app theme visibly transforms AlbumDynamic too!
+            val scrimBase = if (style == BannerStyle.AlbumDynamic) {
+                preset.bgSolid.copy(alpha = 0.78f)
+            } else {
+                Color.Black.copy(alpha = 0.72f)
+            }
+            val scrimAccent = if (style == BannerStyle.AlbumDynamic) {
+                themePrimary.copy(alpha = 0.30f)
+            } else {
+                Color.Black.copy(alpha = 0.35f)
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.horizontalGradient(
                             listOf(
-                                Color.Black.copy(alpha = 0.72f),
-                                Color.Black.copy(alpha = 0.35f),
-                                Color.Black.copy(alpha = 0.52f),
+                                scrimBase,
+                                scrimAccent,
+                                preset.bgSolid.copy(alpha = 0.56f),
                             )
                         )
                     )
             )
         }
 
-        val usesDarkBackdrop = imgModel != null || style != BannerStyle.AlbumDynamic || !visuals.isLight
+        val usesDarkBackdrop = fullBleedPhoto != null ||
+            style in setOf(BannerStyle.AuroraViolet, BannerStyle.MidnightCrimson, BannerStyle.CyberTeal, BannerStyle.SunsetGold) ||
+            !visuals.isLight
         val titleColor = if (usesDarkBackdrop) Color.White else visuals.text
-        val subtitleColor = if (usesDarkBackdrop) Color.White.copy(alpha = 0.76f) else visuals.textDim
-        val editBg = if (usesDarkBackdrop) Color.Black.copy(alpha = 0.34f) else visuals.text.copy(alpha = 0.08f)
-        val editTint = if (usesDarkBackdrop) Color.White.copy(alpha = 0.88f) else visuals.text
+        val subtitleColor = if (usesDarkBackdrop) Color.White.copy(alpha = 0.78f) else visuals.textDim
+        val editBg = if (usesDarkBackdrop) Color.Black.copy(alpha = 0.36f) else visuals.text.copy(alpha = 0.08f)
+        val editTint = if (usesDarkBackdrop) Color.White.copy(alpha = 0.92f) else visuals.text
 
         Row(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (showInsetCover) {
+                val thumbShape = if (preset.coverShape == CoverShape.Record) CircleShape else RoundedCornerShape(12.dp)
+                AsyncImage(
+                    model = artworkUrl,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(thumbShape)
+                        .border(1.dp, if (usesDarkBackdrop) Color.White.copy(alpha = 0.22f) else visuals.text.copy(alpha = 0.14f), thumbShape),
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                if (isPlaying) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(visuals.accent),
+                        )
+                        Text(
+                            text = "Sedang diputar",
+                            color = if (usesDarkBackdrop) Color.White.copy(alpha = 0.72f) else visuals.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
                 Text(
                     text = title,
                     color = titleColor,
@@ -250,7 +332,7 @@ fun HomeHeroBanner(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.width(12.dp))
+
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = editBg,

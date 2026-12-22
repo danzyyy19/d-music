@@ -396,14 +396,50 @@ object MusicResponseParser {
     }
 
     fun parseAccountInfo(menuResp: JsonObject): Triple<String?, String?, String?> {
-        val header = menuResp.arr("actions")?.firstOrNull()?.asObj()
-            ?.obj("openPopupAction")?.obj("popup")?.obj("multiPageMenuRenderer")
-            ?.obj("header")?.obj("activeAccountHeaderRenderer")
+        val header = menuResp.arr("actions")
+            ?.firstNotNullOfOrNull { el ->
+                el.asObj()?.obj("openPopupAction")?.obj("popup")?.obj("multiPageMenuRenderer")
+                    ?.obj("header")?.obj("activeAccountHeaderRenderer")
+            }
+            ?: findObjectByKey(menuResp, "activeAccountHeaderRenderer")
             ?: return Triple(null, null, null)
         val name = runsText(header["accountName"])
         val handle = runsText(header["channelHandle"]) ?: runsText(header["email"])
-        val avatar = header.obj("accountPhoto")?.arr("thumbnails")?.lastOrNull()?.asObj()?.str("url")
-        return Triple(name, handle, avatar)
+        val rawAvatar = header.obj("accountPhoto")?.arr("thumbnails")?.lastOrNull()?.asObj()?.str("url")
+            ?: header.obj("accountPhoto")?.arr("thumbnails")?.firstOrNull()?.asObj()?.str("url")
+        val normalizedAvatar = normalizeAvatarUrl(rawAvatar)
+        return Triple(name, handle, normalizedAvatar)
+    }
+
+    private fun normalizeAvatarUrl(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val withHttps = when {
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("http://") -> "https://" + trimmed.removePrefix("http://")
+            else -> trimmed
+        }
+        return if (withHttps.contains("googleusercontent.com") || withHttps.contains("ggpht.com")) {
+            val eqIdx = withHttps.lastIndexOf('=')
+            if (eqIdx > 0) "${withHttps.substring(0, eqIdx)}=s256-c-k-c0x00ffffff-no-rj" else withHttps
+        } else withHttps
+    }
+
+    private fun findObjectByKey(elem: JsonElement?, targetKey: String): JsonObject? {
+        when (elem) {
+            is JsonObject -> {
+                elem[targetKey]?.asObj()?.let { return it }
+                for (v in elem.values) {
+                    findObjectByKey(v, targetKey)?.let { return it }
+                }
+            }
+            is JsonArray -> {
+                for (item in elem) {
+                    findObjectByKey(item, targetKey)?.let { return it }
+                }
+            }
+            else -> Unit
+        }
+        return null
     }
 
     // ------------------------------------------------------------------ Comments, Channels & Uploads Parsers

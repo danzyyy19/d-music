@@ -67,16 +67,35 @@ class AppUpdater(
     private val http: OkHttpClient,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val apiHttp = http.newBuilder()
+        .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+    private val noRedirectHttp = http.newBuilder()
+        .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+        .followRedirects(false)
+        .build()
     private val downloadHttp = http.newBuilder()
         .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
         .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .followRedirects(true)
         .build()
     private val _state = MutableStateFlow(UpdateUiState())
     val state: StateFlow<UpdateUiState> = _state.asStateFlow()
 
     @Volatile
     private var lastAutoCheckWallMs: Long = 0L
+
+    @Volatile
+    private var cachedReleasesEtag: String? = null
+
+    @Volatile
+    private var cachedLatestRelease: ReleaseInfo? = null
 
     val currentVersion: String get() = BuildConfig.VERSION_NAME
 
@@ -298,11 +317,37 @@ class AppUpdater(
 
     private fun downloadToPublicDownloads(release: ReleaseInfo, url: String): SavedApkHandle {
         val fileName = expectedApkFileName(release)
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", "DMusicAndroid/$currentVersion")
-            .get()
-            .build()
+
+        fun openDownloadStream(targetUrl: String): okhttp3.Response {
+            val req = Request.Builder()
+                .url(targetUrl)
+                .header("User-Agent", "DMusicAndroid/$currentVersion")
+                .header("Accept", "application/octet-stream, */*")
+                .get()
+                .build()
+            val first = downloadHttp.newCall(req).execute()
+            if (first.isSuccessful) return first
+            val code = first.code
+            first.close()
+            // On transient 401/403 from GitHub CDN redirect or stale URL, re-resolve fresh release URL via web fallback once
+            if (code == 401 || code == 403) {
+                val freshUrl = runCatching { fetchLatestReleaseViaWebFallback()?.apkDownloadUrl }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/${release.tagName}/${expectedApkFileName(release)}"
+                val retryReq = Request.Builder()
+                    .url(freshUrl)
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/134.0.0.0 Mobile Safari/537.36")
+                    .header("Accept", "*/*")
+                    .get()
+                    .build()
+                val second = downloadHttp.newCall(retryReq).execute()
+                if (second.isSuccessful) return second
+                val code2 = second.code
+                second.close()
+                error("HTTP $code2 saat mengunduh APK")
+            }
+            error("HTTP $code saat mengunduh APK")
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
@@ -314,8 +359,7 @@ class AppUpdater(
             val insertedUri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             if (insertedUri != null) {
                 try {
-                    downloadHttp.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) error("HTTP ${resp.code} saat mengunduh APK")
+                    openDownloadStream(url).use { resp ->
                         val body = resp.body ?: error("Respons kosong")
                         val total = body.contentLength().takeIf { it > 0 } ?: release.apkSizeBytes
                         context.contentResolver.openOutputStream(insertedUri)?.use { output ->
@@ -349,8 +393,7 @@ class AppUpdater(
         val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DMusic")
         val targetDir = if (publicDir.exists() || publicDir.mkdirs()) publicDir else File(context.cacheDir, "updates").apply { mkdirs() }
         val target = File(targetDir, fileName)
-        downloadHttp.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("HTTP ${resp.code} saat mengunduh APK")
+        openDownloadStream(url).use { resp ->
             val body = resp.body ?: error("Respons kosong")
             val total = body.contentLength().takeIf { it > 0 } ?: release.apkSizeBytes
             body.byteStream().use { input ->
@@ -441,51 +484,153 @@ class AppUpdater(
     }
 
     private fun fetchLatestRelease(): ReleaseInfo? {
-        val req = Request.Builder()
+        val reqBuilder = Request.Builder()
             .url("https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=10")
             .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "DMusicAndroid/$currentVersion")
             .get()
-            .build()
-        http.newCall(req).execute().use { resp ->
-            if (resp.code == 404) return null
-            if (!resp.isSuccessful) error("GitHub API HTTP ${resp.code}")
-            val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonArray
-            val candidates = arr.mapNotNull { el ->
-                val obj = el.jsonObject
-                if (obj["draft"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
-                val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                tag to obj
-            }
-            // Always pick the highest semantic version among all non-draft releases (never rely solely on API order!)
-            val (_, bestObj) = candidates.reduceOrNull { best, cur ->
-                if (isNewerVersion(cur.first, best.first)) cur else best
-            } ?: return null
-
-            val tag = bestObj["tag_name"]?.jsonPrimitive?.contentOrNull ?: return null
-            val name = bestObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: tag
-            val body = bestObj["body"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-            val htmlUrl = bestObj["html_url"]?.jsonPrimitive?.contentOrNull ?: RELEASES_PAGE
-            val published = bestObj["published_at"]?.jsonPrimitive?.contentOrNull.orEmpty().take(10)
-            val prerelease = bestObj["prerelease"]?.jsonPrimitive?.booleanOrNull ?: false
-
-            val apkAsset = bestObj["assets"]?.jsonArray
-                ?.mapNotNull { it.jsonObject }
-                ?.firstOrNull { a ->
-                    a["name"]?.jsonPrimitive?.contentOrNull?.endsWith(".apk", ignoreCase = true) == true
-                }
-            return ReleaseInfo(
-                tagName = tag,
-                title = name,
-                changelog = body.ifBlank { "Pembaruan performa dan perbaikan bug terbaru." },
-                htmlUrl = htmlUrl,
-                apkDownloadUrl = apkAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull,
-                apkName = apkAsset?.get("name")?.jsonPrimitive?.contentOrNull,
-                apkSizeBytes = apkAsset?.get("size")?.jsonPrimitive?.longOrNull ?: 0L,
-                publishedAt = published,
-                isPrerelease = prerelease,
-            )
+        cachedReleasesEtag?.let { etag ->
+            if (cachedLatestRelease != null) reqBuilder.header("If-None-Match", etag)
         }
+
+        val apiResult = runCatching {
+            apiHttp.newCall(reqBuilder.build()).execute().use { resp ->
+                when (resp.code) {
+                    304 -> return@use cachedLatestRelease
+                    404 -> return@use null
+                    401, 403, 429 -> error("GITHUB_API_FALLBACK_${resp.code}")
+                }
+                if (!resp.isSuccessful) error("GitHub API HTTP ${resp.code}")
+                resp.header("ETag")?.takeIf { it.isNotBlank() }?.let { cachedReleasesEtag = it }
+                val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonArray
+                val candidates = arr.mapNotNull { el ->
+                    val obj = el.jsonObject
+                    if (obj["draft"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
+                    val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                    tag to obj
+                }
+                val (_, bestObj) = candidates.reduceOrNull { best, cur ->
+                    if (isNewerVersion(cur.first, best.first)) cur else best
+                } ?: return@use null
+
+                val tag = bestObj["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@use null
+                val name = bestObj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: tag
+                val body = bestObj["body"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                val htmlUrl = bestObj["html_url"]?.jsonPrimitive?.contentOrNull ?: RELEASES_PAGE
+                val published = bestObj["published_at"]?.jsonPrimitive?.contentOrNull.orEmpty().take(10)
+                val prerelease = bestObj["prerelease"]?.jsonPrimitive?.booleanOrNull ?: false
+
+                val apkAsset = bestObj["assets"]?.jsonArray
+                    ?.mapNotNull { it.jsonObject }
+                    ?.firstOrNull { a ->
+                        a["name"]?.jsonPrimitive?.contentOrNull?.endsWith(".apk", ignoreCase = true) == true
+                    }
+                ReleaseInfo(
+                    tagName = tag,
+                    title = name,
+                    changelog = body.ifBlank { "Pembaruan performa dan perbaikan bug terbaru." },
+                    htmlUrl = htmlUrl,
+                    apkDownloadUrl = apkAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull,
+                    apkName = apkAsset?.get("name")?.jsonPrimitive?.contentOrNull,
+                    apkSizeBytes = apkAsset?.get("size")?.jsonPrimitive?.longOrNull ?: 0L,
+                    publishedAt = published,
+                    isPrerelease = prerelease,
+                ).also { cachedLatestRelease = it }
+            }
+        }
+        if (apiResult.isSuccess) return apiResult.getOrNull()
+
+        // Fallback to rate-limit-free GitHub Web endpoints (releases/latest + expanded_assets + releases.atom)
+        // so HTTP 401/403/429 on shared CGNAT mobile networks NEVER breaks auto-update!
+        val webFallback = runCatching { fetchLatestReleaseViaWebFallback() }.getOrNull()
+        if (webFallback != null) {
+            cachedLatestRelease = webFallback
+            return webFallback
+        }
+        cachedLatestRelease?.let { return it }
+        throw apiResult.exceptionOrNull() ?: IllegalStateException("Gagal memeriksa pembaruan")
+    }
+
+    private fun fetchLatestReleaseViaWebFallback(): ReleaseInfo? {
+        // 1. Resolve latest tag via 302 redirect on /releases/latest (zero API quota, never 401!)
+        var latestTag: String? = null
+        runCatching {
+            val req = Request.Builder()
+                .url("https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest")
+                .header("User-Agent", "DMusicAndroid/$currentVersion")
+                .get()
+                .build()
+            noRedirectHttp.newCall(req).execute().use { resp ->
+                val loc = resp.header("Location").orEmpty()
+                latestTag = extractTagFromRedirectUrl(loc)
+            }
+        }
+
+        // 2. Also inspect releases.atom for prerelease/higher semver + changelog text
+        var atomTag: String? = null
+        var atomTitle: String? = null
+        var atomNotes: String? = null
+        var atomUpdated: String? = null
+        runCatching {
+            val req = Request.Builder()
+                .url("https://github.com/$REPO_OWNER/$REPO_NAME/releases.atom")
+                .header("User-Agent", "DMusicAndroid/$currentVersion")
+                .get()
+                .build()
+            apiHttp.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val xml = resp.body?.string().orEmpty()
+                    val parsed = parseLatestFromAtomFeed(xml)
+                    if (parsed != null) {
+                        atomTag = parsed.tag
+                        atomTitle = parsed.title
+                        atomNotes = parsed.notes
+                        atomUpdated = parsed.published
+                    }
+                }
+            }
+        }
+
+        val chosenTag = when {
+            latestTag != null && atomTag != null -> if (isNewerVersion(atomTag, latestTag)) atomTag else latestTag
+            else -> latestTag ?: atomTag ?: return null
+        }
+
+        // 3. Parse APK download URL from /releases/expanded_assets/<tag>
+        var apkUrl: String? = null
+        var apkName: String? = null
+        runCatching {
+            val req = Request.Builder()
+                .url("https://github.com/$REPO_OWNER/$REPO_NAME/releases/expanded_assets/$chosenTag")
+                .header("User-Agent", "DMusicAndroid/$currentVersion")
+                .get()
+                .build()
+            apiHttp.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val pair = parseApkFromExpandedAssetsHtml(resp.body?.string().orEmpty())
+                    if (pair != null) {
+                        apkUrl = pair.first
+                        apkName = pair.second
+                    }
+                }
+            }
+        }
+        val finalApkName = apkName ?: "DMusic-$chosenTag.apk"
+        val finalApkUrl = apkUrl ?: "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/$chosenTag/$finalApkName"
+
+        return ReleaseInfo(
+            tagName = chosenTag,
+            title = atomTitle?.takeIf { chosenTag == atomTag && it.isNotBlank() } ?: chosenTag,
+            changelog = atomNotes?.takeIf { chosenTag == atomTag && it.isNotBlank() }
+                ?: "Pembaruan performa dan perbaikan bug terbaru.",
+            htmlUrl = "https://github.com/$REPO_OWNER/$REPO_NAME/releases/tag/$chosenTag",
+            apkDownloadUrl = finalApkUrl,
+            apkName = finalApkName,
+            apkSizeBytes = 0L,
+            publishedAt = atomUpdated.orEmpty(),
+            isPrerelease = chosenTag.contains('-'),
+        )
     }
 
     companion object {
@@ -494,6 +639,16 @@ class AppUpdater(
         const val RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
         val BUNDLED_CHANGELOG: String = """
+            v0.5.0 - Pembaruan Besar UI Kaca, Mode Terang Sempurna, Playlist Offline, Kapsul Bulanan & Perbaikan Kritis
+            • Memperbaiki bug Mode Terang yang sebelumnya menampilkan latar belakang hitam dengan teks gelap, menyempurnakan kontras di semua layar/dialog, serta menambahkan backdrop pastel lembut khusus Mode Terang
+            • Navbar bawah baru bergaya kaca transparan tebal dengan animasi kapsul liquid-stretch yang lentur, efek tekan taktil, transisi tab direksional halus, dan animasi splash pembuka logo D'Music
+            • Playlist Offline otomatis (unduhan satuan ke playlist "Offline", unduhan playlist menjadi playlist offline tersendiri), lagu unduhan otomatis diputar offline meski sedang online, dan lencana hijau penanda unduhan di seluruh daftar lagu
+            • Memperbaiki lagu selanjutnya yang macet saat HP terkunci lama (Doze/Sleep) dengan WakeLock & WifiLock transisi, prefetch menjelang akhir lagu, dan pemulihan socket otomatis
+            • Memperbaiki error Listen Together (Jam) HTTP 404 → 101 sesuai protokol relay ytm-rs + desain ulang UI & penjelasan Server Relay
+            • Memperbaiki bug Updater HTTP 401 dengan caching ETag & jalur cadangan GitHub Web (releases/latest + Atom + expanded_assets)
+            • Memperbaiki bug hitung putar statistik (kini akurat saat layar mati & repeat) + sampul album di Lagu Teratas & Terakhir Diputar, serta fitur baru Kapsul Ringkasan Bulanan (ala Spotify)
+            • Menambahkan sapaan dinamis (Selamat pagi/siang/sore/malam), foto profil asli akun Google, histori pencarian lagu/rekomendasi yang langsung diketuk, sakelar & pemilih folder Musik Lokal (bebas voice note WhatsApp), layar tetap menyala khusus saat Lirik/Video, notifikasi media kanvas 2:1 khusus Samsung One UI, Banner Beranda yang mengikuti tema & tombol pena langsung ke pengaturan banner, serta desain ulang Sleep Timer, Kecepatan/Pitch & Sing, dan Koleksi transparan
+
             v0.4.5 - Perbaikan Stabilitas Login & Foto Album Discord RPC
             • Memperbaiki sesi Discord yang sebelumnya ditolak dengan kode 4004 / 401 sesaat setelah login: menghapus header Discord-Android/X-Super-Properties palsu, menyamakan seluruh request REST & Gateway v10 dengan identitas Chrome WebView beserta cookie resmi CookieManager, menghentikan WebView sebelum verifikasi token, melewati pengecekan ganda /users/@me, dan menambahkan pemutus sirkuit 401 pada external-assets
             • Foto sampul album kini tampil langsung di profil Discord Rich Presence (terverifikasi HTTP 200 ok=true) tanpa pernah memutus sesi
@@ -567,6 +722,47 @@ class AppUpdater(
             • Lirik Karaoke Wave multi-bahasa, mode Full-Screen Karaoke, Romanisasi & Terjemahan 38 bahasa
             • Mode Video Musik Official (OMV + segmentMap), Mode Offline + Lirik Offline, 10-Band EQ & Studio Hi-Fi
         """.trimIndent()
+
+        internal data class AtomReleaseStub(
+            val tag: String,
+            val title: String,
+            val notes: String,
+            val published: String,
+        )
+
+        internal fun extractTagFromRedirectUrl(location: String): String? {
+            val match = Regex("""/releases/tag/([^/?#\s]+)""").find(location) ?: return null
+            return match.groupValues[1].trim().takeIf { it.isNotBlank() }
+        }
+
+        internal fun parseApkFromExpandedAssetsHtml(html: String): Pair<String, String>? {
+            val match = Regex("""href="(/[^"]+/releases/download/[^"]+/([^"/]+\.apk))"""").find(html) ?: return null
+            val path = match.groupValues[1]
+            val name = match.groupValues[2]
+            return "https://github.com$path" to name
+        }
+
+        internal fun parseLatestFromAtomFeed(xml: String): AtomReleaseStub? {
+            val entries = Regex("""<entry>([\s\S]*?)</entry>""").findAll(xml).mapNotNull { m ->
+                val block = m.groupValues[1]
+                val link = Regex("""href="([^"]+/releases/tag/[^"]+)"""").find(block)?.groupValues?.get(1) ?: return@mapNotNull null
+                val tag = extractTagFromRedirectUrl(link) ?: return@mapNotNull null
+                val title = Regex("""<title>([\s\S]*?)</title>""").find(block)?.groupValues?.get(1)?.trim().orEmpty()
+                val updated = Regex("""<updated>([^<]+)</updated>""").find(block)?.groupValues?.get(1)?.take(10).orEmpty()
+                val rawContent = Regex("""<content[^>]*>([\s\S]*?)</content>""").find(block)?.groupValues?.get(1).orEmpty()
+                val cleanNotes = rawContent
+                    .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").replace("&quot;", "\"")
+                    .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+                    .replace(Regex("""</li>""", RegexOption.IGNORE_CASE), "\n")
+                    .replace(Regex("""<li[^>]*>""", RegexOption.IGNORE_CASE), "• ")
+                    .replace(Regex("""<[^>]+>"""), "")
+                    .lines().map { it.trim() }.filter { it.isNotBlank() }.joinToString("\n")
+                AtomReleaseStub(tag = tag, title = title, notes = cleanNotes, published = updated)
+            }.toList()
+            return entries.reduceOrNull { best, cur ->
+                if (isNewerVersion(cur.tag, best.tag)) cur else best
+            }
+        }
 
         /**
          * Compares version tags such as `v0.1-beta`, `0.2-beta`, `v0.1.0`, `1.0.0`.

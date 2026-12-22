@@ -10,10 +10,12 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.dmusic.app.core.database.MusicDatabase
 import com.dmusic.app.core.database.DownloadedTrack
+import com.dmusic.app.core.database.OfflinePlaylistRecord
 import com.dmusic.app.core.network.MusicRepository
 import com.dmusic.app.core.lyrics.LyricsParser
 import com.dmusic.app.core.lyrics.LyricsRepository
 import com.dmusic.app.core.model.AudioCodec
+import com.dmusic.app.core.model.CollectionDetail
 import com.dmusic.app.core.model.LyricProvider
 import com.dmusic.app.core.model.LyricsData
 import com.dmusic.app.core.model.StreamWant
@@ -66,6 +68,9 @@ class OfflineDownloadManager(
     private val _downloads = MutableStateFlow(db.listDownloads())
     val downloads: StateFlow<List<DownloadedTrack>> = _downloads.asStateFlow()
 
+    private val _offlinePlaylists = MutableStateFlow(db.listOfflinePlaylists())
+    val offlinePlaylists: StateFlow<List<OfflinePlaylistRecord>> = _offlinePlaylists.asStateFlow()
+
     private val _activeTasks = MutableStateFlow<Map<String, DownloadTaskState>>(emptyMap())
     val activeTasks: StateFlow<Map<String, DownloadTaskState>> = _activeTasks.asStateFlow()
 
@@ -74,6 +79,34 @@ class OfflineDownloadManager(
 
     private val _events = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 12)
     val events: SharedFlow<Pair<String, Boolean>> = _events.asSharedFlow()
+
+    private fun refreshDownloadStates() {
+        _downloads.value = db.listDownloads()
+        _offlinePlaylists.value = db.listOfflinePlaylists()
+    }
+
+    fun registerOfflinePlaylist(collection: CollectionDetail) {
+        if (collection.tracks.isEmpty()) return
+        scope.launch {
+            db.saveOfflinePlaylist(
+                playlistId = collection.id,
+                title = collection.title,
+                subtitle = collection.subtitle,
+                thumbUrl = collection.bestThumbUrl(360),
+                isAlbum = collection.isAlbum,
+                videoIds = collection.tracks.map { it.id },
+            )
+            _offlinePlaylists.value = db.listOfflinePlaylists()
+        }
+    }
+
+    fun deleteOfflinePlaylist(playlistId: String) {
+        scope.launch {
+            db.deleteOfflinePlaylist(playlistId)
+            _offlinePlaylists.value = db.listOfflinePlaylists()
+            _events.tryEmit("Daftar playlist offline dihapus" to false)
+        }
+    }
 
     fun isDownloaded(videoId: String): Boolean =
         _downloads.value.any { it.track.id == videoId && File(it.audioPath).exists() }
@@ -262,7 +295,7 @@ class OfflineDownloadManager(
                     downloadedAtMs = System.currentTimeMillis(),
                 )
                 db.upsertDownload(item)
-                _downloads.value = db.listDownloads()
+                refreshDownloadStates()
                 _activeTasks.update { it - track.id }
                 _events.tryEmit("Berhasil mengunduh ${track.title} ($actualFolderLabel)" to false)
             }.onFailure { err ->
@@ -289,7 +322,7 @@ class OfflineDownloadManager(
             File(dir, "$videoId.lyrics.json").delete()
             File(dir, "$videoId.lrc").delete()
             db.deleteDownload(videoId)
-            _downloads.value = db.listDownloads()
+            refreshDownloadStates()
             _events.tryEmit("Lagu & file unduhan dihapus" to false)
         }
     }
@@ -306,7 +339,7 @@ class OfflineDownloadManager(
                 File(dir, "${item.track.id}.lrc").delete()
                 db.deleteDownload(item.track.id)
             }
-            _downloads.value = db.listDownloads()
+            refreshDownloadStates()
             _events.tryEmit("Semua lagu & file unduhan dihapus" to false)
         }
     }

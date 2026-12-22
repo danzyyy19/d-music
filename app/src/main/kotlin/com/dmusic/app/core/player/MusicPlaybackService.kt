@@ -243,7 +243,8 @@ class MusicPlaybackService : MediaSessionService() {
                 .map { it.second }
                 .collect { (pb, prefs) ->
                     val buttons = buildCustomButtons(pb, prefs)
-                    session.setCustomLayout(buttons)
+                    runCatching { session.setMediaButtonPreferences(buttons) }
+                    runCatching { session.setCustomLayout(buttons) }
                 }
         }
 
@@ -281,53 +282,63 @@ class MusicPlaybackService : MediaSessionService() {
         }
     }
 
+    @OptIn(UnstableApi::class)
     private fun buildCustomButtons(pb: PlaybackUiState, prefs: UserSettings): List<CommandButton> {
         val list = mutableListOf<CommandButton>()
         val isLiked = pb.currentTrack?.id?.let { it in pb.likedIds } == true
 
-        fun makeButton(choice: NotificationActionChoice): CommandButton? = when (choice) {
-            NotificationActionChoice.None -> null
-            NotificationActionChoice.Like -> CommandButton.Builder()
-                .setDisplayName(if (isLiked) "Batal Favorit" else "Favorit")
-                .setIconResId(if (isLiked) R.drawable.ic_notif_heart_filled else R.drawable.ic_notif_heart_outline)
-                .setSessionCommand(SessionCommand(CMD_LIKE, Bundle.EMPTY))
-                .build()
-            NotificationActionChoice.Shuffle -> CommandButton.Builder()
-                .setDisplayName(if (pb.shuffle) "Acak Aktif" else "Acak")
-                .setIconResId(R.drawable.ic_notif_shuffle)
-                .setSessionCommand(SessionCommand(CMD_SHUFFLE, Bundle.EMPTY))
-                .build()
-            NotificationActionChoice.Repeat -> CommandButton.Builder()
-                .setDisplayName(
-                    when (pb.repeatMode) {
+        fun makeButton(choice: NotificationActionChoice, slot: Int): CommandButton? {
+            val iconRes: Int
+            val displayName: String
+            val cmd: String
+            when (choice) {
+                NotificationActionChoice.None -> return null
+                NotificationActionChoice.Like -> {
+                    displayName = if (isLiked) "Batal Favorit" else "Favorit"
+                    iconRes = if (isLiked) R.drawable.ic_notif_heart_filled else R.drawable.ic_notif_heart_outline
+                    cmd = CMD_LIKE
+                }
+                NotificationActionChoice.Shuffle -> {
+                    displayName = if (pb.shuffle) "Acak Aktif" else "Acak"
+                    iconRes = R.drawable.ic_notif_shuffle
+                    cmd = CMD_SHUFFLE
+                }
+                NotificationActionChoice.Repeat -> {
+                    displayName = when (pb.repeatMode) {
                         RepeatMode.One -> "Ulangi 1"
                         RepeatMode.All -> "Ulangi Semua"
                         RepeatMode.Off -> "Ulangi"
                     }
-                )
-                .setIconResId(if (pb.repeatMode == RepeatMode.One) R.drawable.ic_notif_repeat_one else R.drawable.ic_notif_repeat)
-                .setSessionCommand(SessionCommand(CMD_REPEAT, Bundle.EMPTY))
-                .build()
-            NotificationActionChoice.Rewind10 -> CommandButton.Builder()
-                .setDisplayName("Mundur 10d")
-                .setIconResId(R.drawable.ic_notif_rewind_10)
-                .setSessionCommand(SessionCommand(CMD_REWIND_10, Bundle.EMPTY))
-                .build()
-            NotificationActionChoice.Forward10 -> CommandButton.Builder()
-                .setDisplayName("Maju 10d")
-                .setIconResId(R.drawable.ic_notif_forward_10)
-                .setSessionCommand(SessionCommand(CMD_FORWARD_10, Bundle.EMPTY))
-                .build()
-            NotificationActionChoice.Stop -> CommandButton.Builder()
-                .setDisplayName("Tutup")
-                .setIconResId(R.drawable.ic_notif_close)
-                .setSessionCommand(SessionCommand(CMD_STOP_CLOSE, Bundle.EMPTY))
+                    iconRes = if (pb.repeatMode == RepeatMode.One) R.drawable.ic_notif_repeat_one else R.drawable.ic_notif_repeat
+                    cmd = CMD_REPEAT
+                }
+                NotificationActionChoice.Rewind10 -> {
+                    displayName = "Mundur 10d"
+                    iconRes = R.drawable.ic_notif_rewind_10
+                    cmd = CMD_REWIND_10
+                }
+                NotificationActionChoice.Forward10 -> {
+                    displayName = "Maju 10d"
+                    iconRes = R.drawable.ic_notif_forward_10
+                    cmd = CMD_FORWARD_10
+                }
+                NotificationActionChoice.Stop -> {
+                    displayName = "Tutup"
+                    iconRes = R.drawable.ic_notif_close
+                    cmd = CMD_STOP_CLOSE
+                }
+            }
+            return CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+                .setCustomIconResId(iconRes)
+                .setDisplayName(displayName)
+                .setSessionCommand(SessionCommand(cmd, Bundle.EMPTY))
+                .setSlots(slot)
                 .build()
         }
 
-        makeButton(prefs.notifActionLeft)?.let { list.add(it) }
+        makeButton(prefs.notifActionLeft, CommandButton.SLOT_BACK_SECONDARY)?.let { list.add(it) }
         if (prefs.notifActionRight != prefs.notifActionLeft) {
-            makeButton(prefs.notifActionRight)?.let { list.add(it) }
+            makeButton(prefs.notifActionRight, CommandButton.SLOT_FORWARD_SECONDARY)?.let { list.add(it) }
         }
         return list
     }
